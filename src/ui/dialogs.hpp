@@ -7,6 +7,8 @@
 #include <QString>
 #include <QVector>
 #include "../triggers.hpp"
+#include <obs.hpp>
+#include <vector>
 
 class QListWidget;
 class QStackedWidget;
@@ -90,18 +92,69 @@ public:
 
 private:
 	void fillDecklinkModes();
+	void buildStreamTab(class QTabWidget *tabs, obs_data_t *s);
+	void buildRecordTab(class QTabWidget *tabs, obs_data_t *s);
+	void buildEncodingTab(class QTabWidget *tabs, obs_data_t *s);
+	void writeStreamSettings(obs_data_t *s) const;
+	void refreshEncoderOptions();
+	void refreshRateControl();
+
 	QString m_id;
+	QString m_kind;
 	QLineEdit *m_name;
 	QComboBox *m_feed;
 	QCheckBox *m_autoStart;
+	std::vector<QCheckBox *> m_ovChecks;
+	QWidget *m_ovWidget = nullptr;
+	QLabel *m_ovRowLabel = nullptr;
+	/* decklink */
 	QComboBox *m_device = nullptr;
 	QComboBox *m_mode = nullptr;
 	QComboBox *m_keyer = nullptr;
+	/* display */
+	QComboBox *m_screen = nullptr;
+	/* ndi */
 	QLineEdit *m_ndiName = nullptr;
 	QLineEdit *m_ndiGroups = nullptr;
+	/* legacy ffmpeg / record */
 	QLineEdit *m_target = nullptr;
 	QComboBox *m_format = nullptr;
-	QSpinBox *m_bitrate = nullptr;
+	QSpinBox *m_ffBitrate = nullptr;
+	QComboBox *m_container = nullptr;
+	QLineEdit *m_muxer = nullptr;
+	/* stream destination */
+	QComboBox *m_protocol = nullptr;
+	QLineEdit *m_server = nullptr;
+	QLineEdit *m_key = nullptr;
+	QLabel *m_keyLabel = nullptr;
+	QCheckBox *m_keyShow = nullptr;
+	class QGroupBox *m_srtBox = nullptr;
+	QComboBox *m_srtMode = nullptr;
+	QSpinBox *m_srtLatency = nullptr;
+	QLineEdit *m_srtPass = nullptr;
+	QComboBox *m_srtKeyLen = nullptr;
+	QLineEdit *m_srtStreamId = nullptr;
+	QCheckBox *m_reconnect = nullptr;
+	QSpinBox *m_retryDelay = nullptr;
+	QSpinBox *m_maxRetries = nullptr;
+	QLabel *m_urlPreview = nullptr;
+	/* encoding */
+	QComboBox *m_venc = nullptr;
+	QComboBox *m_rc = nullptr;
+	QSpinBox *m_vbitrate = nullptr;
+	QSpinBox *m_vmax = nullptr;
+	QSpinBox *m_vbuf = nullptr;
+	QSpinBox *m_cq = nullptr;
+	QSpinBox *m_keyint = nullptr;
+	QComboBox *m_profile = nullptr;
+	QComboBox *m_preset = nullptr;
+	QComboBox *m_tune = nullptr;
+	QSpinBox *m_bframes = nullptr;
+	QComboBox *m_scale = nullptr;
+	QLineEdit *m_vopts = nullptr;
+	QComboBox *m_aenc = nullptr;
+	QComboBox *m_abitrate = nullptr;
+	QString m_savedProfile, m_savedPreset, m_savedTune;
 };
 
 /* ---- Triggers ---- */

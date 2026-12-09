@@ -1,16 +1,25 @@
 /*
- * OpenMix Studio - external outputs (SDI via DeckLink, NDI via DistroAV)
+ * OpenMix Studio - external outputs
+ * SDI/HDMI (DeckLink), HDMI/DisplayPort screens, NDI, RTMP/SRT/RIST streams and ISO recorders.
  */
 #include "outputs.hpp"
 #include "engine.hpp"
+#include "ui/obs-display.hpp"
 #include "plugin-support.h"
 
-#include <QUuid>
+#include <QCursor>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
-#include <QDateTime>
+#include <QGuiApplication>
+#include <QKeyEvent>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QStandardPaths>
+#include <QUrl>
+#include <QUuid>
+#include <QVBoxLayout>
+#include <QWidget>
 
 static ExternalOutputManager *g_outputs = nullptr;
 
@@ -35,9 +44,16 @@ ExternalOutputManager::ExternalOutputManager()
 	/* keep "preview" / per-input outputs pointed at the right thing */
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ExternalOutputManager::refreshFeeds);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ExternalOutputManager::refreshFeeds);
+	connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, this, &ExternalOutputManager::refreshFeeds);
+	m_statsTimer.setInterval(500);
+	connect(&m_statsTimer, &QTimer::timeout, this, &ExternalOutputManager::pollStats);
+	m_statsTimer.start();
 }
 
-static bool outputTypeExists(const char *id)
+/* ------------------------------------------------------------------ */
+/* availability / labels                                              */
+
+bool ExternalOutputManager::outputTypeExists(const char *id)
 {
 	const char *t;
 	for (size_t i = 0; obs_enum_output_types(i, &t); i++)
@@ -61,12 +77,27 @@ bool ExternalOutputManager::ndiAvailable()
 	return outputTypeExists("ndi_output");
 }
 
+QString ExternalOutputManager::kindLabel(const QString &kind)
+{
+	if (kind == "decklink")
+		return "SDI / HDMI (Blackmagic)";
+	if (kind == "display")
+		return "HDMI / Display";
+	if (kind == "ndi")
+		return "NDI";
+	if (kind == "stream")
+		return "Stream";
+	if (kind == "record")
+		return "Recorder";
+	return "FFmpeg (custom)";
+}
+
 QString ExternalOutputManager::feedLabel(const QString &feed)
 {
 	if (feed == "program")
 		return "Program";
 	if (feed == "clean")
-		return "Program (clean, no overlays)";
+		return "Program (clean)";
 	if (feed == "preview")
 		return "Preview";
 	if (feed == "multiview")
@@ -79,8 +110,63 @@ QString ExternalOutputManager::feedLabel(const QString &feed)
 		Input *in = ENGINE->inputByKey(key);
 		return in ? QStringLiteral("Input %1: %2").arg(idx + 1).arg(in->title) : QStringLiteral("(missing input)");
 	}
+	if (feed.startsWith("obs:")) {
+		OBSSourceAutoRelease s = obs_get_source_by_uuid(feed.mid(4).toUtf8().constData());
+		return s ? QStringLiteral("OBS: %1").arg(QString::fromUtf8(obs_source_get_name(s)))
+			 : QStringLiteral("(missing OBS source)");
+	}
 	return feed;
 }
+
+bool ExternalOutputManager::feedSupportsOverlays(const QString &feed)
+{
+	return feed != "multiview";
+}
+
+uint32_t ExternalOutputManager::defaultOverlayMask(const QString &feed)
+{
+	return (feed == "program" || feed == "overlays") ? 0xFFu : 0u;
+}
+
+uint32_t ExternalOutputManager::effectiveOverlayMask(const ExternalOutput *o) const
+{
+	uint32_t all = ENGINE->allOverlaysMask();
+	uint32_t m = o->overlayMask < 0 ? defaultOverlayMask(o->feed) : (uint32_t)o->overlayMask;
+	return m & all;
+}
+
+QString ExternalOutputManager::describe(const ExternalOutput *o)
+{
+	const obs_data_t *sd = o->settings;
+	obs_data_t *s = const_cast<obs_data_t *>(sd);
+	if (o->kind == "decklink") {
+		QString dev = QString::fromUtf8(obs_data_get_string(s, "device_name"));
+		return dev.isEmpty() ? QString() : dev + " " + QString::fromUtf8(obs_data_get_string(s, "mode_name"));
+	}
+	if (o->kind == "display")
+		return QString::fromUtf8(obs_data_get_string(s, "screen_name"));
+	if (o->kind == "ndi")
+		return QString::fromUtf8(obs_data_get_string(s, "ndi_name"));
+	if (o->kind == "stream") {
+		QString proto = QString::fromUtf8(obs_data_get_string(s, "protocol")).toUpper();
+		QString rc = QString::fromUtf8(obs_data_get_string(s, "rate_control"));
+		return QStringLiteral("%1 %2 %3 kbps - %4")
+			.arg(proto, rc)
+			.arg(obs_data_get_int(s, "bitrate"))
+			.arg(QString::fromUtf8(obs_data_get_string(s, "server")));
+	}
+	if (o->kind == "record") {
+		QString rc = QString::fromUtf8(obs_data_get_string(s, "rate_control"));
+		return QStringLiteral("%1 %2 kbps - %3")
+			.arg(rc)
+			.arg(obs_data_get_int(s, "bitrate"))
+			.arg(QString::fromUtf8(obs_data_get_string(s, "target")).section('/', -1));
+	}
+	return QString::fromUtf8(obs_data_get_string(s, "target")).section('/', -1);
+}
+
+/* ------------------------------------------------------------------ */
+/* lookup                                                             */
 
 ExternalOutput *ExternalOutputManager::byId(const QString &id)
 {
@@ -104,6 +190,315 @@ ExternalOutput *ExternalOutputManager::resolve(const QString &ref)
 	return nullptr;
 }
 
+/* ------------------------------------------------------------------ */
+/* encoders                                                           */
+
+static bool encoderExists(const char *id)
+{
+	const char *t;
+	for (size_t i = 0; obs_enum_encoder_types(i, &t); i++)
+		if (strcmp(t, id) == 0)
+			return true;
+	return false;
+}
+
+QString ExternalOutputManager::defaultVideoEncoder()
+{
+	/* hardware first: Apple VideoToolbox, NVIDIA, Intel QSV, AMD, then x264 */
+	static const char *prefs[] = {"com.apple.videotoolbox.videoencoder.ave.avc",
+				      "com.apple.videotoolbox.videoencoder.h264.gva",
+				      "obs_nvenc_h264_tex",
+				      "jim_nvenc",
+				      "obs_qsv11_v2",
+				      "h264_texture_amf",
+				      "obs_x264"};
+	for (const char *id : prefs)
+		if (encoderExists(id))
+			return QString::fromUtf8(id);
+	return "obs_x264";
+}
+
+QString ExternalOutputManager::defaultAudioEncoder()
+{
+	if (encoderExists("CoreAudio_AAC"))
+		return "CoreAudio_AAC";
+	return "ffmpeg_aac";
+}
+
+void ExternalOutputManager::applyStreamDefaults(obs_data_t *s)
+{
+	/* broadcast-standard defaults: H.264 High, CBR, 2 s GOP, AAC 48 kHz 160 kbps */
+	obs_data_set_string(s, "venc", defaultVideoEncoder().toUtf8().constData());
+	obs_data_set_string(s, "rate_control", "CBR");
+	obs_data_set_int(s, "bitrate", 6000);
+	obs_data_set_int(s, "max_bitrate", 0);
+	obs_data_set_int(s, "buffer_size", 0);
+	obs_data_set_int(s, "keyint_sec", 2);
+	obs_data_set_string(s, "profile", "high");
+	obs_data_set_int(s, "bframes", 2);
+	obs_data_set_int(s, "cq_level", 20);
+	obs_data_set_int(s, "scale_cx", 0);
+	obs_data_set_int(s, "scale_cy", 0);
+	obs_data_set_string(s, "aenc", defaultAudioEncoder().toUtf8().constData());
+	obs_data_set_int(s, "abitrate", 160);
+}
+
+static bool truthy(const QString &v)
+{
+	QString l = v.trimmed().toLower();
+	return l == "1" || l == "true" || l == "yes" || l == "on";
+}
+
+/* set a value using the encoder's own property type for that key */
+static void setTyped(obs_data_t *d, obs_properties_t *props, const QString &key, const QString &v)
+{
+	QByteArray k = key.toUtf8();
+	QByteArray val = v.toUtf8();
+	obs_property_t *p = props ? obs_properties_get(props, k.constData()) : nullptr;
+	obs_property_type t = p ? obs_property_get_type(p) : OBS_PROPERTY_INVALID;
+	if (t == OBS_PROPERTY_LIST) {
+		switch (obs_property_list_format(p)) {
+		case OBS_COMBO_FORMAT_INT:
+			obs_data_set_int(d, k.constData(), v.toLongLong());
+			return;
+		case OBS_COMBO_FORMAT_FLOAT:
+			obs_data_set_double(d, k.constData(), v.toDouble());
+			return;
+		case OBS_COMBO_FORMAT_BOOL:
+			obs_data_set_bool(d, k.constData(), truthy(v));
+			return;
+		default:
+			obs_data_set_string(d, k.constData(), val.constData());
+			return;
+		}
+	}
+	switch (t) {
+	case OBS_PROPERTY_BOOL:
+		obs_data_set_bool(d, k.constData(), truthy(v));
+		return;
+	case OBS_PROPERTY_INT:
+		obs_data_set_int(d, k.constData(), v.toLongLong());
+		return;
+	case OBS_PROPERTY_FLOAT:
+		obs_data_set_double(d, k.constData(), v.toDouble());
+		return;
+	case OBS_PROPERTY_TEXT:
+		obs_data_set_string(d, k.constData(), val.constData());
+		return;
+	default:
+		break;
+	}
+	/* unknown key: infer */
+	bool ok = false;
+	QString l = v.trimmed().toLower();
+	if (l == "true" || l == "false") {
+		obs_data_set_bool(d, k.constData(), l == "true");
+		return;
+	}
+	long long i = v.toLongLong(&ok);
+	if (ok) {
+		obs_data_set_int(d, k.constData(), i);
+		return;
+	}
+	double f = v.toDouble(&ok);
+	if (ok) {
+		obs_data_set_double(d, k.constData(), f);
+		return;
+	}
+	obs_data_set_string(d, k.constData(), val.constData());
+}
+
+static bool listHasString(obs_properties_t *props, const char *key, const QString &value)
+{
+	obs_property_t *p = props ? obs_properties_get(props, key) : nullptr;
+	if (!p || obs_property_get_type(p) != OBS_PROPERTY_LIST)
+		return false;
+	for (size_t i = 0; i < obs_property_list_item_count(p); i++) {
+		const char *s = obs_property_list_item_string(p, i);
+		if (s && value.compare(QString::fromUtf8(s), Qt::CaseInsensitive) == 0)
+			return true;
+	}
+	return false;
+}
+
+static obs_data_t *buildVideoEncoderSettings(const char *id, obs_data_t *s)
+{
+	obs_data_t *d = obs_encoder_defaults(id);
+	if (!d)
+		d = obs_data_create();
+	obs_properties_t *props = obs_get_encoder_properties(id);
+
+	QString rc = QString::fromUtf8(obs_data_get_string(s, "rate_control"));
+	if (rc.isEmpty())
+		rc = "CBR";
+	/* map onto what this encoder actually calls it */
+	if (props && obs_properties_get(props, "rate_control")) {
+		QStringList candidates{rc};
+		if (rc == "VBR")
+			candidates << "ABR";
+		else if (rc == "ABR")
+			candidates << "VBR";
+		else if (rc == "CRF")
+			candidates << "CQP" << "CQVBR" << "ICQ" << "CQ";
+		else if (rc == "CQP")
+			candidates << "CRF" << "CQ";
+		for (const QString &c : candidates) {
+			if (listHasString(props, "rate_control", c)) {
+				obs_data_set_string(d, "rate_control", c.toUtf8().constData());
+				break;
+			}
+		}
+	}
+
+	int64_t bitrate = obs_data_get_int(s, "bitrate");
+	int64_t maxBitrate = obs_data_get_int(s, "max_bitrate");
+	int64_t bufSize = obs_data_get_int(s, "buffer_size");
+	int64_t cq = obs_data_get_int(s, "cq_level");
+	if (bitrate > 0)
+		obs_data_set_int(d, "bitrate", bitrate);
+	if (rc == "VBR" || rc == "ABR") {
+		if (maxBitrate > 0) {
+			obs_data_set_int(d, "max_bitrate", maxBitrate);
+			if (props && obs_properties_get(props, "limit_bitrate"))
+				obs_data_set_bool(d, "limit_bitrate", true);
+		}
+	}
+	if (props && obs_properties_get(props, "use_bufsize")) {
+		/* x264: CBR uses VBV = bitrate unless a custom buffer is set */
+		obs_data_set_bool(d, "use_bufsize", bufSize > 0);
+		obs_data_set_int(d, "buffer_size", bufSize > 0 ? bufSize : bitrate);
+	}
+	if (rc == "CRF" || rc == "CQP") {
+		for (const char *k : {"crf", "cqp", "cqp_value"})
+			if (props && obs_properties_get(props, k))
+				obs_data_set_int(d, k, cq);
+		if (props && obs_properties_get(props, "quality")) /* VideoToolbox: 0-100 */
+			obs_data_set_int(d, "quality", std::clamp<int64_t>(100 - cq * 2, 0, 100));
+	}
+	obs_data_set_int(d, "keyint_sec", std::max<int64_t>(obs_data_get_int(s, "keyint_sec"), 0));
+
+	QString profile = QString::fromUtf8(obs_data_get_string(s, "profile"));
+	if (!profile.isEmpty() && props && obs_properties_get(props, "profile"))
+		setTyped(d, props, "profile", profile);
+	QString preset = QString::fromUtf8(obs_data_get_string(s, "preset"));
+	if (!preset.isEmpty()) {
+		const char *key = (props && obs_properties_get(props, "preset2")) ? "preset2" : "preset";
+		setTyped(d, props, key, preset);
+	}
+	QString tune = QString::fromUtf8(obs_data_get_string(s, "tune"));
+	if (!tune.isEmpty())
+		setTyped(d, props, "tune", tune);
+
+	int64_t bf = obs_data_get_int(s, "bframes");
+	if (props && obs_properties_get(props, "bf"))
+		obs_data_set_int(d, "bf", bf);
+	if (props && obs_property_get_type(obs_properties_get(props, "bframes")) == OBS_PROPERTY_BOOL)
+		obs_data_set_bool(d, "bframes", bf > 0);
+	else if (props && obs_properties_get(props, "bframes"))
+		obs_data_set_int(d, "bframes", bf);
+
+	/* anything else: one key=value per line or separated by spaces */
+	QString custom = QString::fromUtf8(obs_data_get_string(s, "venc_opts"));
+	for (const QString &tok : custom.split(QRegularExpression("[\\s;]+"), Qt::SkipEmptyParts)) {
+		qsizetype eq = tok.indexOf('=');
+		if (eq > 0)
+			setTyped(d, props, tok.left(eq), tok.mid(eq + 1));
+	}
+
+	if (props)
+		obs_properties_destroy(props);
+	return d;
+}
+
+QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
+{
+	QString proto = QString::fromUtf8(obs_data_get_string(s, "protocol")).toLower();
+	QString server = QString::fromUtf8(obs_data_get_string(s, "server")).trimmed();
+	if (proto.isEmpty())
+		proto = "rtmp";
+	if (keyOut)
+		keyOut->clear();
+	if (proto == "rtmp" || proto == "rtmps") {
+		if (!server.contains("://"))
+			server = proto + "://" + server;
+		if (keyOut)
+			*keyOut = QString::fromUtf8(obs_data_get_string(s, "key")).trimmed();
+		return server;
+	}
+	if (!server.contains("://"))
+		server = proto + "://" + server;
+	if (proto != "srt")
+		return server;
+
+	QStringList params;
+	QString mode = QString::fromUtf8(obs_data_get_string(s, "srt_mode"));
+	if (!mode.isEmpty() && mode != "caller")
+		params << "mode=" + mode;
+	int64_t latency = obs_data_get_int(s, "srt_latency_ms");
+	if (latency > 0)
+		params << QStringLiteral("latency=%1").arg(latency * 1000); /* libsrt via FFmpeg: microseconds */
+	QString pass = QString::fromUtf8(obs_data_get_string(s, "srt_passphrase"));
+	if (!pass.isEmpty()) {
+		params << "passphrase=" + QString::fromUtf8(QUrl::toPercentEncoding(pass));
+		int64_t len = obs_data_get_int(s, "srt_pbkeylen");
+		params << QStringLiteral("pbkeylen=%1").arg(len == 24 || len == 32 ? len : 16);
+	}
+	QString sid = QString::fromUtf8(obs_data_get_string(s, "srt_streamid"));
+	if (!sid.isEmpty())
+		params << "streamid=" + QString::fromUtf8(QUrl::toPercentEncoding(sid));
+	params << "pkt_size=1316";
+	if (params.isEmpty())
+		return server;
+	return server + (server.contains('?') ? "&" : "?") + params.join('&');
+}
+
+bool ExternalOutputManager::createEncoders(ExternalOutput *o, QString &error)
+{
+	QString vid = QString::fromUtf8(obs_data_get_string(o->settings, "venc"));
+	if (vid.isEmpty() || !encoderExists(vid.toUtf8().constData()))
+		vid = defaultVideoEncoder();
+	QString aid = QString::fromUtf8(obs_data_get_string(o->settings, "aenc"));
+	if (aid.isEmpty() || !encoderExists(aid.toUtf8().constData()))
+		aid = defaultAudioEncoder();
+
+	QByteArray vname = QStringLiteral("OpenMix %1 video").arg(o->name).toUtf8();
+	QByteArray aname = QStringLiteral("OpenMix %1 audio").arg(o->name).toUtf8();
+	QByteArray vidU = vid.toUtf8();
+	OBSDataAutoRelease vs = buildVideoEncoderSettings(vidU.constData(), o->settings);
+	OBSEncoderAutoRelease venc = obs_video_encoder_create(vidU.constData(), vname.constData(), vs, nullptr);
+	if (!venc) {
+		error = "Could not create the video encoder " + vid;
+		return false;
+	}
+	obs_encoder_set_video(venc, o->video);
+	uint32_t cx = (uint32_t)obs_data_get_int(o->settings, "scale_cx");
+	uint32_t cy = (uint32_t)obs_data_get_int(o->settings, "scale_cy");
+	if (cx >= 16 && cy >= 16)
+		obs_encoder_set_scaled_size(venc, cx & ~1u, cy & ~1u);
+
+	OBSDataAutoRelease as = obs_encoder_defaults(aid.toUtf8().constData());
+	if (!as)
+		as = obs_data_create();
+	int64_t abitrate = obs_data_get_int(o->settings, "abitrate");
+	obs_data_set_int(as, "bitrate", abitrate > 0 ? abitrate : 160);
+	OBSEncoderAutoRelease aenc =
+		obs_audio_encoder_create(aid.toUtf8().constData(), aname.constData(), as, 0, nullptr);
+	if (!aenc) {
+		error = "Could not create the audio encoder " + aid;
+		return false;
+	}
+	obs_encoder_set_audio(aenc, obs_get_audio());
+
+	o->videoEncoder = venc.Get();
+	o->audioEncoder = aenc.Get();
+	obs_log(LOG_INFO, "Output '%s': video %s, audio %s", o->name.toUtf8().constData(), vidU.constData(),
+		aid.toUtf8().constData());
+	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* add / remove / routing                                             */
+
 QString ExternalOutputManager::add(const QString &kind, const QString &name)
 {
 	auto o = std::make_unique<ExternalOutput>();
@@ -111,15 +506,38 @@ QString ExternalOutputManager::add(const QString &kind, const QString &name)
 	o->kind = kind;
 	o->name = name;
 	OBSDataAutoRelease s = obs_data_create();
+	QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+	if (dir.isEmpty())
+		dir = QDir::homePath();
 	if (kind == "ndi") {
 		obs_data_set_string(s, "ndi_name", name.toUtf8().constData());
 		obs_data_set_bool(s, "uses_video", true);
 		obs_data_set_bool(s, "uses_audio", true);
+	} else if (kind == "display") {
+		QList<QScreen *> screens = QGuiApplication::screens();
+		/* pick the last screen - usually the external HDMI one */
+		int idx = (int)screens.size() - 1;
+		if (idx >= 0) {
+			obs_data_set_string(s, "screen_name", screens[idx]->name().toUtf8().constData());
+			obs_data_set_int(s, "screen_index", idx);
+		}
+	} else if (kind == "stream") {
+		applyStreamDefaults(s);
+		obs_data_set_string(s, "protocol", "rtmp");
+		obs_data_set_string(s, "server", "rtmp://");
+		obs_data_set_string(s, "srt_mode", "caller");
+		obs_data_set_int(s, "srt_latency_ms", 200);
+		obs_data_set_int(s, "srt_pbkeylen", 16);
+		obs_data_set_bool(s, "reconnect", true);
+		obs_data_set_int(s, "retry_delay", 2);
+		obs_data_set_int(s, "max_retries", 25);
+	} else if (kind == "record") {
+		applyStreamDefaults(s);
+		obs_data_set_int(s, "bitrate", 25000);
+		obs_data_set_int(s, "abitrate", 320);
+		QString path = dir + "/OpenMix {name} {date} {time}.mkv";
+		obs_data_set_string(s, "target", path.toUtf8().constData());
 	} else if (kind == "ffmpeg") {
-		/* ISO recorder / SRT-RTMP sender, encoded by FFmpeg inside OBS */
-		QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-		if (dir.isEmpty())
-			dir = QDir::homePath();
 		QString path = dir + "/OpenMix {name} {date} {time}.mkv";
 		obs_data_set_string(s, "target", path.toUtf8().constData());
 		obs_data_set_string(s, "format_name", "matroska");
@@ -141,33 +559,71 @@ void ExternalOutputManager::remove(const QString &id)
 {
 	for (size_t i = 0; i < m_outputs.size(); i++) {
 		if (m_outputs[i]->id == id) {
-			teardown(m_outputs[i].get());
-			m_outputs.erase(m_outputs.begin() + i);
+			teardown(m_outputs[i].get(), true);
+			m_outputs.erase(m_outputs.begin() + (std::ptrdiff_t)i);
 			emit outputsChanged();
 			return;
 		}
 	}
 }
 
-obs_source_t *ExternalOutputManager::sourceForFeed(const QString &feed)
+OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 {
 	if (!ENGINE->isInitialized())
 		return nullptr;
-	if (feed == "program")
-		return ENGINE->masterSource();
-	if (feed == "clean")
-		return ENGINE->cleanSource();
-	if (feed == "preview")
-		return ENGINE->previewSource();
-	if (feed == "multiview")
+	const QString &feed = o->feed;
+	if (feed == "multiview") {
+		ENGINE->releaseCustomMix(o->id);
 		return ENGINE->multiviewSource();
-	if (feed == "overlays")
-		return ENGINE->overlaysSource();
-	if (feed.startsWith("input:")) {
-		Input *in = ENGINE->inputByKey(feed.mid(6));
-		return in ? in->sceneSource() : nullptr;
 	}
-	return ENGINE->masterSource();
+
+	QString base;
+	if (feed == "program" || feed == "clean")
+		base = "program";
+	else if (feed == "overlays")
+		base = "none";
+	else if (feed == "preview")
+		base = ENGINE->previewKey().isEmpty() ? QStringLiteral("none") : "input:" + ENGINE->previewKey();
+	else if (feed.startsWith("input:") || feed.startsWith("obs:"))
+		base = feed;
+	else
+		base = "program";
+
+	uint32_t mask = o->overlayMask < 0 ? defaultOverlayMask(feed) : (uint32_t)o->overlayMask;
+	if (feed == "clean" && o->overlayMask < 0)
+		mask = 0;
+	uint32_t all = ENGINE->allOverlaysMask();
+	mask &= all;
+
+	/* shared sources when nothing custom is needed */
+	OBSSource direct;
+	if (base == "program" && mask == all)
+		direct = ENGINE->masterSource();
+	else if (base == "program" && mask == 0)
+		direct = ENGINE->cleanSource();
+	else if (base == "none" && mask == all)
+		direct = ENGINE->overlaysSource();
+	else if (base.startsWith("input:") && mask == 0) {
+		Input *in = ENGINE->inputByKey(base.mid(6));
+		direct = in ? in->sceneSource() : nullptr;
+		if (!in) {
+			ENGINE->releaseCustomMix(o->id);
+			return nullptr;
+		}
+	} else if (base.startsWith("obs:") && mask == 0) {
+		OBSSourceAutoRelease s = obs_get_source_by_uuid(base.mid(4).toUtf8().constData());
+		if (!s) {
+			ENGINE->releaseCustomMix(o->id);
+			return nullptr;
+		}
+		if (obs_scene_from_source(s))
+			direct = s.Get();
+	}
+	if (direct) {
+		ENGINE->releaseCustomMix(o->id);
+		return direct;
+	}
+	return ENGINE->customMix(o->id, base, mask);
 }
 
 void ExternalOutputManager::setFeed(const QString &id, const QString &feed)
@@ -176,21 +632,210 @@ void ExternalOutputManager::setFeed(const QString &id, const QString &feed)
 	if (!o)
 		return;
 	o->feed = feed;
-	if (o->view)
-		obs_view_set_source(o->view, 0, sourceForFeed(feed));
+	refreshFeeds();
+	emit outputStateChanged(id);
+}
+
+void ExternalOutputManager::setOverlayMask(const QString &id, int mask)
+{
+	ExternalOutput *o = byId(id);
+	if (!o)
+		return;
+	o->overlayMask = mask < 0 ? -1 : (mask & 0xFF);
+	refreshFeeds();
 	emit outputStateChanged(id);
 }
 
 void ExternalOutputManager::refreshFeeds()
 {
 	for (auto &o : m_outputs) {
-		if (!o->view)
-			continue;
-		obs_source_t *want = sourceForFeed(o->feed);
-		OBSSourceAutoRelease cur = obs_view_get_source(o->view, 0);
-		if (cur.Get() != want)
-			obs_view_set_source(o->view, 0, want);
+		if (o->view) {
+			OBSSource want = sourceFor(o.get());
+			OBSSourceAutoRelease cur = obs_view_get_source(o->view, 0);
+			if (cur.Get() != want.Get())
+				obs_view_set_source(o->view, 0, want);
+		} else if (o->window) {
+			auto *d = o->window->findChild<OMDisplay *>();
+			OBSSource want = sourceFor(o.get());
+			if (d && d->source() != want.Get())
+				d->setSource(want);
+		}
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* display (HDMI / DisplayPort / projector) output                    */
+
+namespace {
+class DisplayOutputWindow : public QWidget {
+public:
+	DisplayOutputWindow() : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint)
+	{
+		setAttribute(Qt::WA_DeleteOnClose);
+		setCursor(Qt::BlankCursor);
+		setStyleSheet("background:black;");
+		auto *l = new QVBoxLayout(this);
+		l->setContentsMargins(0, 0, 0, 0);
+		display = new OMDisplay(this);
+		display->setBackground(0x000000);
+		display->setCursor(Qt::BlankCursor);
+		l->addWidget(display);
+	}
+	OMDisplay *display;
+
+protected:
+	void keyPressEvent(QKeyEvent *e) override
+	{
+		/* Shift+Esc closes, so a stray Esc never kills a live output */
+		if (e->key() == Qt::Key_Escape && (e->modifiers() & Qt::ShiftModifier))
+			close();
+		else
+			QWidget::keyPressEvent(e);
+	}
+};
+} // namespace
+
+bool ExternalOutputManager::startDisplay(ExternalOutput *o)
+{
+	QList<QScreen *> screens = QGuiApplication::screens();
+	QString name = QString::fromUtf8(obs_data_get_string(o->settings, "screen_name"));
+	int index = (int)obs_data_get_int(o->settings, "screen_index");
+	QScreen *screen = nullptr;
+	for (QScreen *s : screens)
+		if (!name.isEmpty() && s->name() == name)
+			screen = s;
+	if (!screen && name.isEmpty() && index >= 0 && index < screens.size())
+		screen = screens[index];
+	if (!screen) {
+		fail(o, QStringLiteral("Display \"%1\" is not connected.").arg(name));
+		return false;
+	}
+
+	auto *w = new DisplayOutputWindow();
+	w->setWindowTitle("OpenMix Output - " + o->name);
+	w->display->setSource(sourceFor(o));
+	w->setGeometry(screen->geometry());
+	w->showFullScreen();
+	o->window = w;
+	QString id = o->id;
+	connect(w, &QObject::destroyed, this, [this, id]() {
+		ExternalOutput *out = byId(id);
+		if (out && out->window.isNull()) {
+			ENGINE->releaseCustomMix(id);
+			emit outputStateChanged(out->id);
+		}
+	});
+	o->lastError.clear();
+	obs_log(LOG_INFO, "Display output '%s' on %s", o->name.toUtf8().constData(),
+		screen->name().toUtf8().constData());
+	emit outputStateChanged(o->id);
+	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* start / stop                                                       */
+
+void ExternalOutputManager::fail(ExternalOutput *o, const QString &error)
+{
+	o->lastError = error;
+	obs_log(LOG_WARNING, "External output '%s' failed: %s", o->name.toUtf8().constData(),
+		error.toUtf8().constData());
+	teardown(o);
+	emit outputStateChanged(o->id);
+}
+
+bool ExternalOutputManager::createView(ExternalOutput *o)
+{
+	obs_video_info ovi = {};
+	if (!obs_get_video_info(&ovi)) {
+		fail(o, "Video not initialised");
+		return false;
+	}
+	o->view = obs_view_create();
+	obs_view_set_source(o->view, 0, sourceFor(o));
+	o->video = obs_view_add2(o->view, &ovi);
+	if (!o->video) {
+		fail(o, "Could not create a video mix for this output");
+		return false;
+	}
+	return true;
+}
+
+static QString expandTarget(const QString &in, const QString &name)
+{
+	QString target = in;
+	QDateTime now = QDateTime::currentDateTime();
+	QString safeName = name;
+	safeName.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
+	target.replace("{name}", safeName);
+	target.replace("{date}", now.toString("yyyy-MM-dd"));
+	target.replace("{time}", now.toString("HH-mm-ss"));
+	if (target.startsWith("~/"))
+		target = QDir::homePath() + target.mid(1);
+	return target;
+}
+
+/* the output stopped (on request, or by itself: disconnect, disk full, device lost...) */
+void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
+{
+	auto *self = static_cast<ExternalOutputManager *>(data);
+	auto *out = static_cast<obs_output_t *>(calldata_ptr(cd, "output"));
+	int code = (int)calldata_int(cd, "code");
+	const char *lastError = calldata_string(cd, "last_error");
+	QString err = lastError && *lastError ? QString::fromUtf8(lastError) : QString();
+	if (err.isEmpty() && out) {
+		const char *e = obs_output_get_last_error(out);
+		if (e && *e)
+			err = QString::fromUtf8(e);
+	}
+	OBSWeakOutputAutoRelease weak = obs_output_get_weak_output(out);
+	OBSWeakOutput keep = weak.Get();
+	QMetaObject::invokeMethod(
+		self,
+		[self, keep, code, err]() {
+			for (auto &o : self->m_outputs) {
+				if (!o->output || !obs_weak_output_references_output(keep, o->output))
+					continue;
+				QString msg = err;
+				if (msg.isEmpty()) {
+					switch (code) {
+					case OBS_OUTPUT_SUCCESS:
+						msg = "Output stopped";
+						break;
+					case OBS_OUTPUT_BAD_PATH:
+						msg = "Invalid path or URL";
+						break;
+					case OBS_OUTPUT_CONNECT_FAILED:
+						msg = "Could not connect to the server";
+						break;
+					case OBS_OUTPUT_INVALID_STREAM:
+						msg = o->kind == "stream" &&
+								      QString::fromUtf8(obs_data_get_string(
+										      o->settings, "protocol")) != "rtmp" &&
+								      QString::fromUtf8(obs_data_get_string(
+										      o->settings, "protocol")) != "rtmps"
+							      ? "Could not connect - check the address, port, SRT mode, "
+								"passphrase and stream ID"
+							      : "Invalid stream key";
+						break;
+					case OBS_OUTPUT_DISCONNECTED:
+						msg = "Disconnected from the server";
+						break;
+					case OBS_OUTPUT_NO_SPACE:
+						msg = "Disk full";
+						break;
+					case OBS_OUTPUT_ENCODE_ERROR:
+						msg = "Encoder error";
+						break;
+					default:
+						msg = QStringLiteral("Output stopped (code %1)").arg(code);
+					}
+				}
+				self->fail(o.get(), msg);
+				return;
+			}
+		},
+		Qt::QueuedConnection);
 }
 
 bool ExternalOutputManager::start(const QString &id)
@@ -198,95 +843,241 @@ bool ExternalOutputManager::start(const QString &id)
 	ExternalOutput *o = byId(id);
 	if (!o)
 		return false;
-	if (o->output && obs_output_active(o->output))
+	if (isActive(id))
 		return true;
 	teardown(o);
 
-	const char *type = o->kind == "ndi" ? "ndi_output" : o->kind == "ffmpeg" ? "ffmpeg_output" : "decklink_output";
+	if (!ENGINE->isInitialized()) {
+		o->lastError = "Engine not ready";
+		return false;
+	}
+	if (o->kind == "display")
+		return startDisplay(o);
+
+	QString proto = QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).toLower();
+	const char *type = "decklink_output";
+	if (o->kind == "ndi")
+		type = "ndi_output";
+	else if (o->kind == "ffmpeg")
+		type = "ffmpeg_output";
+	else if (o->kind == "record")
+		type = "ffmpeg_muxer";
+	else if (o->kind == "stream")
+		type = (proto == "srt" || proto == "rist") ? "ffmpeg_mpegts_muxer" : "rtmp_output";
+
+	if (!outputTypeExists(type)) {
+		fail(o, o->kind == "ndi"        ? "NDI output not available - install the DistroAV plugin."
+			: o->kind == "decklink" ? "DeckLink output not available - install Blackmagic Desktop Video."
+						: QStringLiteral("%1 is not available in this OBS build.").arg(type));
+		return false;
+	}
+
+	OBSDataAutoRelease outSettings = obs_data_create();
 	if (o->kind == "ffmpeg") {
-		/* expand {name} {date} {time} in the file name / URL for every start */
-		QString target = QString::fromUtf8(obs_data_get_string(o->settings, "target"));
-		QDateTime now = QDateTime::currentDateTime();
-		QString safeName = o->name;
-		safeName.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
-		target.replace("{name}", safeName);
-		target.replace("{date}", now.toString("yyyy-MM-dd"));
-		target.replace("{time}", now.toString("HH-mm-ss"));
+		QString target = expandTarget(QString::fromUtf8(obs_data_get_string(o->settings, "target")), o->name);
 		obs_data_set_string(o->settings, "url", target.toUtf8().constData());
 		if (!target.contains("://"))
 			QDir().mkpath(QFileInfo(target).absolutePath());
-	}
-	if (!outputTypeExists(type)) {
-		o->lastError = o->kind == "ndi"      ? "NDI output not available - install the DistroAV plugin."
-			       : o->kind == "ffmpeg" ? "FFmpeg output not available in this OBS build."
-						     : "DeckLink output not available - install Blackmagic Desktop Video.";
-		emit outputStateChanged(id);
-		return false;
+		obs_data_apply(outSettings, o->settings);
+	} else if (o->kind == "record") {
+		QString target = expandTarget(QString::fromUtf8(obs_data_get_string(o->settings, "target")), o->name);
+		QDir().mkpath(QFileInfo(target).absolutePath());
+		obs_data_set_string(outSettings, "path", target.toUtf8().constData());
+		obs_data_set_string(outSettings, "muxer_settings", obs_data_get_string(o->settings, "muxer_settings"));
+		obs_data_set_string(o->settings, "last_path", target.toUtf8().constData());
+	} else if (o->kind == "ndi") {
+		if (!obs_data_has_user_value(o->settings, "ndi_name"))
+			obs_data_set_string(o->settings, "ndi_name", o->name.toUtf8().constData());
+		obs_data_apply(outSettings, o->settings);
+	} else if (o->kind == "decklink") {
+		obs_data_apply(outSettings, o->settings);
 	}
 
-	obs_video_info ovi = {};
-	if (!obs_get_video_info(&ovi)) {
-		o->lastError = "Video not initialised";
+	if (!createView(o))
 		return false;
-	}
 
-	o->view = obs_view_create();
-	obs_view_set_source(o->view, 0, sourceForFeed(o->feed));
-	o->video = obs_view_add2(o->view, &ovi);
-	if (!o->video) {
-		o->lastError = "Could not create a video mix for this output";
-		teardown(o);
-		emit outputStateChanged(id);
-		return false;
+	bool encoded = o->kind == "stream" || o->kind == "record";
+	if (encoded) {
+		QString err;
+		if (!createEncoders(o, err)) {
+			fail(o, err);
+			return false;
+		}
 	}
 
 	QByteArray name = QStringLiteral("OpenMix Output: %1").arg(o->name).toUtf8();
-	if (o->kind == "ndi" && !obs_data_has_user_value(o->settings, "ndi_name"))
-		obs_data_set_string(o->settings, "ndi_name", o->name.toUtf8().constData());
-	OBSOutputAutoRelease out = obs_output_create(type, name.constData(), o->settings, nullptr);
+	OBSOutputAutoRelease out = obs_output_create(type, name.constData(), outSettings, nullptr);
 	if (!out) {
-		o->lastError = "Could not create output";
-		teardown(o);
-		emit outputStateChanged(id);
+		fail(o, "Could not create output");
 		return false;
 	}
 	o->output = out.Get();
-	obs_output_set_media(o->output, o->video, obs_get_audio());
+	signal_handler_connect(obs_output_get_signal_handler(o->output), "stop", outputStopped, this);
+
+	if (encoded) {
+		obs_output_set_video_encoder(o->output, o->videoEncoder);
+		obs_output_set_audio_encoder(o->output, o->audioEncoder, 0);
+	} else {
+		obs_output_set_media(o->output, o->video, obs_get_audio());
+	}
+
+	if (o->kind == "stream") {
+		QString key;
+		QString url = composeStreamUrl(o->settings, &key);
+		if (url.endsWith("://")) {
+			fail(o, "No server URL set");
+			return false;
+		}
+		OBSDataAutoRelease ss = obs_data_create();
+		obs_data_set_string(ss, "server", url.toUtf8().constData());
+		obs_data_set_string(ss, "key", key.toUtf8().constData());
+		obs_data_set_bool(ss, "use_auth", false);
+		OBSServiceAutoRelease svc = obs_service_create_private("rtmp_custom", name.constData(), ss);
+		if (!svc) {
+			fail(o, "Could not create the stream service");
+			return false;
+		}
+		o->service = svc.Get();
+		obs_output_set_service(o->output, o->service);
+		bool reconnect = obs_data_get_bool(o->settings, "reconnect");
+		obs_output_set_reconnect_settings(o->output,
+						  reconnect ? (int)obs_data_get_int(o->settings, "max_retries") : 0,
+						  (int)std::max<int64_t>(1, obs_data_get_int(o->settings, "retry_delay")));
+		QString safe = url;
+		safe.replace(QRegularExpression("passphrase=[^&]*"), "passphrase=***");
+		obs_log(LOG_INFO, "Output '%s' streaming to %s", o->name.toUtf8().constData(),
+			safe.toUtf8().constData());
+	}
 
 	if (!obs_output_start(o->output)) {
 		const char *err = obs_output_get_last_error(o->output);
-		o->lastError = err ? QString::fromUtf8(err)
-				   : (o->kind == "decklink"
-					      ? "Failed to start. Check the device is free and that the selected mode's "
-						"frame rate matches OBS (Settings > Video)."
-					      : "Failed to start.");
-		obs_log(LOG_WARNING, "External output '%s' failed: %s", o->name.toUtf8().constData(),
-			o->lastError.toUtf8().constData());
-		teardown(o);
-		emit outputStateChanged(id);
+		QString msg = err && *err ? QString::fromUtf8(err)
+			      : o->kind == "decklink"
+				      ? "Failed to start. Check the device is free and that the selected mode's frame rate "
+					"matches OBS (Settings > Video)."
+			      : o->kind == "stream" ? "Failed to connect. Check the server URL / stream key and network."
+						    : "Failed to start.";
+		fail(o, msg);
 		return false;
 	}
 	o->lastError.clear();
+	o->lastBytes = 0;
+	o->lastStatsMs = QDateTime::currentMSecsSinceEpoch();
+	o->kbps = 0;
 	obs_log(LOG_INFO, "External output '%s' started (%s)", o->name.toUtf8().constData(), type);
 	emit outputStateChanged(id);
 	return true;
 }
 
-void ExternalOutputManager::teardown(ExternalOutput *o)
+void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 {
-	if (o->output) {
-		if (obs_output_active(o->output))
-			obs_output_stop(o->output);
+	if (r.output && force && obs_output_active(r.output))
+		obs_output_force_stop(r.output);
+	r.output = nullptr;
+	r.videoEncoder = nullptr;
+	r.audioEncoder = nullptr;
+	r.service = nullptr;
+	if (r.view) {
+		obs_view_set_source(r.view, 0, nullptr);
+		obs_view_remove(r.view);
+		obs_view_destroy(r.view);
+		r.view = nullptr;
+	}
+}
+
+void ExternalOutputManager::teardown(ExternalOutput *o, bool graceful)
+{
+	if (o->window) {
+		QWidget *w = o->window;
+		o->window = nullptr;
+		w->close();
+	}
+	if (o->output && graceful && obs_output_active(o->output)) {
+		/* let recorders finalise their file / streams flush before the mix goes away */
+		obs_output_stop(o->output);
+		Retiring r;
+		r.output = o->output;
+		r.videoEncoder = o->videoEncoder;
+		r.audioEncoder = o->audioEncoder;
+		r.service = o->service;
+		r.view = o->video ? o->view : nullptr;
+		if (!o->video && o->view)
+			obs_view_destroy(o->view);
+		r.deadline = QDateTime::currentMSecsSinceEpoch() + 15000;
+		m_retiring.push_back(std::move(r));
+	} else {
+		if (o->output && obs_output_active(o->output))
+			obs_output_force_stop(o->output);
 		o->output = nullptr;
+		o->videoEncoder = nullptr;
+		o->audioEncoder = nullptr;
+		o->service = nullptr;
+		if (o->view) {
+			obs_view_set_source(o->view, 0, nullptr);
+			if (o->video)
+				obs_view_remove(o->view);
+			obs_view_destroy(o->view);
+		}
 	}
-	if (o->view) {
-		obs_view_set_source(o->view, 0, nullptr);
-		if (o->video)
-			obs_view_remove(o->view);
-		obs_view_destroy(o->view);
-	}
+	o->output = nullptr;
+	o->videoEncoder = nullptr;
+	o->audioEncoder = nullptr;
+	o->service = nullptr;
 	o->view = nullptr;
 	o->video = nullptr;
+	o->kbps = 0;
+	ENGINE->releaseCustomMix(o->id);
+}
+
+void ExternalOutputManager::pollStats()
+{
+	qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (size_t i = 0; i < m_retiring.size();) {
+		Retiring &r = m_retiring[i];
+		bool done = !r.output || !obs_output_active(r.output);
+		if (done || now > r.deadline) {
+			finishRetiring(r, !done);
+			m_retiring.erase(m_retiring.begin() + (std::ptrdiff_t)i);
+		} else {
+			i++;
+		}
+	}
+
+	for (auto &o : m_outputs) {
+		if (!o->output || !obs_output_active(o->output))
+			continue;
+		uint64_t bytes = obs_output_get_total_bytes(o->output);
+		qint64 dt = now - o->lastStatsMs;
+		if (dt >= 1000) {
+			o->kbps = bytes >= o->lastBytes ? (double)(bytes - o->lastBytes) * 8.0 / (double)dt : 0.0;
+			o->lastBytes = bytes;
+			o->lastStatsMs = now;
+		}
+	}
+}
+
+QString ExternalOutputManager::statusText(const QString &id)
+{
+	ExternalOutput *o = byId(id);
+	if (!o)
+		return QString();
+	if (o->kind == "display")
+		return o->window ? QStringLiteral("● Live") : (o->lastError.isEmpty() ? "Stopped" : o->lastError);
+	if (!isActive(id))
+		return o->lastError.isEmpty() ? "Stopped" : o->lastError;
+	if (obs_output_reconnecting(o->output))
+		return "↻ Reconnecting…";
+	if (!obs_output_active(o->output))
+		return o->kind == "stream" ? "… Connecting" : "… Starting";
+	QString s = "● Live";
+	if (o->kind == "stream" || o->kind == "record") {
+		s += QStringLiteral("  %1 kbps").arg(qRound(o->kbps));
+		int total = obs_output_get_total_frames(o->output);
+		int dropped = obs_output_get_frames_dropped(o->output);
+		if (total > 0)
+			s += QStringLiteral("  dropped %1 (%2%)").arg(dropped).arg(100.0 * dropped / total, 0, 'f', 1);
+	}
+	return s;
 }
 
 void ExternalOutputManager::stop(const QString &id)
@@ -294,14 +1085,24 @@ void ExternalOutputManager::stop(const QString &id)
 	ExternalOutput *o = byId(id);
 	if (!o)
 		return;
-	teardown(o);
+	teardown(o, true);
 	emit outputStateChanged(id);
 }
 
 bool ExternalOutputManager::isActive(const QString &id)
 {
 	ExternalOutput *o = byId(id);
-	return o && o->output && obs_output_active(o->output);
+	if (!o)
+		return false;
+	if (o->kind == "display")
+		return !o->window.isNull();
+	return o->output != nullptr; /* held from start (incl. connecting) until it stops */
+}
+
+bool ExternalOutputManager::isReconnecting(const QString &id)
+{
+	ExternalOutput *o = byId(id);
+	return o && o->output && obs_output_reconnecting(o->output);
 }
 
 void ExternalOutputManager::startAll()
@@ -327,8 +1128,11 @@ bool ExternalOutputManager::anyActive()
 void ExternalOutputManager::applySettings(const QString &id)
 {
 	if (isActive(id)) {
-		stop(id);
+		ExternalOutput *o = byId(id);
+		teardown(o, false);
 		start(id);
+	} else {
+		refreshFeeds();
 	}
 	emit outputsChanged();
 }
@@ -336,9 +1140,15 @@ void ExternalOutputManager::applySettings(const QString &id)
 void ExternalOutputManager::shutdown()
 {
 	for (auto &o : m_outputs)
-		teardown(o.get());
+		teardown(o.get(), false);
+	for (auto &r : m_retiring)
+		finishRetiring(r, true);
+	m_retiring.clear();
 	m_outputs.clear();
 }
+
+/* ------------------------------------------------------------------ */
+/* persistence                                                        */
 
 void ExternalOutputManager::save(obs_data_t *data) const
 {
@@ -349,6 +1159,7 @@ void ExternalOutputManager::save(obs_data_t *data) const
 		obs_data_set_string(d, "name", o->name.toUtf8().constData());
 		obs_data_set_string(d, "kind", o->kind.toUtf8().constData());
 		obs_data_set_string(d, "feed", o->feed.toUtf8().constData());
+		obs_data_set_int(d, "overlay_mask", o->overlayMask);
 		obs_data_set_bool(d, "auto_start", o->autoStart);
 		obs_data_set_obj(d, "settings", o->settings);
 		obs_data_array_push_back(arr, d);
@@ -367,6 +1178,7 @@ void ExternalOutputManager::load(obs_data_t *data)
 		o->name = QString::fromUtf8(obs_data_get_string(d, "name"));
 		o->kind = QString::fromUtf8(obs_data_get_string(d, "kind"));
 		o->feed = QString::fromUtf8(obs_data_get_string(d, "feed"));
+		o->overlayMask = obs_data_has_user_value(d, "overlay_mask") ? (int)obs_data_get_int(d, "overlay_mask") : -1;
 		o->autoStart = obs_data_get_bool(d, "auto_start");
 		OBSDataAutoRelease s = obs_data_get_obj(d, "settings");
 		if (!s)

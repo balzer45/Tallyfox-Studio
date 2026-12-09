@@ -448,6 +448,23 @@ QString ApiServer::stateXml()
 		     .arg(boolStr(obs_frontend_recording_active()))
 		     .arg(boolStr(OUTPUTS->anyActive()))
 		     .arg(boolStr(obs_frontend_streaming_active()));
+	x += "<outputs>";
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		QStringList ov;
+		uint32_t mask = OUTPUTS->effectiveOverlayMask(o);
+		for (int ch = 0; ch < e->overlayChannelCount(); ch++)
+			if (mask & (1u << ch))
+				ov << QString::number(ch + 1);
+		x += QStringLiteral("<output number=\"%1\" name=\"%2\" type=\"%3\" feed=\"%4\" overlays=\"%5\" "
+				    "active=\"%6\" kbps=\"%7\" status=\"%8\"/>")
+			     .arg(i + 1)
+			     .arg(esc(o->name), esc(o->kind), esc(ExternalOutputManager::feedLabel(o->feed)),
+				  ov.join('+'), boolStr(OUTPUTS->isActive(o->id)))
+			     .arg(qRound(o->kbps))
+			     .arg(esc(OUTPUTS->statusText(o->id)));
+	}
+	x += "</outputs>";
 	x += "<playList>False</playList><multiCorder>False</multiCorder><fullscreen>False</fullscreen>";
 	auto ml = ENGINE->masterLevels();
 	x += QStringLiteral("<audio><master volume=\"100\" muted=\"False\" meterF1=\"%1\" meterF2=\"%2\" "

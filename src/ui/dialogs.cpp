@@ -17,7 +17,9 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -28,6 +30,8 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScreen>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -589,20 +593,23 @@ void InputSettingsDialog::applyLayer(int row)
 OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 {
 	setWindowTitle("External Outputs");
-	resize(900, 420);
+	resize(1280, 480);
 	auto *root = new QVBoxLayout(this);
 	auto *info = new QLabel(
-		"Add as many SDI (Blackmagic DeckLink), NDI and recorder/stream outputs as you like. Each output can carry its own "
-		"feed: Program, clean Program, Preview, Multiview, Overlays-only (for external keying) or any single "
-		"input (ISO). SDI outputs need a DeckLink mode whose frame rate matches OBS Settings > Video.",
+		"Add as many outputs as you like: SDI / HDMI out of Blackmagic cards, any HDMI / DisplayPort screen or "
+		"projector, NDI, RTMP / SRT / RIST streams and ISO recorders. Each output carries its own feed (Program, "
+		"clean Program, Preview, Multiview, Overlays-only, any input, or any OBS scene/source) and its own "
+		"choice of overlay channels.",
 		this);
 	info->setWordWrap(true);
 	root->addWidget(info);
 
-	m_table = new QTableWidget(0, 6, this);
-	m_table->setHorizontalHeaderLabels({"#", "Name", "Type", "Feed", "Auto-start", "Status"});
-	m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-	m_table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+	m_table = new QTableWidget(0, 7, this);
+	m_table->setHorizontalHeaderLabels({"#", "Name", "Type", "Feed", "Overlays", "Auto", "Status"});
+	for (int c : {0, 1, 3, 4, 5})
+		m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+	m_table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
 	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -610,22 +617,46 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	root->addWidget(m_table, 1);
 	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this]() { editOutput(selectedId()); });
 
+	auto *addRow = new QHBoxLayout();
+	auto *addLabel = new QLabel("Add:", this);
+	addRow->addWidget(addLabel);
+	auto addButton = [&](const QString &text, const QString &kind, const QString &baseName, bool enabled,
+			     const QString &tip) {
+		auto *b = new QPushButton(text, this);
+		b->setEnabled(enabled);
+		b->setToolTip(tip);
+		addRow->addWidget(b);
+		connect(b, &QPushButton::clicked, this, [this, kind, baseName]() {
+			QString id = OUTPUTS->add(kind, QStringLiteral("%1 %2").arg(baseName).arg(OUTPUTS->count() + 1));
+			reload();
+			editOutput(id);
+		});
+		return b;
+	};
+	bool dl = ExternalOutputManager::decklinkAvailable();
+	addButton("SDI / HDMI (Blackmagic)", "decklink", "Blackmagic", dl,
+		  dl ? "DeckLink, UltraStudio, Intensity or Mini Monitor - SDI or HDMI depending on the device"
+		     : "Install Blackmagic Desktop Video to enable Blackmagic SDI / HDMI outputs.");
+	addButton("HDMI / Display", "display", "Display", true,
+		  "Full-screen output on any screen the computer drives: the HDMI port, DisplayPort, USB-C, a projector");
+	bool ndi = ExternalOutputManager::ndiAvailable();
+	addButton("NDI", "ndi", "OpenMix Output", ndi,
+		  ndi ? "NDI sender" : "Install the DistroAV plugin to enable NDI outputs.");
+	bool enc = ExternalOutputManager::outputTypeExists("rtmp_output") ||
+		   ExternalOutputManager::outputTypeExists("ffmpeg_mpegts_muxer");
+	addButton("Stream (RTMP / SRT)", "stream", "Stream", enc,
+		  "RTMP, RTMPS, SRT or RIST with broadcast encoding settings (CBR, GOP, profile...)");
+	addButton("Recorder", "record", "Recorder", ExternalOutputManager::outputTypeExists("ffmpeg_muxer"),
+		  "ISO-record any feed with hardware or x264 encoding");
+	addRow->addStretch(1);
+	root->addLayout(addRow);
+
 	auto *row = new QHBoxLayout();
 	auto mk = [&](const QString &t) {
 		auto *b = new QPushButton(t, this);
 		row->addWidget(b);
 		return b;
 	};
-	QPushButton *addSdi = mk("Add SDI Output");
-	QPushButton *addNdi = mk("Add NDI Output");
-	QPushButton *addRec = mk("Add Recorder / Stream");
-	addRec->setToolTip("ISO-record any feed to a file, or send it over SRT / RTMP / UDP");
-	addRec->setEnabled(ExternalOutputManager::ffmpegAvailable());
-	connect(addRec, &QPushButton::clicked, this, [this]() {
-		QString id = OUTPUTS->add("ffmpeg", QStringLiteral("Recorder %1").arg(OUTPUTS->count() + 1));
-		reload();
-		editOutput(id);
-	});
 	QPushButton *edit = mk("Configure…");
 	QPushButton *del = mk("Remove");
 	row->addStretch(1);
@@ -634,23 +665,7 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	QPushButton *startAll = mk("Start All");
 	QPushButton *stopAll = mk("Stop All");
 	root->addLayout(row);
-	addSdi->setEnabled(ExternalOutputManager::decklinkAvailable());
-	if (!addSdi->isEnabled())
-		addSdi->setToolTip("Install Blackmagic Desktop Video to enable SDI outputs.");
-	addNdi->setEnabled(ExternalOutputManager::ndiAvailable());
-	if (!addNdi->isEnabled())
-		addNdi->setToolTip("Install the DistroAV plugin to enable NDI outputs.");
 
-	connect(addSdi, &QPushButton::clicked, this, [this]() {
-		QString id = OUTPUTS->add("decklink", QStringLiteral("SDI %1").arg(OUTPUTS->count() + 1));
-		reload();
-		editOutput(id);
-	});
-	connect(addNdi, &QPushButton::clicked, this, [this]() {
-		QString id = OUTPUTS->add("ndi", QStringLiteral("OpenMix Output %1").arg(OUTPUTS->count() + 1));
-		reload();
-		editOutput(id);
-	});
 	connect(edit, &QPushButton::clicked, this, [this]() { editOutput(selectedId()); });
 	connect(del, &QPushButton::clicked, this, [this]() {
 		OUTPUTS->remove(selectedId());
@@ -675,6 +690,12 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 		OUTPUTS->stopAll();
 		reload();
 	});
+	connect(OUTPUTS, &ExternalOutputManager::outputStateChanged, this, &OutputsDialog::reload);
+
+	/* live status (bitrate, dropped frames, reconnects) */
+	auto *timer = new QTimer(this);
+	connect(timer, &QTimer::timeout, this, &OutputsDialog::reload);
+	timer->start(1000);
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -685,9 +706,18 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 QString OutputsDialog::selectedId() const
 {
 	int row = m_table->currentRow();
-	if (row < 0)
+	if (row < 0 || !m_table->item(row, 0))
 		return QString();
 	return m_table->item(row, 0)->data(Qt::UserRole).toString();
+}
+
+static QString overlayMaskLabel(uint32_t mask)
+{
+	QStringList on;
+	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++)
+		if (mask & (1u << ch))
+			on << QString::number(ch + 1);
+	return on.isEmpty() ? QStringLiteral("none") : on.join(' ');
 }
 
 void OutputsDialog::reload()
@@ -700,22 +730,22 @@ void OutputsDialog::reload()
 		num->setData(Qt::UserRole, o->id);
 		m_table->setItem(i, 0, num);
 		m_table->setItem(i, 1, new QTableWidgetItem(o->name));
-		QString type = o->kind == "ndi" ? "NDI" : o->kind == "ffmpeg" ? "Record/Stream" : "SDI";
-		if (o->kind == "ffmpeg")
-			type += " - " + QString::fromUtf8(obs_data_get_string(o->settings, "target")).section('/', -1);
-		if (o->kind == "decklink") {
-			const char *dev = obs_data_get_string(o->settings, "device_name");
-			const char *mode = obs_data_get_string(o->settings, "mode_name");
-			if (dev && *dev)
-				type += QStringLiteral(" - %1 %2").arg(dev, mode);
-		}
+		QString type = ExternalOutputManager::kindLabel(o->kind);
+		QString detail = ExternalOutputManager::describe(o);
+		if (!detail.isEmpty())
+			type += " - " + detail;
 		m_table->setItem(i, 2, new QTableWidgetItem(type));
 		m_table->setItem(i, 3, new QTableWidgetItem(ExternalOutputManager::feedLabel(o->feed)));
-		m_table->setItem(i, 4, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
+		m_table->setItem(i, 4,
+				 new QTableWidgetItem(ExternalOutputManager::feedSupportsOverlays(o->feed)
+							      ? overlayMaskLabel(OUTPUTS->effectiveOverlayMask(o))
+							      : QStringLiteral("-")));
+		m_table->setItem(i, 5, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
 		bool active = OUTPUTS->isActive(o->id);
-		auto *status = new QTableWidgetItem(active ? "● Running" : (o->lastError.isEmpty() ? "Stopped" : o->lastError));
-		status->setForeground(active ? QColor(80, 220, 120) : (o->lastError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
-		m_table->setItem(i, 5, status);
+		auto *status = new QTableWidgetItem(OUTPUTS->statusText(o->id));
+		status->setForeground(active ? (OUTPUTS->isReconnecting(o->id) ? QColor(255, 190, 60) : QColor(80, 220, 120))
+					     : (o->lastError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
+		m_table->setItem(i, 6, status);
 		if (o->id == sel)
 			m_table->selectRow(i);
 	}
@@ -730,28 +760,138 @@ void OutputsDialog::editOutput(const QString &id)
 		reload();
 }
 
+/* ------------------------------------------------------------------ */
+/* OutputEditDialog                                                   */
+
+static QString settingStr(obs_data_t *s, const char *k)
+{
+	return QString::fromUtf8(obs_data_get_string(s, k));
+}
+
+static void selectData(QComboBox *c, const QVariant &v)
+{
+	int i = c->findData(v);
+	if (i >= 0)
+		c->setCurrentIndex(i);
+}
+
 OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog(parent), m_id(id)
 {
 	ExternalOutput *o = OUTPUTS->byId(id);
-	setWindowTitle("Configure Output");
+	m_kind = o->kind;
+	setWindowTitle("Configure Output - " + ExternalOutputManager::kindLabel(o->kind));
+	resize(640, 600);
 	auto *root = new QVBoxLayout(this);
-	auto *form = new QFormLayout();
-	root->addLayout(form);
+	auto *tabs = new QTabWidget(this);
+	root->addWidget(tabs, 1);
+
+	/* ---------------- General ---------------- */
+	auto *general = new QWidget(tabs);
+	auto *form = new QFormLayout(general);
+	tabs->addTab(general, "General");
 	m_name = new QLineEdit(o->name, this);
 	form->addRow("Name", m_name);
+
 	m_feed = new QComboBox(this);
-	m_feed->addItem("Program (with overlays)", "program");
+	m_feed->addItem("Program", "program");
 	m_feed->addItem("Program clean (no overlays)", "clean");
-	m_feed->addItem("Overlays only (fill + key for external keyer)", "overlays");
+	m_feed->addItem("Overlays only (fill + key for an external keyer)", "overlays");
 	m_feed->addItem("Preview", "preview");
 	m_feed->addItem("Multiview", "multiview");
+	m_feed->insertSeparator(m_feed->count());
 	for (int i = 0; i < ENGINE->inputCount(); i++) {
 		Input *in = ENGINE->inputAt(i);
 		m_feed->addItem(QStringLiteral("Input %1: %2 (ISO)").arg(i + 1).arg(in->title), "input:" + in->key);
 	}
+	/* any OBS scene or source, so existing OBS setups can be routed too */
+	QString masterUuid = QString::fromUtf8(obs_source_get_uuid(ENGINE->masterSource()));
+	QList<QPair<QString, QString>> obsScenes, obsSources;
+	obs_enum_scenes(
+		[](void *p, obs_source_t *src) {
+			auto *list = static_cast<QList<QPair<QString, QString>> *>(p);
+			list->append({QString::fromUtf8(obs_source_get_name(src)), QString::fromUtf8(obs_source_get_uuid(src))});
+			return true;
+		},
+		&obsScenes);
+	obs_enum_sources(
+		[](void *p, obs_source_t *src) {
+			if (obs_source_get_type(src) != OBS_SOURCE_TYPE_INPUT ||
+			    !(obs_source_get_output_flags(src) & OBS_SOURCE_VIDEO))
+				return true;
+			auto *list = static_cast<QList<QPair<QString, QString>> *>(p);
+			list->append({QString::fromUtf8(obs_source_get_name(src)), QString::fromUtf8(obs_source_get_uuid(src))});
+			return true;
+		},
+		&obsSources);
+	bool sep = false;
+	for (auto &sc : obsScenes) {
+		if (sc.second == masterUuid)
+			continue;
+		if (!sep) {
+			m_feed->insertSeparator(m_feed->count());
+			sep = true;
+		}
+		m_feed->addItem("OBS scene: " + sc.first, "obs:" + sc.second);
+	}
+	for (auto &src : obsSources)
+		m_feed->addItem("OBS source: " + src.first, "obs:" + src.second);
+	if (m_feed->findData(o->feed) < 0)
+		m_feed->addItem(ExternalOutputManager::feedLabel(o->feed), o->feed);
 	m_feed->setCurrentIndex(std::max(0, m_feed->findData(o->feed)));
 	form->addRow("Feed", m_feed);
 
+	/* overlay channels on this output */
+	auto *ovWidget = new QWidget(this);
+	auto *ovRow = new QHBoxLayout(ovWidget);
+	ovRow->setContentsMargins(0, 0, 0, 0);
+	uint32_t mask = OUTPUTS->effectiveOverlayMask(o);
+	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++) {
+		auto *cb = new QCheckBox(QString::number(ch + 1), ovWidget);
+		cb->setChecked(mask & (1u << ch));
+		Input *in = ENGINE->inputByKey(ENGINE->overlay(ch).inputKey);
+		cb->setToolTip(in ? QStringLiteral("Overlay %1 - currently showing %2").arg(ch + 1).arg(in->title)
+				  : QStringLiteral("Overlay %1").arg(ch + 1));
+		ovRow->addWidget(cb);
+		m_ovChecks.push_back(cb);
+	}
+	auto *allBtn = new QPushButton("All", ovWidget);
+	auto *noneBtn = new QPushButton("None", ovWidget);
+	connect(allBtn, &QPushButton::clicked, this, [this]() {
+		for (auto *c : m_ovChecks)
+			c->setChecked(true);
+	});
+	connect(noneBtn, &QPushButton::clicked, this, [this]() {
+		for (auto *c : m_ovChecks)
+			c->setChecked(false);
+	});
+	ovRow->addWidget(allBtn);
+	ovRow->addWidget(noneBtn);
+	ovRow->addStretch(1);
+	m_ovRowLabel = new QLabel("Overlays shown", this);
+	form->addRow(m_ovRowLabel, ovWidget);
+	m_ovWidget = ovWidget;
+	auto *ovHint = new QLabel("Tick the overlay channels this output carries. Program normally carries all; tick "
+				  "none for a clean feed; tick some on an input / OBS source to send that ISO with "
+				  "selected graphics.",
+				  this);
+	ovHint->setWordWrap(true);
+	ovHint->setStyleSheet("color:#9aa1ab;");
+	form->addRow("", ovHint);
+	auto updateOverlayDefaults = [this](bool resetChecks) {
+		QString feed = m_feed->currentData().toString();
+		bool ok = ExternalOutputManager::feedSupportsOverlays(feed);
+		m_ovWidget->setEnabled(ok);
+		m_ovRowLabel->setEnabled(ok);
+		if (resetChecks) {
+			uint32_t def = ExternalOutputManager::defaultOverlayMask(feed);
+			for (int ch = 0; ch < (int)m_ovChecks.size(); ch++)
+				m_ovChecks[ch]->setChecked(def & (1u << ch));
+		}
+	};
+	connect(m_feed, &QComboBox::currentIndexChanged, this, [updateOverlayDefaults]() { updateOverlayDefaults(true); });
+	updateOverlayDefaults(false);
+
+	/* ---------------- kind specific ---------------- */
 	if (o->kind == "decklink") {
 		m_device = new QComboBox(this);
 		m_mode = new QComboBox(this);
@@ -773,57 +913,81 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 			m_keyer->addItem("External (fill + key)", 1LL);
 			m_keyer->addItem("Internal", 2LL);
 		}
-		int d = m_device->findData(QString::fromUtf8(obs_data_get_string(o->settings, "device_hash")));
-		if (d >= 0)
-			m_device->setCurrentIndex(d);
-		int k = m_keyer->findData((qlonglong)obs_data_get_int(o->settings, "keyer"));
-		if (k >= 0)
-			m_keyer->setCurrentIndex(k);
+		selectData(m_device, settingStr(o->settings, "device_hash"));
+		selectData(m_keyer, (qlonglong)obs_data_get_int(o->settings, "keyer"));
 		connect(m_device, &QComboBox::currentIndexChanged, this, &OutputEditDialog::fillDecklinkModes);
 		form->addRow("Device", m_device);
 		form->addRow("Mode", m_mode);
 		form->addRow("Keyer", m_keyer);
-		if (m_device->count() == 0)
-			form->addRow("", new QLabel("No DeckLink devices found.", this));
+		auto *hint = new QLabel(m_device->count() == 0
+						? "No Blackmagic devices found."
+						: "Each port appears as its own device: SDI ports on DeckLink cards, HDMI on "
+						  "UltraStudio / Intensity / Mini Monitor 4K. The mode's frame rate must match "
+						  "OBS Settings > Video.",
+					this);
+		hint->setWordWrap(true);
+		form->addRow("", hint);
 		fillDecklinkModes();
-		int m = m_mode->findData((qlonglong)obs_data_get_int(o->settings, "mode_id"));
-		if (m >= 0)
-			m_mode->setCurrentIndex(m);
-	} else if (o->kind == "ffmpeg") {
-		m_target = new QLineEdit(QString::fromUtf8(obs_data_get_string(o->settings, "target")), this);
-		m_target->setToolTip("File path or URL. {name} {date} {time} are replaced when the output starts. "
-				     "Examples: ~/Movies/{name} {date}.mkv   srt://host:9000   rtmp://server/app/key");
-		auto *browse = new QPushButton("…", this);
-		connect(browse, &QPushButton::clicked, this, [this]() {
-			QString f = QFileDialog::getSaveFileName(this, "Record to", m_target->text(),
-								 "Video (*.mkv *.mov *.mp4 *.ts)");
-			if (!f.isEmpty())
-				m_target->setText(f);
-		});
-		auto *trow = new QHBoxLayout();
-		trow->addWidget(m_target, 1);
-		trow->addWidget(browse);
-		form->addRow("File / URL", trow);
-		m_format = new QComboBox(this);
-		m_format->addItem("Matroska (.mkv, crash-safe)", "matroska");
-		m_format->addItem("QuickTime (.mov)", "mov");
-		m_format->addItem("MP4", "mp4");
-		m_format->addItem("MPEG-TS (SRT / UDP)", "mpegts");
-		m_format->addItem("FLV (RTMP)", "flv");
-		m_format->setCurrentIndex(
-			std::max(0, m_format->findData(QString::fromUtf8(obs_data_get_string(o->settings, "format_name")))));
-		form->addRow("Container", m_format);
-		m_bitrate = new QSpinBox(this);
-		m_bitrate->setRange(500, 200000);
-		m_bitrate->setSuffix(" kbps");
-		m_bitrate->setValue((int)obs_data_get_int(o->settings, "video_bitrate"));
-		form->addRow("Video bitrate", m_bitrate);
-	} else {
-		m_ndiName = new QLineEdit(QString::fromUtf8(obs_data_get_string(o->settings, "ndi_name")), this);
-		m_ndiGroups = new QLineEdit(QString::fromUtf8(obs_data_get_string(o->settings, "ndi_groups")), this);
+		selectData(m_mode, (qlonglong)obs_data_get_int(o->settings, "mode_id"));
+	} else if (o->kind == "display") {
+		m_screen = new QComboBox(this);
+		QList<QScreen *> screens = QGuiApplication::screens();
+		QScreen *mine = screen();
+		for (int i = 0; i < screens.size(); i++) {
+			QScreen *s = screens[i];
+			QString label = QStringLiteral("%1: %2  %3×%4 @ %5 Hz")
+						.arg(i + 1)
+						.arg(s->name())
+						.arg(s->size().width() * s->devicePixelRatio())
+						.arg(s->size().height() * s->devicePixelRatio())
+						.arg(qRound(s->refreshRate()));
+			if (s == QGuiApplication::primaryScreen())
+				label += "  (primary)";
+			if (s == mine)
+				label += "  (this window)";
+			m_screen->addItem(label, s->name());
+		}
+		selectData(m_screen, settingStr(o->settings, "screen_name"));
+		form->addRow("Screen", m_screen);
+		auto *hint = new QLabel(
+			"Any display connected to the computer: the HDMI port, DisplayPort / USB-C / Thunderbolt adapters, "
+			"projectors or LED processors. Set it to <b>Extended</b> (not Mirrored) in the system display "
+			"settings and match its refresh rate to the OBS frame rate. The output is frameless and full "
+			"screen; Shift+Esc on it closes it. Video only - route the computer's sound to the display separately, "
+			"or use a Blackmagic HDMI output for embedded audio.",
+			this);
+		hint->setWordWrap(true);
+		form->addRow("", hint);
+	} else if (o->kind == "ndi") {
+		m_ndiName = new QLineEdit(settingStr(o->settings, "ndi_name"), this);
+		m_ndiGroups = new QLineEdit(settingStr(o->settings, "ndi_groups"), this);
 		form->addRow("NDI name", m_ndiName);
 		form->addRow("NDI groups", m_ndiGroups);
+	} else if (o->kind == "ffmpeg") {
+		m_target = new QLineEdit(settingStr(o->settings, "target"), this);
+		m_target->setToolTip("File path or URL. {name} {date} {time} are replaced when the output starts.");
+		form->addRow("File / URL", m_target);
+		m_format = new QComboBox(this);
+		m_format->addItem("Matroska (.mkv)", "matroska");
+		m_format->addItem("QuickTime (.mov)", "mov");
+		m_format->addItem("MP4", "mp4");
+		m_format->addItem("MPEG-TS", "mpegts");
+		m_format->addItem("FLV", "flv");
+		selectData(m_format, settingStr(o->settings, "format_name"));
+		form->addRow("Container", m_format);
+		m_ffBitrate = new QSpinBox(this);
+		m_ffBitrate->setRange(500, 200000);
+		m_ffBitrate->setSuffix(" kbps");
+		m_ffBitrate->setValue((int)obs_data_get_int(o->settings, "video_bitrate"));
+		form->addRow("Video bitrate", m_ffBitrate);
+	} else if (o->kind == "stream") {
+		buildStreamTab(tabs, o->settings);
+	} else if (o->kind == "record") {
+		buildRecordTab(tabs, o->settings);
 	}
+	if (o->kind == "stream" || o->kind == "record")
+		buildEncodingTab(tabs, o->settings);
+
 	m_autoStart = new QCheckBox("Start automatically when OBS loads", this);
 	m_autoStart->setChecked(o->autoStart);
 	form->addRow("", m_autoStart);
@@ -832,6 +996,398 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	connect(buttons, &QDialogButtonBox::accepted, this, &OutputEditDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	root->addWidget(buttons);
+}
+
+void OutputEditDialog::buildStreamTab(QTabWidget *tabs, obs_data_t *s)
+{
+	auto *page = new QWidget(tabs);
+	auto *form = new QFormLayout(page);
+	tabs->addTab(page, "Destination");
+
+	m_protocol = new QComboBox(page);
+	m_protocol->addItem("RTMP", "rtmp");
+	m_protocol->addItem("RTMPS (TLS)", "rtmps");
+	m_protocol->addItem("SRT", "srt");
+	m_protocol->addItem("RIST", "rist");
+	selectData(m_protocol, settingStr(s, "protocol"));
+	form->addRow("Protocol", m_protocol);
+
+	m_server = new QLineEdit(settingStr(s, "server"), page);
+	form->addRow("Server URL", m_server);
+	m_key = new QLineEdit(settingStr(s, "key"), page);
+	m_key->setEchoMode(QLineEdit::Password);
+	auto *show = new QCheckBox("Show", page);
+	m_keyShow = show;
+	connect(show, &QCheckBox::toggled, this,
+		[this](bool on) { m_key->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
+	auto *keyRow = new QHBoxLayout();
+	keyRow->addWidget(m_key, 1);
+	keyRow->addWidget(show);
+	m_keyLabel = new QLabel("Stream key", page);
+	form->addRow(m_keyLabel, keyRow);
+
+	m_srtBox = new QGroupBox("SRT", page);
+	auto *srt = new QFormLayout(m_srtBox);
+	m_srtMode = new QComboBox(m_srtBox);
+	m_srtMode->addItem("Caller (push to a server / decoder)", "caller");
+	m_srtMode->addItem("Listener (receiver connects to this computer)", "listener");
+	m_srtMode->addItem("Rendezvous", "rendezvous");
+	selectData(m_srtMode, settingStr(s, "srt_mode"));
+	srt->addRow("Mode", m_srtMode);
+	m_srtLatency = new QSpinBox(m_srtBox);
+	m_srtLatency->setRange(20, 8000);
+	m_srtLatency->setSuffix(" ms");
+	m_srtLatency->setValue((int)obs_data_get_int(s, "srt_latency_ms"));
+	m_srtLatency->setToolTip("Typically 4 × round-trip time. 120 ms LAN, 200-500 ms internet, 1000+ ms cellular.");
+	srt->addRow("Latency", m_srtLatency);
+	m_srtPass = new QLineEdit(settingStr(s, "srt_passphrase"), m_srtBox);
+	m_srtPass->setEchoMode(QLineEdit::Password);
+	m_srtPass->setPlaceholderText("none (10-79 characters for AES encryption)");
+	srt->addRow("Passphrase", m_srtPass);
+	m_srtKeyLen = new QComboBox(m_srtBox);
+	m_srtKeyLen->addItem("AES-128", 16);
+	m_srtKeyLen->addItem("AES-192", 24);
+	m_srtKeyLen->addItem("AES-256", 32);
+	selectData(m_srtKeyLen, (int)obs_data_get_int(s, "srt_pbkeylen"));
+	srt->addRow("Key length", m_srtKeyLen);
+	m_srtStreamId = new QLineEdit(settingStr(s, "srt_streamid"), m_srtBox);
+	m_srtStreamId->setPlaceholderText("optional, e.g. #!::r=live/feed1,m=publish");
+	srt->addRow("Stream ID", m_srtStreamId);
+	form->addRow(m_srtBox);
+
+	m_reconnect = new QCheckBox("Automatically reconnect", page);
+	m_reconnect->setChecked(obs_data_get_bool(s, "reconnect"));
+	form->addRow("", m_reconnect);
+	m_retryDelay = new QSpinBox(page);
+	m_retryDelay->setRange(1, 60);
+	m_retryDelay->setSuffix(" s");
+	m_retryDelay->setValue((int)std::max<int64_t>(1, obs_data_get_int(s, "retry_delay")));
+	form->addRow("Retry delay", m_retryDelay);
+	m_maxRetries = new QSpinBox(page);
+	m_maxRetries->setRange(1, 10000);
+	m_maxRetries->setValue((int)std::max<int64_t>(1, obs_data_get_int(s, "max_retries")));
+	form->addRow("Maximum retries", m_maxRetries);
+
+	m_urlPreview = new QLabel(page);
+	m_urlPreview->setWordWrap(true);
+	m_urlPreview->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	m_urlPreview->setStyleSheet("color:#9aa1ab;");
+	form->addRow("Sends to", m_urlPreview);
+
+	auto update = [this]() {
+		QString proto = m_protocol->currentData().toString();
+		bool isRtmp = proto.startsWith("rtmp");
+		m_key->setVisible(isRtmp);
+		m_keyLabel->setVisible(isRtmp);
+		m_keyShow->setVisible(isRtmp);
+		m_srtBox->setVisible(proto == "srt");
+		m_server->setPlaceholderText(isRtmp          ? "rtmp://live.example.com/app"
+					     : proto == "srt" ? "srt://decoder.example.com:9000  (listener: srt://0.0.0.0:9000)"
+							      : "rist://receiver.example.com:5000");
+		OBSDataAutoRelease tmp = obs_data_create();
+		writeStreamSettings(tmp);
+		QString url = ExternalOutputManager::composeStreamUrl(tmp);
+		url.replace(QRegularExpression("passphrase=[^&]*"), "passphrase=***");
+		m_urlPreview->setText(url + (isRtmp && !m_key->text().isEmpty() ? "  + key" : ""));
+	};
+	connect(m_protocol, &QComboBox::currentIndexChanged, this, [this, update]() {
+		/* swap the scheme in the URL to the newly chosen protocol */
+		QString proto = m_protocol->currentData().toString();
+		QString url = m_server->text().trimmed();
+		qsizetype sch = url.indexOf("://");
+		if (sch >= 0)
+			m_server->setText(proto + url.mid(sch));
+		update();
+	});
+	for (QLineEdit *e : {m_server, m_key, m_srtPass, m_srtStreamId})
+		connect(e, &QLineEdit::textChanged, this, update);
+	connect(m_srtMode, &QComboBox::currentIndexChanged, this, update);
+	connect(m_srtKeyLen, &QComboBox::currentIndexChanged, this, update);
+	connect(m_srtLatency, &QSpinBox::valueChanged, this, update);
+	update();
+}
+
+void OutputEditDialog::writeStreamSettings(obs_data_t *s) const
+{
+	obs_data_set_string(s, "protocol", m_protocol->currentData().toString().toUtf8().constData());
+	obs_data_set_string(s, "server", m_server->text().trimmed().toUtf8().constData());
+	obs_data_set_string(s, "key", m_key->text().trimmed().toUtf8().constData());
+	obs_data_set_string(s, "srt_mode", m_srtMode->currentData().toString().toUtf8().constData());
+	obs_data_set_int(s, "srt_latency_ms", m_srtLatency->value());
+	obs_data_set_string(s, "srt_passphrase", m_srtPass->text().toUtf8().constData());
+	obs_data_set_int(s, "srt_pbkeylen", m_srtKeyLen->currentData().toInt());
+	obs_data_set_string(s, "srt_streamid", m_srtStreamId->text().trimmed().toUtf8().constData());
+}
+
+void OutputEditDialog::buildRecordTab(QTabWidget *tabs, obs_data_t *s)
+{
+	auto *page = new QWidget(tabs);
+	auto *form = new QFormLayout(page);
+	tabs->addTab(page, "File");
+	m_target = new QLineEdit(settingStr(s, "target"), page);
+	m_target->setToolTip("{name} {date} {time} are replaced each time the recording starts.");
+	auto *browse = new QPushButton("…", page);
+	connect(browse, &QPushButton::clicked, this, [this]() {
+		QString f = QFileDialog::getSaveFileName(this, "Record to", m_target->text(),
+							 "Video (*.mkv *.mov *.mp4 *.ts *.flv)");
+		if (!f.isEmpty())
+			m_target->setText(f);
+	});
+	auto *trow = new QHBoxLayout();
+	trow->addWidget(m_target, 1);
+	trow->addWidget(browse);
+	form->addRow("File", trow);
+	m_container = new QComboBox(page);
+	m_container->addItem("Matroska (.mkv) - crash-safe, recommended", "mkv");
+	m_container->addItem("QuickTime (.mov)", "mov");
+	m_container->addItem("MP4 (.mp4)", "mp4");
+	m_container->addItem("MPEG-TS (.ts)", "ts");
+	m_container->addItem("FLV (.flv)", "flv");
+	selectData(m_container, QFileInfo(m_target->text()).suffix().toLower());
+	connect(m_container, &QComboBox::currentIndexChanged, this, [this]() {
+		QString t = m_target->text();
+		QString ext = QFileInfo(t).suffix();
+		if (!ext.isEmpty())
+			t.chop(ext.size() + 1);
+		m_target->setText(t + "." + m_container->currentData().toString());
+	});
+	form->addRow("Container", m_container);
+	m_muxer = new QLineEdit(settingStr(s, "muxer_settings"), page);
+	m_muxer->setPlaceholderText("optional FFmpeg muxer options, e.g. movflags=frag_keyframe+empty_moov");
+	form->addRow("Muxer options", m_muxer);
+	auto *hint = new QLabel("{name} {date} {time} are filled in each time the recording starts, so every take "
+				"gets its own file. MKV survives a crash or power loss; use OBS's File > Remux "
+				"Recordings to make MP4 afterwards.",
+				page);
+	hint->setWordWrap(true);
+	form->addRow("", hint);
+}
+
+static QStringList kResolutions = {"3840x2160", "2560x1440", "1920x1080", "1600x900",
+				   "1280x720",  "1024x576",  "960x540",   "854x480",  "640x360"};
+
+void OutputEditDialog::buildEncodingTab(QTabWidget *tabs, obs_data_t *s)
+{
+	auto *page = new QWidget(tabs);
+	auto *v = new QVBoxLayout(page);
+	tabs->addTab(page, "Encoding");
+
+	auto *vbox = new QGroupBox("Video", page);
+	auto *form = new QFormLayout(vbox);
+	v->addWidget(vbox);
+
+	m_venc = new QComboBox(vbox);
+	const char *id;
+	for (size_t i = 0; obs_enum_encoder_types(i, &id); i++) {
+		if (obs_get_encoder_type(id) != OBS_ENCODER_VIDEO)
+			continue;
+		uint32_t caps = obs_get_encoder_caps(id);
+		if (caps & (OBS_ENCODER_CAP_DEPRECATED | OBS_ENCODER_CAP_INTERNAL))
+			continue;
+		QString codec = QString::fromUtf8(obs_get_encoder_codec(id)).toUpper();
+		QString name = QString::fromUtf8(obs_encoder_get_display_name(id));
+		m_venc->addItem(QStringLiteral("%1  [%2]").arg(name, codec), QString::fromUtf8(id));
+	}
+	QString venc = settingStr(s, "venc");
+	if (m_venc->findData(venc) < 0)
+		venc = ExternalOutputManager::defaultVideoEncoder();
+	selectData(m_venc, venc);
+	form->addRow("Encoder", m_venc);
+
+	m_rc = new QComboBox(vbox);
+	m_rc->addItem("CBR - constant bitrate (broadcast / streaming standard)", "CBR");
+	m_rc->addItem("VBR - variable bitrate with a maximum", "VBR");
+	m_rc->addItem("ABR - average bitrate", "ABR");
+	m_rc->addItem("CRF / CQ - constant quality (recording)", "CRF");
+	m_rc->addItem("CQP - constant QP", "CQP");
+	selectData(m_rc, settingStr(s, "rate_control"));
+	form->addRow("Rate control", m_rc);
+
+	m_vbitrate = new QSpinBox(vbox);
+	m_vbitrate->setRange(100, 500000);
+	m_vbitrate->setSingleStep(500);
+	m_vbitrate->setSuffix(" kbps");
+	m_vbitrate->setValue((int)obs_data_get_int(s, "bitrate"));
+	form->addRow("Bitrate", m_vbitrate);
+	m_vmax = new QSpinBox(vbox);
+	m_vmax->setRange(0, 500000);
+	m_vmax->setSingleStep(500);
+	m_vmax->setSuffix(" kbps");
+	m_vmax->setSpecialValueText("auto");
+	m_vmax->setValue((int)obs_data_get_int(s, "max_bitrate"));
+	form->addRow("Max bitrate (VBR)", m_vmax);
+	m_vbuf = new QSpinBox(vbox);
+	m_vbuf->setRange(0, 1000000);
+	m_vbuf->setSingleStep(500);
+	m_vbuf->setSuffix(" kbit");
+	m_vbuf->setSpecialValueText("= bitrate (1 s, standard)");
+	m_vbuf->setValue((int)obs_data_get_int(s, "buffer_size"));
+	m_vbuf->setToolTip("VBV / HRD buffer size used for CBR (x264). Leave at bitrate for strict CBR.");
+	form->addRow("Buffer size (VBV)", m_vbuf);
+	m_cq = new QSpinBox(vbox);
+	m_cq->setRange(0, 51);
+	m_cq->setValue((int)obs_data_get_int(s, "cq_level"));
+	m_cq->setToolTip("Lower = better quality. 18-23 is typical.");
+	form->addRow("Quality (CRF / CQ)", m_cq);
+	m_keyint = new QSpinBox(vbox);
+	m_keyint->setRange(0, 20);
+	m_keyint->setSuffix(" s");
+	m_keyint->setSpecialValueText("auto");
+	m_keyint->setValue((int)obs_data_get_int(s, "keyint_sec"));
+	m_keyint->setToolTip("GOP length. 2 s is required by YouTube, Twitch, Facebook and most CDNs; 1 s for low "
+			     "latency.");
+	form->addRow("Keyframe interval", m_keyint);
+	m_profile = new QComboBox(vbox);
+	form->addRow("Profile", m_profile);
+	m_preset = new QComboBox(vbox);
+	form->addRow("Preset", m_preset);
+	m_tune = new QComboBox(vbox);
+	form->addRow("Tune", m_tune);
+	m_bframes = new QSpinBox(vbox);
+	m_bframes->setRange(0, 4);
+	m_bframes->setValue((int)obs_data_get_int(s, "bframes"));
+	m_bframes->setToolTip("2 is standard. 0 for the lowest latency / some hardware decoders.");
+	form->addRow("B-frames", m_bframes);
+
+	m_scale = new QComboBox(vbox);
+	m_scale->addItem("Same as canvas", QString());
+	for (const QString &r : kResolutions)
+		m_scale->addItem(r, r);
+	int64_t cx = obs_data_get_int(s, "scale_cx"), cy = obs_data_get_int(s, "scale_cy");
+	if (cx > 0 && cy > 0) {
+		QString r = QStringLiteral("%1x%2").arg(cx).arg(cy);
+		if (m_scale->findData(r) < 0)
+			m_scale->addItem(r, r);
+		selectData(m_scale, r);
+	}
+	form->addRow("Output resolution", m_scale);
+	m_vopts = new QLineEdit(settingStr(s, "venc_opts"), vbox);
+	m_vopts->setPlaceholderText("extra encoder settings, key=value separated by spaces");
+	m_vopts->setToolTip("Any OBS encoder setting, e.g. x264opts=nal-hrd=cbr:force-cfr=1  lookahead=false  "
+			    "spatial_aq_mode=1");
+	form->addRow("Custom options", m_vopts);
+
+	auto *abox = new QGroupBox("Audio", page);
+	auto *aform = new QFormLayout(abox);
+	v->addWidget(abox);
+	m_aenc = new QComboBox(abox);
+	for (size_t i = 0; obs_enum_encoder_types(i, &id); i++) {
+		if (obs_get_encoder_type(id) != OBS_ENCODER_AUDIO)
+			continue;
+		if (obs_get_encoder_caps(id) & (OBS_ENCODER_CAP_DEPRECATED | OBS_ENCODER_CAP_INTERNAL))
+			continue;
+		m_aenc->addItem(QString::fromUtf8(obs_encoder_get_display_name(id)), QString::fromUtf8(id));
+	}
+	QString aenc = settingStr(s, "aenc");
+	if (m_aenc->findData(aenc) < 0)
+		aenc = ExternalOutputManager::defaultAudioEncoder();
+	selectData(m_aenc, aenc);
+	aform->addRow("Encoder", m_aenc);
+	m_abitrate = new QComboBox(abox);
+	for (int b : {64, 96, 128, 160, 192, 256, 320, 384, 512})
+		m_abitrate->addItem(QStringLiteral("%1 kbps").arg(b), b);
+	selectData(m_abitrate, (int)obs_data_get_int(s, "abitrate"));
+	aform->addRow("Bitrate", m_abitrate);
+	auto *ahint = new QLabel("Audio is the OBS program mix (track 1) at the OBS sample rate (48 kHz recommended).",
+				 abox);
+	ahint->setWordWrap(true);
+	aform->addRow("", ahint);
+	v->addStretch(1);
+
+	auto *presets = new QHBoxLayout();
+	presets->addWidget(new QLabel("Quick presets:", page));
+	auto addPreset = [&](const QString &label, int bitrate, int keyint, int bf, const QString &rc,
+			     const QString &res) {
+		auto *b = new QPushButton(label, page);
+		presets->addWidget(b);
+		connect(b, &QPushButton::clicked, this, [=]() {
+			selectData(m_rc, rc);
+			m_vbitrate->setValue(bitrate);
+			m_keyint->setValue(keyint);
+			m_bframes->setValue(bf);
+			selectData(m_scale, res);
+			int hi = m_profile->findData("high");
+			if (hi >= 0)
+				m_profile->setCurrentIndex(hi);
+		});
+	};
+	addPreset("1080p CDN (6 Mbps)", 6000, 2, 2, "CBR", "1920x1080");
+	addPreset("1080p contribution (12 Mbps)", 12000, 1, 0, "CBR", "1920x1080");
+	addPreset("720p (4 Mbps)", 4000, 2, 2, "CBR", "1280x720");
+	addPreset("4K (25 Mbps)", 25000, 2, 2, "CBR", "3840x2160");
+	presets->addStretch(1);
+	v->addLayout(presets);
+
+	m_savedProfile = settingStr(s, "profile");
+	m_savedPreset = settingStr(s, "preset");
+	m_savedTune = settingStr(s, "tune");
+	connect(m_venc, &QComboBox::currentIndexChanged, this, &OutputEditDialog::refreshEncoderOptions);
+	connect(m_rc, &QComboBox::currentIndexChanged, this, &OutputEditDialog::refreshRateControl);
+	refreshEncoderOptions();
+}
+
+/* fill profile / preset / tune from what the selected encoder actually offers */
+void OutputEditDialog::refreshEncoderOptions()
+{
+	if (m_profile->count())
+		m_savedProfile = m_profile->currentData().toString();
+	if (m_preset->count())
+		m_savedPreset = m_preset->currentData().toString();
+	if (m_tune->count())
+		m_savedTune = m_tune->currentData().toString();
+	m_profile->clear();
+	m_preset->clear();
+	m_tune->clear();
+
+	QByteArray id = m_venc->currentData().toString().toUtf8();
+	obs_properties_t *props = obs_get_encoder_properties(id.constData());
+	auto fill = [props](QComboBox *c, std::initializer_list<const char *> keys, bool allowDefault) {
+		if (allowDefault)
+			c->addItem("(encoder default)", QString());
+		for (const char *k : keys) {
+			obs_property_t *p = props ? obs_properties_get(props, k) : nullptr;
+			if (!p || obs_property_get_type(p) != OBS_PROPERTY_LIST)
+				continue;
+			for (size_t i = 0; i < obs_property_list_item_count(p); i++) {
+				if (obs_property_list_item_disabled(p, i))
+					continue;
+				QString val;
+				switch (obs_property_list_format(p)) {
+				case OBS_COMBO_FORMAT_INT:
+					val = QString::number(obs_property_list_item_int(p, i));
+					break;
+				case OBS_COMBO_FORMAT_STRING:
+					val = QString::fromUtf8(obs_property_list_item_string(p, i));
+					break;
+				default:
+					continue;
+				}
+				c->addItem(QString::fromUtf8(obs_property_list_item_name(p, i)), val);
+			}
+			break;
+		}
+		c->setEnabled(c->count() > (allowDefault ? 1 : 0));
+	};
+	fill(m_profile, {"profile"}, true);
+	fill(m_preset, {"preset2", "preset"}, true);
+	fill(m_tune, {"tune"}, true);
+	if (props)
+		obs_properties_destroy(props);
+
+	selectData(m_profile, m_savedProfile);
+	selectData(m_preset, m_savedPreset);
+	selectData(m_tune, m_savedTune);
+	refreshRateControl();
+}
+
+void OutputEditDialog::refreshRateControl()
+{
+	QString rc = m_rc->currentData().toString();
+	bool quality = rc == "CRF" || rc == "CQP";
+	m_vbitrate->setEnabled(!quality);
+	m_vmax->setEnabled(rc == "VBR" || rc == "ABR");
+	m_vbuf->setEnabled(rc == "CBR" || rc == "VBR");
+	m_cq->setEnabled(quality);
 }
 
 void OutputEditDialog::fillDecklinkModes()
@@ -859,25 +1415,85 @@ void OutputEditDialog::accept()
 	ExternalOutput *o = OUTPUTS->byId(m_id);
 	if (!o)
 		return QDialog::reject();
+
+	if (m_protocol) {
+		QString proto = m_protocol->currentData().toString();
+		QString server = m_server->text().trimmed();
+		if (server.isEmpty() || server.endsWith("://")) {
+			QMessageBox::warning(this, "Stream", "Enter the server URL.");
+			return;
+		}
+		if (proto == "srt" && !m_srtPass->text().isEmpty() &&
+		    (m_srtPass->text().size() < 10 || m_srtPass->text().size() > 79)) {
+			QMessageBox::warning(this, "SRT", "The SRT passphrase must be 10 to 79 characters long.");
+			return;
+		}
+	}
+
 	o->name = m_name->text();
 	o->autoStart = m_autoStart->isChecked();
+	obs_data_t *s = o->settings;
 	if (m_device) {
-		obs_data_set_string(o->settings, "device_hash", m_device->currentData().toString().toUtf8().constData());
-		obs_data_set_string(o->settings, "device_name", m_device->currentText().toUtf8().constData());
-		obs_data_set_int(o->settings, "mode_id", m_mode->currentData().toLongLong());
-		obs_data_set_string(o->settings, "mode_name", m_mode->currentText().toUtf8().constData());
-		obs_data_set_int(o->settings, "keyer", m_keyer->currentData().toLongLong());
-	} else if (m_target) {
-		obs_data_set_string(o->settings, "target", m_target->text().toUtf8().constData());
-		obs_data_set_string(o->settings, "format_name", m_format->currentData().toString().toUtf8().constData());
-		obs_data_set_int(o->settings, "video_bitrate", m_bitrate->value());
-	} else {
-		obs_data_set_string(o->settings, "ndi_name", m_ndiName->text().toUtf8().constData());
-		obs_data_set_string(o->settings, "ndi_groups", m_ndiGroups->text().toUtf8().constData());
-		obs_data_set_bool(o->settings, "uses_video", true);
-		obs_data_set_bool(o->settings, "uses_audio", true);
+		obs_data_set_string(s, "device_hash", m_device->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "device_name", m_device->currentText().toUtf8().constData());
+		obs_data_set_int(s, "mode_id", m_mode->currentData().toLongLong());
+		obs_data_set_string(s, "mode_name", m_mode->currentText().toUtf8().constData());
+		obs_data_set_int(s, "keyer", m_keyer->currentData().toLongLong());
 	}
-	OUTPUTS->setFeed(m_id, m_feed->currentData().toString());
+	if (m_screen) {
+		obs_data_set_string(s, "screen_name", m_screen->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "screen_index", m_screen->currentIndex());
+	}
+	if (m_ndiName) {
+		obs_data_set_string(s, "ndi_name", m_ndiName->text().toUtf8().constData());
+		obs_data_set_string(s, "ndi_groups", m_ndiGroups->text().toUtf8().constData());
+		obs_data_set_bool(s, "uses_video", true);
+		obs_data_set_bool(s, "uses_audio", true);
+	}
+	if (m_format) { /* legacy ffmpeg */
+		obs_data_set_string(s, "target", m_target->text().toUtf8().constData());
+		obs_data_set_string(s, "format_name", m_format->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "video_bitrate", m_ffBitrate->value());
+	}
+	if (m_protocol) {
+		writeStreamSettings(s);
+		obs_data_set_bool(s, "reconnect", m_reconnect->isChecked());
+		obs_data_set_int(s, "retry_delay", m_retryDelay->value());
+		obs_data_set_int(s, "max_retries", m_maxRetries->value());
+	}
+	if (m_container) {
+		obs_data_set_string(s, "target", m_target->text().toUtf8().constData());
+		obs_data_set_string(s, "muxer_settings", m_muxer->text().trimmed().toUtf8().constData());
+	}
+	if (m_venc) {
+		obs_data_set_string(s, "venc", m_venc->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "rate_control", m_rc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "bitrate", m_vbitrate->value());
+		obs_data_set_int(s, "max_bitrate", m_vmax->value());
+		obs_data_set_int(s, "buffer_size", m_vbuf->value());
+		obs_data_set_int(s, "cq_level", m_cq->value());
+		obs_data_set_int(s, "keyint_sec", m_keyint->value());
+		obs_data_set_string(s, "profile", m_profile->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "preset", m_preset->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "tune", m_tune->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "bframes", m_bframes->value());
+		QString res = m_scale->currentData().toString();
+		obs_data_set_int(s, "scale_cx", res.isEmpty() ? 0 : res.section('x', 0, 0).toInt());
+		obs_data_set_int(s, "scale_cy", res.isEmpty() ? 0 : res.section('x', 1, 1).toInt());
+		obs_data_set_string(s, "venc_opts", m_vopts->text().trimmed().toUtf8().constData());
+		obs_data_set_string(s, "aenc", m_aenc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "abitrate", m_abitrate->currentData().toInt());
+	}
+
+	QString feed = m_feed->currentData().toString();
+	uint32_t mask = 0;
+	for (int ch = 0; ch < (int)m_ovChecks.size(); ch++)
+		if (m_ovChecks[ch]->isChecked())
+			mask |= 1u << ch;
+	uint32_t def = ExternalOutputManager::defaultOverlayMask(feed) & ENGINE->allOverlaysMask();
+	o->feed = feed;
+	o->overlayMask = (mask == def) ? -1 : (int)mask;
+	OUTPUTS->setFeed(m_id, feed);
 	OUTPUTS->applySettings(m_id);
 	QDialog::accept();
 }

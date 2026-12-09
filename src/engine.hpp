@@ -81,6 +81,14 @@ struct OverlayChannel {
 	QString inputKey; /* currently shown input, empty if none */
 };
 
+/* A per-output composition: a base feed plus any subset of overlay channels. */
+struct CustomMix {
+	QString base;      /* "program" | "none" | "input:<key>" | "obs:<uuid>" */
+	uint32_t mask = 0; /* bit n = overlay channel n+1 */
+	OBSScene scene;
+	obs_sceneitem_t *trans[kTransitionButtons + 1] = {};
+};
+
 class OpenMixEngine : public QObject {
 	Q_OBJECT
 
@@ -179,6 +187,11 @@ public:
 	obs_source_t *overlaysSource() const { return obs_scene_get_source(m_overlayOnly); }
 	obs_source_t *previewSource() const;
 
+	/* per-output mixes with a chosen set of overlay channels (owned by the engine, keyed by output id) */
+	obs_source_t *customMix(const QString &id, const QString &base, uint32_t mask);
+	void releaseCustomMix(const QString &id);
+	uint32_t allOverlaysMask() const { return (1u << m_overlayCount) - 1u; }
+
 	/* dynamic variables (usable by triggers/conditions) */
 	QString variable(const QString &name) const { return m_variables.value(name); }
 	void setVariable(const QString &name, const QString &value);
@@ -226,6 +239,8 @@ private:
 	void updateMultiviewLabels();
 	void swapAfterTransition(const QString &newProgram);
 	void canvasSize(uint32_t &cx, uint32_t &cy) const;
+	void populateCustomMix(CustomMix &mix);
+	void rebuildCustomMixes();
 	obs_source_t *createPrivateTransition(const QString &type, const char *name);
 
 	bool m_initialized = false;
@@ -260,6 +275,7 @@ private:
 	QHash<QString, QString> m_variables;
 	QHash<QString, QTimer *> m_volumeFades;
 	QTimer m_mvTimer;
+	QHash<QString, CustomMix> m_mixes;
 	static void masterAudioCallback(void *param, size_t mix_idx, struct audio_data *data);
 };
 

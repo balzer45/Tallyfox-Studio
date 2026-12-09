@@ -39,9 +39,12 @@ Blackmagic SDI.
 | **Overlay channels** with their own fade or cut transitions | ✅ 4 by default, configurable up to 8, each with its own effect and duration |
 | Fade to Black | ✅ |
 | Audio mixer, mute, audio-follows-video / always-on, meters | ✅ |
-| **External outputs, unlimited SDI** | ✅ Any number of DeckLink SDI outputs, limited only by the physical ports. **Each output can carry a different feed**: Program, clean Program (no overlays), Overlays only (fill + key for an external keyer), Preview, Multiview, or any single input as an ISO |
-| NDI outputs | ✅ Unlimited, same feed choices |
-| MultiCorder / ISO recording, SRT out | ✅ "Recorder / Stream" outputs record any feed to a file or send it over SRT, RTMP or UDP |
+| **External outputs, unlimited** | ✅ Any number of outputs of any kind. **Each output has its own feed** (Program, clean Program, Overlays only for an external keyer, Preview, Multiview, any input as an ISO, or any OBS scene or source) **and its own overlay channels** (e.g. Program with only overlay 1 on the stage screen, and all overlays on the stream) |
+| SDI / HDMI out (Blackmagic) | ✅ DeckLink SDI ports and the HDMI out of UltraStudio, Intensity and Mini Monitor devices, limited only by the physical ports. Fill + key supported |
+| HDMI / DisplayPort out | ✅ Full-screen, frameless output on any display the computer drives (the Mac's HDMI port, USB-C / Thunderbolt adapters, projectors, LED processors) |
+| NDI outputs | ✅ Unlimited (DistroAV) |
+| **SRT / RTMP / RTMPS / RIST per output** | ✅ Each stream output has its own encoder: hardware (Apple VideoToolbox, NVENC, QSV, AMF) or x264, **CBR** / VBR / ABR / CRF / CQP, bitrate, max bitrate, VBV buffer, keyframe interval (GOP), profile, preset, tune, B-frames, output resolution, audio codec and bitrate, plus any raw encoder option. SRT caller / listener / rendezvous, latency, AES-128/192/256 passphrase and stream ID. Auto-reconnect. Live bitrate and dropped-frame stats |
+| MultiCorder / ISO recording | ✅ Recorder outputs record any feed with the same encoder settings to MKV, MOV, MP4, TS or FLV; `{name} {date} {time}` in the file name |
 | Multiview | ✅ Fullscreen on any screen, or as an output feed |
 | **Triggers** (OnTransitionIn/Out, OnOverlay, OnCompletion…) | ✅ **WHEN** event **IF** conditions **DO** a sequence of actions with delays, see below |
 | Shortcuts | ✅ Shortcut table in the window, plus global OBS hotkeys (and anything OBS can bind) |
@@ -83,15 +86,17 @@ overlay 2 → wait 600 ms → set the lower third to 'Now live: input {program}'
 1. Install **OBS Studio 31 or newer**.
 2. Install **DistroAV** (and the NDI Runtime it asks for) to get NDI input and output:
    https://github.com/DistroAV/DistroAV
-3. Install **Blackmagic Desktop Video** for DeckLink / UltraStudio SDI input and output.
+3. Install **Blackmagic Desktop Video** for DeckLink / UltraStudio SDI and HDMI input and output.
 4. Install OpenMix (`openmix-studio-<version>-macos-universal.pkg`, built by CI;
    see below), or copy `openmix-studio.plugin` into
    `~/Library/Application Support/obs-studio/plugins/`.
 5. Start OBS. The OpenMix window opens automatically; it's also under **Tools → OpenMix Studio**.
 
 > **Video format:** resolution and frame rate come from **OBS Settings → Video**.
-> SDI outputs start only when the DeckLink mode's frame rate matches it (for example,
-> 1080p29.97 in OBS → "1080p29.97" mode on the card).
+> Blackmagic outputs start only when the device mode's frame rate matches it (for example,
+> 1080p29.97 in OBS → "1080p29.97" mode on the card). For HDMI / display outputs, set
+> the display to Extended (not Mirrored) in System Settings → Displays and match its
+> refresh rate to the OBS frame rate.
 
 ## Building
 
@@ -135,7 +140,16 @@ http://localhost:8088/api                           XML state (vMix schema)
 http://localhost:8088/api/?Function=Cut&Input=2
 http://localhost:8088/api/?Function=OverlayInput1In&Input=Lower%20Third
 http://localhost:8088/api/?Function=SetLayer&Input=1&Value=1,3
-http://localhost:8088/api/?Function=SetOutputSource&Value=2,Camera%203   (SDI out 2 → ISO of Camera 3)
+http://localhost:8088/api/?Function=SetOutputSource&Value=2,Camera%203   (output 2 → ISO of Camera 3)
+http://localhost:8088/api/?Function=SetOutputSource&Value=2,obs:Interview   (output 2 → OBS scene "Interview")
+http://localhost:8088/api/?Function=SetOutputOverlays&Value=2,1%2B3         (output 2 carries overlays 1 and 3)
+http://localhost:8088/api/?Function=SetOutputOverlay&Value=Stage,2,toggle   (toggle overlay 2 on output "Stage")
+http://localhost:8088/api/?Function=AddOutput&Value=srt|Studio%20B|program|srt://10.0.0.5:9000
+http://localhost:8088/api/?Function=AddOutput&Value=rtmp|YouTube|program|rtmp://a.rtmp.youtube.com/live2|KEY
+http://localhost:8088/api/?Function=AddOutput&Value=hdmi|Stage%20Screen|program|2   (display 2)
+http://localhost:8088/api/?Function=SetOutputBitrate&Value=YouTube,4500       (live, no restart)
+http://localhost:8088/api/?Function=SetOutputSetting&Value=Studio%20B,srt_latency_ms,500
+http://localhost:8088/api/?Function=StartExternal&Value=YouTube
 http://localhost:8088/functions                     list of every function
 ```
 
@@ -169,14 +183,19 @@ OBS program ──► "OpenMix Program" scene (public, so stream/record/vcam use
 Input composite = private scene: [primary source] + [layer 1…10 = other inputs' sources]
 Clean feed      = private scene sharing T1…T4 + FTB (no overlays)
 Overlays only   = private scene sharing the overlay transitions (transparent elsewhere)
-External output = obs_view (own GPU mix of any feed) ─► decklink_output / ndi_output / ffmpeg_output
+Output mix      = private scene per output when it needs its own overlay set:
+                  base (T1…T4 + FTB, an input, or an OBS scene/source) + chosen overlay channels
+External output = obs_view (own GPU mix of the feed) ─► decklink_output / ndi_output
+                  or ─► OBS video + audio encoders ─► rtmp_output (RTMP/RTMPS),
+                        ffmpeg_mpegts_muxer (SRT/RIST), ffmpeg_muxer (recording)
+                  or ─► full-screen OBS display on a chosen screen (HDMI / DisplayPort)
 ```
 
 | File | Purpose |
 |---|---|
 | `src/engine.*` | Inputs, layers, preview/program, transitions, T-bar, overlays, FTB, audio, tally, multiview, persistence |
 | `src/functions.*` | Function registry (vMix function names), shared by UI, shortcuts, triggers and the APIs |
-| `src/outputs.*` | Unlimited SDI / NDI / recorder outputs, each with its own feed |
+| `src/outputs.*` | Unlimited SDI/HDMI, display, NDI, stream and recorder outputs, each with its own feed, overlays and encoder |
 | `src/triggers.*` | Trigger engine (events, conditions, step sequences, timers, level detection, hotkeys) |
 | `src/shortcuts.*` | Keyboard shortcut table + global OBS hotkeys |
 | `src/api-server.*` | HTTP + TCP API server (background thread, commands run on the UI thread) |
@@ -186,15 +205,27 @@ External output = obs_view (own GPU mix of any feed) ─► decklink_output / nd
 
 Tested inside OBS 30.2 on Linux: switching, transitions, T-bar, overlays, layers,
 FTB, triggers (including delayed steps and timers), save and restore, the HTTP and
-TCP APIs, multiview, and four simultaneous per-feed outputs recorded at once. It
-builds cleanly with GCC and Clang using the macOS warning set.
+TCP APIs, multiview, four simultaneous per-feed outputs recorded at once,
+per-output overlay selection (four recorders of the same Program with different
+overlay sets), SRT (plain and AES-256) and RTMP streams received by FFmpeg with the
+CBR bitrate, High profile and 2 s GOP confirmed, output scaling, live re-routing,
+the full-screen display output, and connection-failure reporting. It builds cleanly
+with GCC and Clang using the macOS warning set.
 
 Not yet tested here, because the build machine has no hardware or Mac:
 
-* **SDI out/in on real DeckLink hardware** and **NDI with DistroAV** (they use the
-  same per-output pipeline as the recorder outputs, which were tested);
+* **SDI / HDMI out/in on real Blackmagic hardware** and **NDI with DistroAV** (they
+  use the same per-output pipeline as the recorder outputs, which were tested);
+* the Apple VideoToolbox hardware encoder (the settings are mapped to its own
+  names: CBR / ABR / CRF, B-frames on/off, max bitrate), and a physical second
+  display on a Mac;
 * the macOS build itself. CI builds it, but the first run on a Mac should be
   checked.
+
+Notes: a display (HDMI / DisplayPort) output carries video only; for sound on that
+screen, route the Mac's audio output to it (for example, a macOS Multi-Output
+Device). Use a Blackmagic HDMI output when you need embedded audio. Stream and
+recorder outputs carry OBS's program audio mix (track 1).
 
 Not included (yet), compared with vMix: built-in GT title designer (use text,
 image or browser inputs, or the OBS title plugins), instant replay with slow-motion

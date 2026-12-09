@@ -239,6 +239,8 @@ void OpenMixEngine::rebuildTransitionSource(int i)
 		signal_handler_disconnect(obs_source_get_signal_handler(t.source), "transition_stop",
 					  transitionStopSignal, this);
 	t.source = tr.Get();
+	if (m_initialized)
+		rebuildCustomMixes();
 }
 
 void OpenMixEngine::rebuildOverlaySource(int ch)
@@ -268,6 +270,8 @@ void OpenMixEngine::rebuildOverlaySource(int ch)
 	obs_sceneitem_set_visible(o.item, ch < m_overlayCount);
 	obs_sceneitem_set_visible(o.ovItem, ch < m_overlayCount);
 	o.source = tr.Get();
+	if (m_initialized)
+		rebuildCustomMixes();
 }
 
 void OpenMixEngine::showTransitionSlot(int i)
@@ -282,7 +286,106 @@ void OpenMixEngine::showTransitionSlot(int i)
 		obs_sceneitem_set_visible(m_transitions[j].cleanItem, false);
 		obs_transition_set(m_transitions[j].source, obs_scene_get_source(m_empty));
 	}
+	for (auto it = m_mixes.begin(); it != m_mixes.end(); ++it) {
+		if (it->trans[i])
+			obs_sceneitem_set_visible(it->trans[i], true);
+		for (int j = 0; j <= kTransitionButtons; j++)
+			if (j != i && it->trans[j])
+				obs_sceneitem_set_visible(it->trans[j], false);
+	}
 	m_activeSlot = i;
+}
+
+/* ------------------------------------------------------------------ */
+/* per-output custom mixes                                            */
+
+void OpenMixEngine::populateCustomMix(CustomMix &mix)
+{
+	obs_scene_enum_items(
+		mix.scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	for (auto &t : mix.trans)
+		t = nullptr;
+
+	if (mix.base == "program") {
+		for (int j = 0; j <= kTransitionButtons; j++) {
+			if (!m_transitions[j].source)
+				continue;
+			mix.trans[j] = obs_scene_add(mix.scene, m_transitions[j].source);
+			obs_sceneitem_set_visible(mix.trans[j], j == m_activeSlot);
+		}
+	} else if (mix.base.startsWith("input:")) {
+		if (Input *in = inputByKey(mix.base.mid(6)))
+			obs_scene_add(mix.scene, in->sceneSource());
+	} else if (mix.base.startsWith("obs:")) {
+		OBSSourceAutoRelease src = obs_get_source_by_uuid(mix.base.mid(4).toUtf8().constData());
+		if (src && src.Get() != obs_scene_get_source(mix.scene)) {
+			obs_sceneitem_t *item = obs_scene_add(mix.scene, src);
+			if (item && !obs_scene_from_source(src)) {
+				/* a plain source (camera, media...) - fit it to the canvas like an input */
+				uint32_t cx, cy;
+				canvasSize(cx, cy);
+				vec2 bounds = {(float)cx, (float)cy};
+				obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+				obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+				obs_sceneitem_set_bounds(item, &bounds);
+			}
+		}
+	}
+
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		if ((mix.mask & (1u << ch)) && m_overlays[ch].source)
+			obs_scene_add(mix.scene, m_overlays[ch].source);
+
+	if (mix.base == "program" && m_ftbTransition)
+		obs_scene_add(mix.scene, m_ftbTransition);
+}
+
+void OpenMixEngine::rebuildCustomMixes()
+{
+	for (auto it = m_mixes.begin(); it != m_mixes.end(); ++it)
+		populateCustomMix(*it);
+}
+
+obs_source_t *OpenMixEngine::customMix(const QString &id, const QString &base, uint32_t mask)
+{
+	if (!m_initialized)
+		return nullptr;
+	auto it = m_mixes.find(id);
+	if (it == m_mixes.end()) {
+		CustomMix mix;
+		QByteArray name = QStringLiteral("OpenMix Output Mix %1").arg(id.left(8)).toUtf8();
+		OBSSceneAutoRelease scene = obs_scene_create_private(name.constData());
+		mix.scene = scene.Get();
+		mix.base = base;
+		mix.mask = mask;
+		populateCustomMix(mix);
+		it = m_mixes.insert(id, mix);
+	} else if (it->base != base || it->mask != mask) {
+		it->base = base;
+		it->mask = mask;
+		populateCustomMix(*it);
+	}
+	return obs_scene_get_source(it->scene);
+}
+
+void OpenMixEngine::releaseCustomMix(const QString &id)
+{
+	auto it = m_mixes.find(id);
+	if (it == m_mixes.end())
+		return;
+	obs_scene_enum_items(
+		it->scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	m_mixes.erase(it);
 }
 
 void OpenMixEngine::shutdown()
@@ -296,6 +399,9 @@ void OpenMixEngine::shutdown()
 	for (auto *t : m_volumeFades)
 		t->deleteLater();
 	m_volumeFades.clear();
+
+	for (const QString &id : m_mixes.keys())
+		releaseCustomMix(id);
 
 	for (int i = 0; i <= kTransitionButtons; i++) {
 		TransitionSlot &t = m_transitions[i];
@@ -578,6 +684,7 @@ void OpenMixEngine::removeInput(const QString &key)
 	detachInputRuntime(in);
 	obs_source_remove(in->source);
 	m_inputs.erase(m_inputs.begin() + idx);
+	rebuildCustomMixes();
 
 	if (m_previewKey.isEmpty() && !m_inputs.empty())
 		m_previewKey = m_inputs[std::min(idx, (int)m_inputs.size() - 1)]->key;
@@ -1007,6 +1114,7 @@ void OpenMixEngine::setOverlayChannelCount(int count)
 		if (ch >= m_overlayCount && !m_overlays[ch].inputKey.isEmpty())
 			overlayOut(ch);
 	}
+	rebuildCustomMixes();
 	emit transitionSettingsChanged();
 }
 

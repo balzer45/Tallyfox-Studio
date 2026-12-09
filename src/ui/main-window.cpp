@@ -62,6 +62,7 @@ QPushButton#barBtn { min-width: 84px; font-weight: 600; }
 QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
 QToolButton { background: #33373e; border: 1px solid #454a52; border-radius: 4px; padding: 3px; }
 QSpinBox, QDoubleSpinBox, QLineEdit, QComboBox, QPlainTextEdit, QKeySequenceEdit { background: #15171a; border: 1px solid #454a52; border-radius: 3px; padding: 3px; }
+QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QCheckBox:disabled, QLabel:disabled { color: #5a5f68; border-color: #30343a; }
 QSlider#tbar::groove:vertical { background: #15171a; width: 10px; border-radius: 5px; }
 QSlider#tbar::handle:vertical { background: #c9ced6; height: 28px; margin: 0 -10px; border-radius: 4px; }
 QFrame#tile { background: #2a2d33; border: 2px solid #2a2d33; border-radius: 5px; }
@@ -669,7 +670,7 @@ void OpenMixWindow::buildMenus()
 	});
 
 	QMenu *out = menuBar()->addMenu("&Outputs");
-	out->addAction("External Outputs (SDI / NDI)…", this, &OpenMixWindow::showOutputs);
+	out->addAction("External Outputs (SDI / HDMI / NDI / SRT / RTMP)…", this, &OpenMixWindow::showOutputs);
 	QMenu *proj = out->addMenu("Fullscreen Multiview");
 	QList<QScreen *> screens = QGuiApplication::screens();
 	for (int i = 0; i < screens.size(); i++)

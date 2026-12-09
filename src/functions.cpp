@@ -2,6 +2,9 @@
  * OpenMix Studio - function registry implementation
  */
 #include "functions.hpp"
+#include <QGuiApplication>
+#include <QRegularExpression>
+#include <QScreen>
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "triggers.hpp"
@@ -752,7 +755,8 @@ void FunctionRegistry::registerAll()
 	});
 	add("SetOutputSource", X,
 	    "Route an external output. Value = 'output,feed' where feed is Program, Clean, Preview, "
-	    "Multiview or an input number/name",
+	    "Multiview, Overlays, an input number/name, or an OBS scene/source name prefixed with obs: "
+	    "(e.g. 2,obs:Interview Scene)",
 	    false, "output,feed", [](const FunctionCall &c) {
 		    qsizetype comma = c.value.indexOf(',');
 		    if (comma <= 0)
@@ -773,29 +777,169 @@ void FunctionRegistry::registerAll()
 			    feed = "multiview";
 		    else if (lf == "overlays" || lf == "key")
 			    feed = "overlays";
-		    else if (Input *in = ENGINE->resolveInput(f))
+		    else if (lf.startsWith("obs:")) {
+			    OBSSourceAutoRelease src = obs_get_source_by_name(f.mid(4).trimmed().toUtf8().constData());
+			    if (!src)
+				    src = obs_get_source_by_uuid(f.mid(4).trimmed().toUtf8().constData());
+			    if (!src)
+				    return FunctionResult::fail("OBS scene/source not found");
+			    feed = "obs:" + QString::fromUtf8(obs_source_get_uuid(src));
+		    } else if (Input *in = ENGINE->resolveInput(f))
 			    feed = "input:" + in->key;
 		    else
 			    return FunctionResult::fail("Unknown feed");
 		    OUTPUTS->setFeed(o->id, feed);
 		    return FunctionResult::success();
 	    });
-	add("AddOutput", X,
-	    "Create an external output. Value = 'kind|name|feed|target' kind = sdi, ndi or record; "
-	    "target = file/URL for record",
-	    false, "kind|name|feed|target", [](const FunctionCall &c) {
-		    QStringList p = c.value.split('|');
-		    QString kind = p.value(0).toLower();
-		    kind = kind == "sdi" ? "decklink" : kind == "record" || kind == "stream" ? "ffmpeg" : kind;
-		    QString id = OUTPUTS->add(kind, p.value(1, "Output"));
-		    if (p.size() > 2 && !p[2].isEmpty()) {
-			    FunctionCall route;
-			    route.value = p.value(1, "Output") + "," + p[2];
-			    FUNCTIONS.execute({"SetOutputSource", "", route.value, "", "", "", {}});
+	add("SetOutputOverlays", X,
+	    "Choose which overlay channels an external output carries. Value = 'output,channels' where "
+	    "channels is e.g. 1+3, all, none or default",
+	    false, "output,channels", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    if (comma <= 0)
+			    return FunctionResult::fail("Value must be output,channels");
+		    ExternalOutput *o = OUTPUTS->resolve(c.value.left(comma));
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    QString ch = c.value.mid(comma + 1).trimmed().toLower();
+		    int mask = 0;
+		    if (ch == "default" || ch == "auto")
+			    mask = -1;
+		    else if (ch == "all")
+			    mask = (int)ENGINE->allOverlaysMask();
+		    else if (ch != "none" && !ch.isEmpty()) {
+			    for (const QString &n : ch.split(QRegularExpression("[+ ;/|]"), Qt::SkipEmptyParts)) {
+				    bool ok = false;
+				    int v = n.toInt(&ok);
+				    if (!ok || v < 1 || v > kMaxOverlayChannels)
+					    return FunctionResult::fail("Overlay channels are 1-" +
+									QString::number(kMaxOverlayChannels));
+				    mask |= 1 << (v - 1);
+			    }
 		    }
-		    if (p.size() > 3 && kind == "ffmpeg")
-			    obs_data_set_string(OUTPUTS->byId(id)->settings, "target", p[3].toUtf8().constData());
+		    OUTPUTS->setOverlayMask(o->id, mask);
+		    return FunctionResult::success();
+	    });
+	add("SetOutputOverlay", X,
+	    "Turn one overlay channel on or off for an external output. Value = 'output,channel,on|off'", false,
+	    "output,channel,on|off", [](const FunctionCall &c) {
+		    QStringList p = c.value.split(',');
+		    if (p.size() < 3)
+			    return FunctionResult::fail("Value must be output,channel,on|off");
+		    ExternalOutput *o = OUTPUTS->resolve(p[0]);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    int ch = p[1].trimmed().toInt();
+		    if (ch < 1 || ch > kMaxOverlayChannels)
+			    return FunctionResult::fail("Bad channel");
+		    uint32_t mask = OUTPUTS->effectiveOverlayMask(o);
+		    QString st = p[2].trimmed().toLower();
+		    bool on = st == "on" || st == "1" || st == "true" ||
+			      (st == "toggle" && !(mask & (1u << (ch - 1))));
+		    mask = on ? (mask | (1u << (ch - 1))) : (mask & ~(1u << (ch - 1)));
+		    OUTPUTS->setOverlayMask(o->id, (int)mask);
+		    return FunctionResult::success();
+	    });
+	add("AddOutput", X,
+	    "Create an external output. Value = 'kind|name|feed|target|key'. kind = sdi (or blackmagic), "
+	    "display (or hdmi), ndi, stream, record. target = file for record, server URL for stream "
+	    "(rtmp://, rtmps://, srt://, rist://), screen number for display; key = RTMP stream key",
+	    false, "kind|name|feed|target|key", [](const FunctionCall &c) {
+		    QStringList p = c.value.split('|');
+		    QString kind = p.value(0).trimmed().toLower();
+		    if (kind == "sdi" || kind == "blackmagic" || kind == "decklink")
+			    kind = "decklink";
+		    else if (kind == "hdmi" || kind == "display" || kind == "screen")
+			    kind = "display";
+		    else if (kind == "rtmp" || kind == "srt" || kind == "rist")
+			    kind = "stream";
+		    else if (kind != "ndi" && kind != "stream" && kind != "record" && kind != "ffmpeg")
+			    return FunctionResult::fail("Unknown output kind");
+		    QString name = p.value(1, "Output").trimmed();
+		    if (name.isEmpty())
+			    name = "Output";
+		    QString id = OUTPUTS->add(kind, name);
+		    ExternalOutput *o = OUTPUTS->byId(id);
+		    QString target = p.value(3).trimmed();
+		    if (!target.isEmpty()) {
+			    if (kind == "stream") {
+				    QString proto = target.section("://", 0, 0).toLower();
+				    if (target.contains("://"))
+					    obs_data_set_string(o->settings, "protocol", proto.toUtf8().constData());
+				    obs_data_set_string(o->settings, "server", target.toUtf8().constData());
+				    obs_data_set_string(o->settings, "key", p.value(4).trimmed().toUtf8().constData());
+			    } else if (kind == "display") {
+				    QList<QScreen *> screens = QGuiApplication::screens();
+				    bool ok = false;
+				    int n = target.toInt(&ok);
+				    for (int i = 0; i < screens.size(); i++) {
+					    if ((ok && i == n - 1) || (!ok && screens[i]->name() == target)) {
+						    obs_data_set_string(o->settings, "screen_name",
+									screens[i]->name().toUtf8().constData());
+						    obs_data_set_int(o->settings, "screen_index", i);
+					    }
+				    }
+			    } else {
+				    obs_data_set_string(o->settings, "target", target.toUtf8().constData());
+			    }
+		    }
+		    if (p.size() > 2 && !p[2].trimmed().isEmpty()) {
+			    FunctionResult r = FUNCTIONS.execute({"SetOutputSource", "", id + "," + p[2], "", "", "", {}});
+			    if (!r.ok)
+				    return r;
+		    }
 		    return FunctionResult::success(id);
+	    });
+	add("RemoveOutput", X, "Delete an external output (stopping it first). Value = output #/name", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    OUTPUTS->remove(o->id);
+		    return FunctionResult::success();
+	    });
+	add("SetOutputSetting", X,
+	    "Change any setting of an external output. Value = 'output,key,value' (e.g. 3,srt_latency_ms,500 or "
+	    "2,scale_cx,1280). Takes effect the next time the output starts.",
+	    false, "output,key,value", [](const FunctionCall &c) {
+		    QStringList p = c.value.split(',');
+		    if (p.size() < 3)
+			    return FunctionResult::fail("Value must be output,key,value");
+		    ExternalOutput *o = OUTPUTS->resolve(p[0]);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    QByteArray key = p[1].trimmed().toUtf8();
+		    QString v = p.mid(2).join(',');
+		    bool isInt = false;
+		    long long n = v.trimmed().toLongLong(&isInt);
+		    QString lv = v.trimmed().toLower();
+		    if (isInt)
+			    obs_data_set_int(o->settings, key.constData(), n);
+		    else if (lv == "true" || lv == "false")
+			    obs_data_set_bool(o->settings, key.constData(), lv == "true");
+		    else
+			    obs_data_set_string(o->settings, key.constData(), v.toUtf8().constData());
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
+	    });
+	add("SetOutputBitrate", X, "Set the video bitrate (kbps) of a stream / recorder output. Value = 'output,kbps'",
+	    false, "output,kbps", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    int kbps = c.value.mid(comma + 1).trimmed().toInt();
+		    if (kbps < 100)
+			    return FunctionResult::fail("Bad bitrate");
+		    obs_data_set_int(o->settings, "bitrate", kbps);
+		    if (o->videoEncoder) {
+			    /* CBR/VBR bitrate can change live on most encoders */
+			    OBSDataAutoRelease es = obs_encoder_get_settings(o->videoEncoder);
+			    obs_data_set_int(es, "bitrate", kbps);
+			    obs_encoder_update(o->videoEncoder, es);
+		    }
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
 	    });
 	add("StartVirtualCam", X, "Start the OBS virtual camera", false, "", [](const FunctionCall &) {
 		obs_frontend_start_virtualcam();
