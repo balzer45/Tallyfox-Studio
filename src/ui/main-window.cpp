@@ -34,6 +34,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QToolButton>
+#include "../debug-log.hpp"
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
@@ -1048,6 +1049,20 @@ void OpenMixWindow::buildMenus()
 
 	QMenu *settings = menuBar()->addMenu("&Settings");
 	settings->addAction("Settings…", QKeySequence("Ctrl+,"), this, &OpenMixWindow::showSettings);
+
+	QMenu *help = menuBar()->addMenu("&Help");
+	help->addAction("Copy Debug Log to Clipboard", QKeySequence("Ctrl+Shift+D"), this,
+			[this]() { DebugLog::copyToClipboard(this); });
+	help->addAction("Save Debug Log…", this, [this]() { DebugLog::saveToFile(this); });
+
+	/* always visible, so a problem can be reported the moment it happens */
+	auto *debug = new QToolButton(this);
+	debug->setText("🐞 Copy Debug Log");
+	debug->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	debug->setToolTip("Copy OpenMix's state and the OBS log to the clipboard (keys and passwords masked), "
+			  "ready to paste into a bug report. Ctrl+Shift+D");
+	connect(debug, &QToolButton::clicked, this, [this]() { DebugLog::copyToClipboard(this); });
+	menuBar()->setCornerWidget(debug, Qt::TopRightCorner);
 }
 
 QWidget *OpenMixWindow::buildTransitionPanel()

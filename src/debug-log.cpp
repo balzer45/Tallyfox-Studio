@@ -1,0 +1,258 @@
+/*
+ * OpenMix Studio - debug report
+ */
+#include "debug-log.hpp"
+#include "engine.hpp"
+#include "outputs.hpp"
+#include "calls.hpp"
+#include "api-server.hpp"
+#include "plugin-support.h"
+
+#include <obs-module.h>
+#include <obs-frontend-api.h>
+#include <util/platform.h>
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QSet>
+
+namespace DebugLog {
+
+/* lines of the OBS log to keep: the startup header (versions, plugins, video
+ * settings) and the most recent part (what just went wrong) */
+static constexpr int kHeadLines = 250;
+static constexpr int kTailLines = 2500;
+
+/* OBS writes its log next to plugin_config: <obs config>/logs, newest file = this session */
+static QString currentObsLogPath()
+{
+	char *cfg = obs_module_config_path("");
+	QString dir = cfg ? QString::fromUtf8(cfg) : QString();
+	bfree(cfg);
+	QDir d(dir);
+	/* .../obs-studio/plugin_config/openmix-studio/ -> .../obs-studio/logs */
+	for (int up = 0; up < 2 && !dir.isEmpty(); up++)
+		d.cdUp();
+	if (!d.cd("logs"))
+		return QString();
+	QFileInfoList files = d.entryInfoList({"*.txt"}, QDir::Files, QDir::Time);
+	return files.isEmpty() ? QString() : files.first().absoluteFilePath();
+}
+
+static QString obsLogExcerpt(QString &pathOut)
+{
+	pathOut = currentObsLogPath();
+	if (pathOut.isEmpty())
+		return "(OBS log file not found)\n";
+	QFile f(pathOut);
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+		return "(could not read " + pathOut + ")\n";
+	QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+	if (lines.size() <= kHeadLines + kTailLines)
+		return lines.join('\n');
+	QStringList out = lines.mid(0, kHeadLines);
+	out << QStringLiteral("... (%1 lines skipped) ...").arg(lines.size() - kHeadLines - kTailLines);
+	out << lines.mid(lines.size() - kTailLines);
+	return out.join('\n');
+}
+
+/* every secret OpenMix knows about, so it can be masked wherever it appears */
+static QSet<QString> collectSecrets()
+{
+	QSet<QString> s;
+	auto add = [&s](const QString &v) {
+		if (v.trimmed().size() >= 4)
+			s.insert(v.trimmed());
+	};
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	for (int i = 0; i < om->count(); i++) {
+		ExternalOutput *o = om->at(i);
+		for (const char *k : {"key", "bearer_token", "passphrase", "password", "streamid", "username"})
+			add(QString::fromUtf8(obs_data_get_string(o->settings, k)));
+	}
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!Calls::isCall(in))
+			continue;
+		Calls::Info c = Calls::info(in);
+		add(c.id);
+		add(c.password);
+		add(c.returnToken);
+	}
+	OBSServiceAutoRelease svc = obs_frontend_get_streaming_service();
+	if (svc) {
+		OBSDataAutoRelease ss = obs_service_get_settings(svc);
+		for (const char *k : {"key", "bearer_token", "password", "username"})
+			add(QString::fromUtf8(obs_data_get_string(ss, k)));
+	}
+	return s;
+}
+
+static QString redact(QString text)
+{
+	for (const QString &secret : collectSecrets())
+		text.replace(secret, "***");
+	/* anything that looks like a secret in a URL or setting */
+	static const QRegularExpression urlSecrets(
+		"((?:passphrase|password|streamid|key|token|auth|secret)=)[^&\\s\"']+",
+		QRegularExpression::CaseInsensitiveOption);
+	text.replace(urlSecrets, "\\1***");
+	static const QRegularExpression bearer("(Bearer\\s+)\\S+", QRegularExpression::CaseInsensitiveOption);
+	text.replace(bearer, "\\1***");
+	/* the user's home folder (their account name) */
+	const QString home = QDir::homePath();
+	if (home.size() > 3) {
+		text.replace(home, "~");
+		text.replace(QDir::toNativeSeparators(home), "~");
+	}
+	return text;
+}
+
+static QString stateSection()
+{
+	QString r;
+	auto line = [&r](const QString &s) { r += s + '\n'; };
+	auto *e = ENGINE;
+	line(QStringLiteral("OpenMix Studio %1, OBS %2, Qt %3").arg(PLUGIN_VERSION, obs_get_version_string(), qVersion()));
+	line(QStringLiteral("System: %1 (%2), CPU arch %3")
+		     .arg(QSysInfo::prettyProductName(), QSysInfo::kernelVersion(), QSysInfo::currentCpuArchitecture()));
+	obs_video_info ovi;
+	if (obs_get_video_info(&ovi))
+		line(QStringLiteral("Video: %1x%2 base, %3x%4 output, %5/%6 fps")
+			     .arg(ovi.base_width)
+			     .arg(ovi.base_height)
+			     .arg(ovi.output_width)
+			     .arg(ovi.output_height)
+			     .arg(ovi.fps_num)
+			     .arg(ovi.fps_den));
+	line(QStringLiteral("Report made: %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate)));
+	line(QString());
+
+	ApiServer::Settings as = API_SERVER->settings();
+	line(QStringLiteral("Web API: HTTP %1 port %2, TCP %3 port %4, localhost only %5, last error: %6")
+		     .arg(as.httpEnabled ? "on" : "off")
+		     .arg(as.httpPort)
+		     .arg(as.tcpEnabled ? "on" : "off")
+		     .arg(as.tcpPort)
+		     .arg(as.localhostOnly ? "yes" : "no")
+		     .arg(API_SERVER->lastError().isEmpty() ? "none" : API_SERVER->lastError()));
+	line(QStringLiteral("OBS: streaming %1, recording %2, virtual cam %3")
+		     .arg(obs_frontend_streaming_active() ? "on" : "off")
+		     .arg(obs_frontend_recording_active() ? "on" : "off")
+		     .arg(obs_frontend_virtualcam_active() ? "on" : "off"));
+	line(QString());
+
+	if (!e->isInitialized()) {
+		line("Engine: not initialized");
+		return r;
+	}
+	auto title = [e](const QString &key) {
+		Input *in = key.isEmpty() ? nullptr : e->inputByKey(key);
+		return in ? in->title : QStringLiteral("-");
+	};
+	line(QStringLiteral("Program: %1 | Preview: %2 | FTB: %3 | Transitioning: %4")
+		     .arg(title(e->programKey()), title(e->previewKey()), e->isFadedToBlack() ? "on" : "off",
+			  e->isTransitioning() ? "yes" : "no"));
+	for (int i = 0; i < kTransitionButtons; i++)
+		line(QStringLiteral("Transition %1: %2, %3 ms").arg(i + 1).arg(e->transitionSlot(i).type).arg(e->transitionSlot(i).durationMs));
+	for (int ch = 0; ch < e->overlayChannelCount(); ch++) {
+		const OverlayChannel &oc = e->overlay(ch);
+		line(QStringLiteral("Overlay %1: %2 (%3, %4)").arg(ch + 1).arg(title(oc.inputKey), oc.pip ? "PIP" : "fullscreen", oc.type));
+	}
+	line(QString());
+
+	line(QStringLiteral("Inputs (%1):").arg(e->inputCount()));
+	for (int i = 0; i < e->inputCount(); i++) {
+		Input *in = e->inputAt(i);
+		line(QStringLiteral("  %1. %2 [%3] %4 vol %5% buses %6%7")
+			     .arg(i + 1)
+			     .arg(in->title, in->typeId(), e->isMuted(in->key) ? "muted" : "unmuted")
+			     .arg(e->volumePercent(in->key), 0, 'f', 0)
+			     .arg(OpenMixEngine::busMaskString(in->audioBuses), in->audioAlwaysOn ? " always-on" : " AFV"));
+		if (Calls::isCall(in)) {
+			Calls::Info c = Calls::info(in);
+			OBSDataAutoRelease s = obs_source_get_settings(in->source);
+			line(QStringLiteral("     call: guest id %1, password %2, return token %3, armed %4")
+				     .arg(c.id, c.password.isEmpty() ? "none" : "set", c.returnToken.isEmpty() ? "MISSING" : "set",
+					  Calls::isReturnArmed(in->key) ? "yes" : "no"));
+			line("     host view: " + QString::fromUtf8(obs_data_get_string(s, "url")));
+			line("     invite link: " + Calls::guestInviteUrl(c));
+			line("     return publish: " + Calls::returnPublishUrl(c));
+			line("     return status: " + Calls::returnStatus(in->key).replace('\n', " / "));
+		}
+	}
+	line(QString());
+
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	line(QStringLiteral("Outputs (%1):").arg(om->count()));
+	for (int i = 0; i < om->count(); i++) {
+		ExternalOutput *o = om->at(i);
+		QString detail;
+		if (o->kind == "stream")
+			detail = QStringLiteral(" %1 %2").arg(QString::fromUtf8(obs_data_get_string(o->settings, "protocol")),
+							       ExternalOutputManager::composeStreamUrl(o->settings));
+		line(QStringLiteral("  %1. %2 [%3%4] feed %5, %6, %7 kbps, status: %8")
+			     .arg(i + 1)
+			     .arg(o->name, o->kind, detail, ExternalOutputManager::feedLabel(o->feed),
+				  om->isActive(o->id) ? (om->isReconnecting(o->id) ? "reconnecting" : "active") : "stopped")
+			     .arg(qRound(o->kbps))
+			     .arg(om->statusText(o->id)));
+		if (!o->lastError.isEmpty())
+			line("     last error: " + o->lastError);
+		if (om->isRecording(o->id) || !om->recordingStatusText(o->id).isEmpty())
+			line("     recording: " + om->recordingStatusText(o->id));
+		line(QStringLiteral("     encoder %1 %2 kbps, audio %3")
+			     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "venc")))
+			     .arg(obs_data_get_int(o->settings, "bitrate"))
+			     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "aenc"))));
+	}
+	return r;
+}
+
+QString buildReport()
+{
+	QString logPath;
+	QString log = obsLogExcerpt(logPath);
+	QString r = "===== OpenMix Studio debug report =====\n";
+	r += stateSection();
+	r += "\n===== OBS log (" + QFileInfo(logPath).fileName() + ") =====\n";
+	r += log;
+	r += "\n===== end =====\n";
+	return redact(r);
+}
+
+void copyToClipboard(QWidget *parent)
+{
+	const QString r = buildReport();
+	QApplication::clipboard()->setText(r);
+	obs_log(LOG_INFO, "Debug report copied to the clipboard (%d characters)", (int)r.size());
+	QMessageBox::information(parent, "Debug log copied",
+				 QStringLiteral("The debug log (%1 KB) is on the clipboard: paste it into the chat.\n\n"
+						"Stream keys, tokens and passwords are masked.")
+					 .arg((r.size() + 1023) / 1024));
+}
+
+void saveToFile(QWidget *parent)
+{
+	const QString dir = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+	const QString name = QStringLiteral("openmix-debug-%1.txt").arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+	QString path = QFileDialog::getSaveFileName(parent, "Save Debug Log", QDir(dir).filePath(name), "Text (*.txt)");
+	if (path.isEmpty())
+		return;
+	QFile f(path);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+		QMessageBox::warning(parent, "Save Debug Log", "Could not write " + path);
+		return;
+	}
+	f.write(buildReport().toUtf8());
+}
+
+} // namespace DebugLog

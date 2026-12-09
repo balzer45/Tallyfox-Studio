@@ -44,6 +44,7 @@ target_sources(
     src/plugin-main.cpp
     src/engine.cpp
     src/calls.cpp
+    src/debug-log.cpp
     src/calls.hpp
     src/engine.hpp
     src/functions.cpp

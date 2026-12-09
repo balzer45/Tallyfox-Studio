@@ -375,6 +375,15 @@ goes through VDO.Ninja's free public service (peer-to-peer, so the video does no
 pass through their servers except for signalling, and through a relay when a
 firewall blocks direct connections).
 
+## Reporting a problem
+
+Click **🐞 Copy Debug Log** (top right of the OpenMix window, or Help → Copy Debug Log,
+Ctrl+Shift+D) and paste the result into the bug report. It holds OpenMix's state
+(inputs, outputs with their last errors, calls with their links and return-feed status,
+transitions, overlays, Web API) and the current OBS log (startup header plus the last
+2500 lines). Stream keys, bearer tokens, passwords, call ids and your home folder path are
+masked. Help → Save Debug Log… writes the same text to a file.
+
 ## License
 
 GPL-2.0-or-later (same as OBS Studio). OpenMix is not affiliated with vMix or
