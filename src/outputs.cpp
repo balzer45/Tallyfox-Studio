@@ -615,9 +615,11 @@ QString ExternalOutputManager::add(const QString &kind, const QString &name)
 		QString path = dir + "/OpenMix {name} {date} {time}.mkv";
 		obs_data_set_string(s, "target", path.toUtf8().constData());
 		obs_data_set_string(s, "format_name", "matroska");
-		obs_data_set_string(s, "video_encoder", "libx264");
+		/* NVIDIA's encoder chip when there is one: x264 would take several CPU cores */
+		bool nvidia = encoderExists("obs_nvenc_h264_tex") || encoderExists("jim_nvenc");
+		obs_data_set_string(s, "video_encoder", nvidia ? "h264_nvenc" : "libx264");
 		obs_data_set_int(s, "video_bitrate", 12000);
-		obs_data_set_string(s, "video_settings", "preset=veryfast");
+		obs_data_set_string(s, "video_settings", nvidia ? "preset=p5 tune=hq rc=cbr" : "preset=veryfast");
 		obs_data_set_string(s, "audio_encoder", "aac");
 		obs_data_set_int(s, "audio_bitrate", 192);
 		obs_data_set_int(s, "gop_size", 60);
@@ -773,7 +775,8 @@ public:
 		setStyleSheet("background:black;");
 		auto *l = new QVBoxLayout(this);
 		l->setContentsMargins(0, 0, 0, 0);
-		display = new OMDisplay(this);
+		/* an output: always drawn every frame, never paused or throttled */
+		display = new OMDisplay(this, OMDisplay::Role::Output);
 		display->setBackground(0x000000);
 		display->setCursor(Qt::BlankCursor);
 		l->addWidget(display);

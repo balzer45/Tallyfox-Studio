@@ -24,6 +24,13 @@ void OpenMixSettings::load()
 	takeOverProgram = obs_data_get_bool(d, "take_over_program");
 	hideObsWindow = obs_data_get_bool(d, "hide_obs_window");
 	windowGeometry = QByteArray::fromBase64(obs_data_get_string(d, "geometry"));
+	obs_data_set_default_int(d, "thumbnail_fps", 20);
+	obs_data_set_default_bool(d, "pause_hidden_previews", true);
+	obs_data_set_default_bool(d, "pause_covered_previews", true);
+	thumbnailFps = (int)obs_data_get_int(d, "thumbnail_fps");
+	pauseHiddenPreviews = obs_data_get_bool(d, "pause_hidden_previews");
+	pauseCoveredPreviews = obs_data_get_bool(d, "pause_covered_previews");
+	pauseAllWhileFullscreen = obs_data_get_bool(d, "pause_all_while_fullscreen");
 }
 
 void OpenMixSettings::save() const
@@ -41,6 +48,10 @@ void OpenMixSettings::save() const
 	obs_data_set_bool(d, "take_over_program", takeOverProgram);
 	obs_data_set_bool(d, "hide_obs_window", hideObsWindow);
 	obs_data_set_string(d, "geometry", windowGeometry.toBase64().constData());
+	obs_data_set_int(d, "thumbnail_fps", thumbnailFps);
+	obs_data_set_bool(d, "pause_hidden_previews", pauseHiddenPreviews);
+	obs_data_set_bool(d, "pause_covered_previews", pauseCoveredPreviews);
+	obs_data_set_bool(d, "pause_all_while_fullscreen", pauseAllWhileFullscreen);
 	obs_data_save_json_safe(d, path, "tmp", "bak");
 	bfree(path);
 }

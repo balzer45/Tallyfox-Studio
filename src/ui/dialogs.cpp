@@ -2,6 +2,7 @@
  * OpenMix Studio - dialogs
  */
 #include "dialogs.hpp"
+#include "obs-display.hpp"
 #include "../engine.hpp"
 #include "../functions.hpp"
 #include "../outputs.hpp"
@@ -2267,6 +2268,53 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 			      gen));
 	tabs->addTab(gen, "General");
 
+	/* performance: previews only */
+	auto *perf = new QWidget(tabs);
+	auto *pf = new QFormLayout(perf);
+	m_thumbFps = new QComboBox(perf);
+	const QList<QPair<QString, int>> rates = {{"Every frame", 0}, {"30 fps", 30}, {"20 fps (default)", 20},
+						 {"15 fps", 15}, {"10 fps", 10}, {"5 fps", 5}};
+	for (const auto &r : rates)
+		m_thumbFps->addItem(r.first, r.second);
+	int ri = m_thumbFps->findData(st.thumbnailFps);
+	if (ri < 0) {
+		m_thumbFps->addItem(QStringLiteral("%1 fps").arg(st.thumbnailFps), st.thumbnailFps);
+		ri = m_thumbFps->count() - 1;
+	}
+	m_thumbFps->setCurrentIndex(ri);
+	pf->addRow("Thumbnail frame rate", m_thumbFps);
+	m_pauseHidden = new QCheckBox("Pause previews in minimised or hidden windows", perf);
+	m_pauseHidden->setChecked(st.pauseHiddenPreviews);
+	pf->addRow("", m_pauseHidden);
+#ifdef _WIN32
+	m_pauseCovered = new QCheckBox("Pause previews on a screen covered by a fullscreen game or app", perf);
+	m_pauseAllFullscreen = new QCheckBox("Pause every preview while a fullscreen game or app is in front", perf);
+#else
+	m_pauseCovered = new QCheckBox("Pause previews on a screen covered by a fullscreen game or app (Windows)", perf);
+	m_pauseAllFullscreen = new QCheckBox("Pause every preview while a fullscreen game or app is in front (Windows)", perf);
+	m_pauseCovered->setEnabled(false);
+	m_pauseAllFullscreen->setEnabled(false);
+#endif
+	m_pauseCovered->setChecked(st.pauseCoveredPreviews);
+	m_pauseAllFullscreen->setChecked(st.pauseAllWhileFullscreen);
+	pf->addRow("", m_pauseCovered);
+	pf->addRow("", m_pauseAllFullscreen);
+	auto *perfNote = new QLabel(
+		"These settings change only the previews on your screens: thumbnails in the input bar "
+		"and the monitor wall, Preview, Program and projectors. Outputs, streams, recordings, "
+		"NDI, SDI and HDMI outputs always run at full frame rate and quality.\n\n"
+		"Thumbnails are drawn at the rate above; Preview, Program, projectors and large or "
+		"enlarged monitor tiles are drawn every frame. Paused previews resume as soon as you "
+		"bring the window back.\n\n"
+		"Gaming on the same PC: use a hardware encoder (NVENC on NVIDIA) for every output, and "
+		"cap the game's frame rate a little below your monitor's refresh rate so the GPU never "
+		"sits at 100% - that leaves headroom for OBS to render its frames on time.",
+		perf);
+	perfNote->setWordWrap(true);
+	perfNote->setStyleSheet("color:#9aa1ab;");
+	pf->addRow(perfNote);
+	tabs->addTab(perf, "Performance");
+
 	auto *api = new QWidget(tabs);
 	auto *af = new QFormLayout(api);
 	ApiServer::Settings s = API_SERVER->settings();
@@ -2318,7 +2366,12 @@ void SettingsDialog::accept()
 	st.openOnStartup = m_openOnStartup->isChecked();
 	st.takeOverProgram = m_takeOver->isChecked();
 	st.hideObsWindow = m_hideObs->isChecked();
+	st.thumbnailFps = m_thumbFps->currentData().toInt();
+	st.pauseHiddenPreviews = m_pauseHidden->isChecked();
+	st.pauseCoveredPreviews = m_pauseCovered->isChecked();
+	st.pauseAllWhileFullscreen = m_pauseAllFullscreen->isChecked();
 	st.save();
+	OMDisplay::applyPerformanceSettings();
 	if (st.takeOverProgram)
 		ENGINE->takeOverProgram();
 

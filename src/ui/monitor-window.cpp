@@ -97,7 +97,7 @@ MonitorTile::MonitorTile(const QString &mixId, QWidget *parent)
 
 	auto *body = new QHBoxLayout();
 	body->setSpacing(2);
-	m_display = new OMDisplay(this);
+	m_display = new OMDisplay(this, OMDisplay::Role::Thumbnail);
 	m_display->setBackground(0x000000);
 	m_display->setMinimumSize(64, 36);
 	m_meter = new LevelMeter(this);
@@ -216,15 +216,16 @@ void MonitorTile::refresh()
 		m_status->hide();
 		m_meter->setLevels(nullptr);
 		setMeterSource(nullptr);
-		setStyleSheet(QString());
+		if (!styleSheet().isEmpty())
+			setStyleSheet(QString());
 		refreshListen();
 		return;
 	}
 
 	OBSSource src = OUTPUTS->resolveFeed(m_mixId, m_feed, -1);
 	m_display->setSource(src);
-	m_name->setText(ExternalOutputManager::feedLabel(m_feed));
-	m_name->setToolTip(m_name->text());
+	QString name = ExternalOutputManager::feedLabel(m_feed);
+	QString tooltip;
 
 	if (m_feed == "program" || m_feed == "clean") {
 		border = "#e5484d";
@@ -249,7 +250,7 @@ void MonitorTile::refresh()
 				on = !k.isEmpty();
 				if (on) {
 					Input *in = ENGINE->inputByKey(k);
-					m_name->setText(m_name->text() + (in ? " - " + in->title : QString()));
+					name += in ? " - " + in->title : QString();
 				}
 			}
 		}
@@ -297,7 +298,7 @@ void MonitorTile::refresh()
 			}
 			QString tip = OUTPUTS->statusText(o->id);
 			QString rtip = OUTPUTS->recordingStatusText(o->id);
-			m_name->setToolTip(ExternalOutputManager::describe(o) + "\n" + tip +
+			tooltip = (ExternalOutputManager::describe(o) + "\n" + tip +
 					   (rtip.isEmpty() ? QString() : "\n" + rtip));
 			if (!o->lastError.isEmpty() && !live) {
 				status = "ERROR";
@@ -317,16 +318,36 @@ void MonitorTile::refresh()
 		}
 	}
 	if (!src && m_feed != "multiview")
-		m_name->setText(m_name->text() + "  (unavailable)");
+		name += "  (unavailable)";
+	if (tooltip.isEmpty())
+		tooltip = name;
+	if (m_name->text() != name)
+		m_name->setText(name);
+	if (m_name->toolTip() != tooltip)
+		m_name->setToolTip(tooltip);
 
 	setMeterSource(ownMeter);
 	m_meter->setLevels(ownMeter ? m_ownLevels : levels);
 	m_meter->setVisible(ownMeter || levels);
-	m_status->setVisible(!status.isEmpty());
-	m_status->setText(status);
-	m_status->setStyleSheet(statusStyle);
-	setStyleSheet(QStringLiteral("QFrame#monTile{border-color:%1;}").arg(border));
+	/* only touch widgets when something changed: restyling repaints and re-polishes, and every
+	 * tile is refreshed once a second */
+	if (m_status->isVisible() != !status.isEmpty())
+		m_status->setVisible(!status.isEmpty());
+	if (m_status->text() != status)
+		m_status->setText(status);
+	if (m_status->styleSheet() != statusStyle)
+		m_status->setStyleSheet(statusStyle);
+	QString tileStyle = QStringLiteral("QFrame#monTile{border-color:%1;}").arg(border);
+	if (styleSheet() != tileStyle)
+		setStyleSheet(tileStyle);
 	refreshListen();
+}
+
+void MonitorTile::setLarge(bool large)
+{
+	OMDisplay::Role r = large ? OMDisplay::Role::Main : OMDisplay::Role::Thumbnail;
+	if (m_display->role() != r)
+		m_display->setRole(r);
 }
 
 void MonitorTile::tick()
@@ -711,8 +732,10 @@ void MonitorWindow::rebuild()
 	if (m_zoomed >= m_tiles.size())
 		m_zoomed = -1;
 	if (m_zoomed >= 0) {
-		for (int i = 0; i < m_tiles.size(); i++)
+		for (int i = 0; i < m_tiles.size(); i++) {
 			m_tiles[i]->setVisible(i == m_zoomed);
+			m_tiles[i]->setLarge(i == m_zoomed);
+		}
 		m_grid->addWidget(m_tiles[m_zoomed], 0, 0);
 		m_grid->setRowStretch(0, 1);
 		m_grid->setColumnStretch(0, 1);
@@ -721,6 +744,8 @@ void MonitorWindow::rebuild()
 			const Cell &c = cells[i];
 			m_grid->addWidget(m_tiles[i], c.row, c.col, c.rowSpan, c.colSpan);
 			m_tiles[i]->setVisible(true);
+			/* the big tiles of "1 large + 5" etc., and a wall of 4 or fewer */
+			m_tiles[i]->setLarge(c.rowSpan > 1 || m_tiles.size() <= 4);
 		}
 		for (int y = 0; y < rows; y++)
 			m_grid->setRowStretch(y, 1);

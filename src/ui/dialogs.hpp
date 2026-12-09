@@ -242,6 +242,10 @@ private:
 	QCheckBox *m_openOnStartup;
 	QCheckBox *m_takeOver;
 	QCheckBox *m_hideObs;
+	QComboBox *m_thumbFps;
+	QCheckBox *m_pauseHidden;
+	QCheckBox *m_pauseCovered;
+	QCheckBox *m_pauseAllFullscreen;
 	QCheckBox *m_httpEnabled;
 	QSpinBox *m_httpPort;
 	QCheckBox *m_tcpEnabled;

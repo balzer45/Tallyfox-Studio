@@ -12,6 +12,12 @@ struct OpenMixSettings {
 	bool hideObsWindow = false;   /* minimise the OBS window when OpenMix opens */
 	QByteArray windowGeometry;
 
+	/* performance: previews only (outputs, streams and recordings are never affected) */
+	int thumbnailFps = 20;              /* input bar + monitor wall tiles; 0 = every frame */
+	bool pauseHiddenPreviews = true;    /* minimised / hidden windows */
+	bool pauseCoveredPreviews = true;   /* screens covered by another app's fullscreen window (Windows) */
+	bool pauseAllWhileFullscreen = false; /* every preview while a fullscreen app/game is in front */
+
 	static OpenMixSettings &get();
 	void load();
 	void save() const;

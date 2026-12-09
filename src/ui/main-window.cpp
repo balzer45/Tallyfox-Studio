@@ -119,8 +119,9 @@ LevelMeter::LevelMeter(QWidget *parent) : QWidget(parent)
 
 void LevelMeter::tick()
 {
-	if (!m_levels)
+	if (!m_levels || !isVisible())
 		return;
+	const float oldL = m_l, oldR = m_r, oldHL = m_holdL, oldHR = m_holdR;
 	auto decay = [](float cur, float target) { return target > cur ? target : std::max(target, cur - 1.5f); };
 	m_l = decay(m_l, std::max(-60.0f, m_levels->peakL.load()));
 	m_r = decay(m_r, std::max(-60.0f, m_levels->peakR.load()));
@@ -129,7 +130,9 @@ void LevelMeter::tick()
 		m_holdR = std::max(m_r, m_holdTicks > 40 ? m_r : m_holdR);
 		m_holdTicks = 0;
 	}
-	update();
+	/* repaint only when the bars moved (silence and steady tone cost nothing) */
+	if (m_l != oldL || m_r != oldR || m_holdL != oldHL || m_holdR != oldHR)
+		update();
 }
 
 void LevelMeter::paintEvent(QPaintEvent *)
@@ -174,7 +177,7 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	head->addWidget(m_media);
 	v->addLayout(head);
 
-	m_display = new OMDisplay(this);
+	m_display = new OMDisplay(this, OMDisplay::Role::Thumbnail);
 	m_display->setFixedHeight(118);
 	v->addWidget(m_display);
 	connect(m_display, &OMDisplay::clicked, this, [this]() { ENGINE->setPreview(m_key); });

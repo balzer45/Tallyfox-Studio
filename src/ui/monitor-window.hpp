@@ -55,6 +55,8 @@ public:
 	void refresh();      /* re-resolve the picture and the labels */
 	void refreshListen();
 	void tick();         /* meters */
+	/* large / enlarged tiles draw every frame, the rest at the thumbnail frame rate */
+	void setLarge(bool large);
 
 	/* what the headphone button listens to for this feed ("" if nothing) */
 	static QString listenTargetFor(const QString &feed);

@@ -30,7 +30,13 @@ class LevelMeter : public QWidget {
 	Q_OBJECT
 public:
 	explicit LevelMeter(QWidget *parent = nullptr);
-	void setLevels(std::shared_ptr<AudioLevels> levels) { m_levels = std::move(levels); }
+	void setLevels(std::shared_ptr<AudioLevels> levels)
+	{
+		if (levels == m_levels)
+			return;
+		m_levels = std::move(levels);
+		update();
+	}
 	void tick();
 	QSize sizeHint() const override { return {14, 120}; }
 

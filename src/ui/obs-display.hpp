@@ -5,13 +5,26 @@
 
 #include <obs.hpp>
 #include <QWidget>
+#include <atomic>
 #include <mutex>
 
 class OMDisplay : public QWidget {
 	Q_OBJECT
 public:
-	explicit OMDisplay(QWidget *parent = nullptr);
+	/* How the display is drawn (see DisplayGovernor in obs-display.cpp):
+	 *  Main      - every frame while it can be seen (preview, program, projectors)
+	 *  Thumbnail - at the "thumbnail frame rate" setting while it can be seen (input bar,
+	 *              monitor wall tiles)
+	 *  Output    - always every frame: it IS an output (HDMI / display outputs) */
+	enum class Role { Main, Thumbnail, Output };
+
+	explicit OMDisplay(QWidget *parent = nullptr, Role role = Role::Main);
 	~OMDisplay() override;
+
+	void setRole(Role role);
+	Role role() const { return m_role; }
+	/* re-read the performance settings in every display */
+	static void applyPerformanceSettings();
 
 	void setSource(obs_source_t *source);
 	obs_source_t *source() const { return m_source; }
@@ -38,7 +51,12 @@ private:
 	void destroyDisplay();
 	static void draw(void *data, uint32_t cx, uint32_t cy);
 
-	obs_display_t *m_display = nullptr;
+	friend class DisplayGovernor;
+	bool canBeSeen() const;
+
+	std::atomic<obs_display_t *> m_display{nullptr};
+	std::atomic<bool> m_throttled{false}; /* draw one frame, then wait for the governor */
+	Role m_role = Role::Main;
 	std::mutex m_mutex;
 	OBSSource m_source;
 	bool m_showing = false;

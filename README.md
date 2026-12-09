@@ -216,6 +216,27 @@ External output = obs_view (own GPU mix of the feed) ─► decklink_output / nd
 | `src/api-server.*` | HTTP + TCP API server (background thread, commands run on the UI thread) |
 | `src/ui/*` | Switcher window, input tiles, mixer, projector, dialogs |
 
+## Performance (gaming on the same PC)
+
+Every preview in OpenMix is a live OBS render surface. Settings → **Performance**
+controls them; outputs, streams, recordings, NDI, SDI and HDMI outputs are never
+affected:
+
+* **Thumbnail frame rate** (default 20 fps): the input bar and monitor-wall tiles.
+  Preview, Program, projectors and large or enlarged monitor tiles stay at full rate.
+* **Pause previews in minimised or hidden windows** (default on).
+* **Pause previews on a screen covered by a fullscreen game or app** (Windows,
+  default on), or **every preview while a fullscreen game is in front** (off).
+
+Measured in OBS with the main window and a 30-tile monitor wall open: 20 fps
+thumbnails cut OBS's rendering load by about a quarter, and paused (hidden) previews
+by more than half. New FFmpeg outputs use NVENC when an NVIDIA GPU is present.
+
+Tips for a rig that games and streams at once: use NVENC (or another hardware
+encoder) on every output, cap the game's frame rate a little below the refresh rate
+so the GPU never sits at 100%, keep Windows' Hardware-accelerated GPU scheduling and
+Game Mode on, and leave OBS's process priority at Normal.
+
 ## Status and known limitations
 
 Tested inside OBS 30.2 on Linux: switching, transitions, T-bar, overlays, layers,
