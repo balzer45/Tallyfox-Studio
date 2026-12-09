@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## Next
+
+- The update window's patch notes read cleanly (no Markdown marks), and the note about
+  installs the updater can't update appears once.
+
 ## 0.5.0
 
 ### New

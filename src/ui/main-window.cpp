@@ -4,6 +4,7 @@
 #include "main-window.hpp"
 #include "../media-files.hpp"
 #include <QDrag>
+#include <QRegularExpression>
 #include <QMimeData>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -1305,8 +1306,6 @@ void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
 			text = QStringLiteral("Tallyfox %1 is available (you have %2).").arg(v, cur);
 			if (u->canInstall()) {
 				download = box.addButton("Download and Install When OBS Closes", QMessageBox::AcceptRole);
-			} else {
-				text += "\n\n" + u->kindText();
 			}
 			skip = box.addButton("Skip This Version", QMessageBox::DestructiveRole);
 			box.addButton("Later", QMessageBox::RejectRole);
@@ -1338,6 +1337,7 @@ void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
 			/* the release's patch notes, as plain text under "Show Details…" */
 			QString notesText = u->releaseNotes();
 			notesText.remove("**").remove('`');
+			notesText.replace(QRegularExpression("(^|\\n)#+ *"), "\\1"); /* Markdown headings */
 			box.setDetailedText(QStringLiteral("What's new in %1\n\n%2").arg(v, notesText.trimmed()));
 		}
 		box.exec();
