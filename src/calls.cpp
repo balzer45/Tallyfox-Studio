@@ -74,8 +74,15 @@ QString guestInviteUrl(const Info &c)
 		u += "&whip=" + enc(c.returnToken) + "&minipreview";
 	if (!c.guestName.isEmpty())
 		u += "&label=" + enc(c.guestName);
-	if (!c.password.isEmpty())
+	if (!c.password.isEmpty()) {
 		u += "&password=" + enc(c.password);
+		/* A password makes VDO.Ninja refuse unencrypted incoming connections, and a WHIP
+		 * publisher (OBS) cannot encrypt its signalling, so the page answered OBS with an
+		 * error instead of SDP. &unsafe lets this page accept that one connection; the
+		 * guest's camera is still only viewable with the password. */
+		if (!c.returnToken.isEmpty())
+			u += "&unsafe";
+	}
 	return u;
 }
 

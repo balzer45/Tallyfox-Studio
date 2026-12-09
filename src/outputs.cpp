@@ -912,9 +912,10 @@ static QString stopCodeText(int code, const QString &proto, bool isCallReturn)
 	const bool isSrtLike = !whip && !proto.isEmpty() && !proto.startsWith("rtmp");
 	if (whip && code == OBS_OUTPUT_CONNECT_FAILED)
 		/* OBS gives up after 8 s; VDO.Ninja's relay only answers while the viewer page is open */
-		return isCallReturn ? "No answer: the guest's invite page is not open, or it is an old link without "
-				      "the return feed (send the current link from the call window)"
-				    : "No answer from the WHIP server within 8 seconds";
+		return isCallReturn ? "The guest's page did not take the return feed: it is not open, or it is an "
+				      "older link (send the current link from the call window)"
+				    : "No usable answer from the WHIP server (no reply within 8 seconds, or a reply "
+				      "that is not a WebRTC answer)";
 	if (whip && code == OBS_OUTPUT_INVALID_STREAM)
 		return "The WHIP server refused the connection (check the URL and bearer token)";
 	if (whip && code == OBS_OUTPUT_ERROR)

@@ -362,10 +362,19 @@ exact invite link open in Chromium (fake camera) and a WebRTC publisher posting 
 size in the guest's tab next to their camera. OBS's own WHIP output was not run here
 (this test OBS lacks it); on Windows and macOS OBS it is built in.
 
-"No answer: the guest's invite page is not open…" on the return feed means nothing was
-listening for that token: with no page open the relay waits 10 s and OBS gives up after 8.
-Usually the guest has an older link (one from before the return feed existed has no
-`&whip=` part). Send the link shown in the call window again. Every call now gets its
+Password-protected calls were also tested (guest page, return feed and host view at once).
+A password makes VDO.Ninja refuse unencrypted incoming connections, and OBS's WHIP output
+cannot encrypt its signalling, so the guest page used to answer OBS with an error text
+(OBS log: "WHIP server responded with invalid SDP: Remote description has no ICE user
+fragment"). The invite link of a password call now ends in `&unsafe`, which lets that page
+accept the return feed. The guest's camera still needs the password: a viewer with a wrong
+password or none got no video in the test.
+
+"The guest's page did not take the return feed…" on the return feed means OBS got no usable
+answer for that token. Either no page was open (the relay waits 10 s and OBS gives up after 8),
+or the guest has an older link: one from before the return feed existed has no `&whip=` part,
+and a password call's link from before this fix has no `&unsafe`. Send the link shown in the
+call window again. Every call now gets its
 return token when it is created, so the link no longer changes when the return feed is
 turned on later. The return feed needs OBS 30 or newer (WHIP output);
 over the internet OBS 31 or newer works best. VDO.Ninja's WHIP relay only accepts
