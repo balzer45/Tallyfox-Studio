@@ -27,6 +27,16 @@
 
 class QWidget;
 
+/* the GPU mix an output (and its recorder) renders from; destroyed with the last user */
+struct MixView {
+	obs_view_t *view = nullptr;
+	video_t *video = nullptr;
+	MixView() = default;
+	MixView(const MixView &) = delete;
+	MixView &operator=(const MixView &) = delete;
+	~MixView();
+};
+
 struct ExternalOutput {
 	QString id;
 	QString name;
@@ -36,21 +46,36 @@ struct ExternalOutput {
 	/* overlay channels shown on this output, bit n = channel n+1; -1 = the feed's default
 	 * (all for Program / Overlays-only, none for Clean / Preview / inputs / OBS sources) */
 	int overlayMask = -1;
-	OBSData settings; /* output / encoder settings */
+	/* output / encoder settings. Audio: "audio_bus" (0 = Master, 1-5 = A-E) for single-track
+	 * outputs, "audio_buses" (mask) for recorders. "rec" holds this output's own recorder. */
+	OBSData settings;
 	bool autoStart = false;
 
-	/* runtime */
-	obs_view_t *view = nullptr;
-	video_t *video = nullptr;
+	/* runtime: shared mix */
+	std::shared_ptr<MixView> mix;
+	/* runtime: the output itself */
 	OBSOutput output;
 	OBSEncoder videoEncoder;
-	OBSEncoder audioEncoder;
+	std::vector<OBSEncoder> audioEncoders;
 	OBSService service;
 	QPointer<QWidget> window; /* display kind */
 	QString lastError;
 	uint64_t lastBytes = 0;
 	qint64 lastStatsMs = 0;
 	double kbps = 0.0;
+	/* runtime: this output's recorder */
+	OBSOutput recOutput;
+	OBSEncoder recVideoEncoder;
+	std::vector<OBSEncoder> recAudioEncoders;
+	QString recPath;
+	QString recError;
+	uint64_t recLastBytes = 0;
+	qint64 recLastStatsMs = 0;
+	double recKbps = 0.0;
+
+	obs_view_t *view() const { return mix ? mix->view : nullptr; }
+	video_t *video() const { return mix ? mix->video : nullptr; }
+	obs_data_t *rec() const; /* "rec" settings object (borrowed) */
 };
 
 class ExternalOutputManager : public QObject {
@@ -74,6 +99,16 @@ public:
 	void stop(const QString &id);
 	bool isActive(const QString &id);
 	bool isReconnecting(const QString &id);
+
+	/* recording of each output (its own mix, encoder and audio buses) */
+	bool startRecording(const QString &id);
+	void stopRecording(const QString &id);
+	bool isRecording(const QString &id);
+	QString recordingStatusText(const QString &id);
+	void startMultiCorder(); /* every output ticked "Include in MultiCorder" */
+	void stopMultiCorder();
+	bool multiCorderActive();
+	static bool supportsAudio(const QString &kind);
 	void startAll();
 	void stopAll();
 	bool anyActive();
@@ -105,6 +140,7 @@ public:
 	static QString defaultAudioEncoder();
 	static QString composeStreamUrl(obs_data_t *settings, QString *keyOut = nullptr);
 	static void applyStreamDefaults(obs_data_t *s);
+	static void ensureRecDefaults(ExternalOutput *o);
 
 signals:
 	void outputsChanged();
@@ -114,19 +150,30 @@ private:
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
 	bool startDisplay(ExternalOutput *o);
-	bool createView(ExternalOutput *o);
-	bool createEncoders(ExternalOutput *o, QString &error);
-	void teardown(ExternalOutput *o, bool graceful = false);
+	bool ensureMix(ExternalOutput *o, QString &error);
+	void releaseMixIfIdle(ExternalOutput *o);
+	OBSEncoder createVideoEncoder(ExternalOutput *o, obs_data_t *s, const QString &suffix, QString &error);
+	bool createAudioEncoders(ExternalOutput *o, obs_data_t *s, uint32_t buses, const QString &suffix,
+				 std::vector<OBSEncoder> &out, QString &error);
+	/* stopIt = false when the output already stopped by itself (stopping it again can crash muxers) */
+	void teardownMain(ExternalOutput *o, bool graceful, bool stopIt = true);
+	void teardownRec(ExternalOutput *o, bool graceful, bool stopIt = true);
+	void teardown(ExternalOutput *o, bool graceful = false); /* both */
 	void fail(ExternalOutput *o, const QString &error);
+	void failRec(ExternalOutput *o, const QString &error);
+	void retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service, bool graceful,
+		    std::shared_ptr<MixView> mix, bool stopIt = true);
 	void pollStats();
 	static void outputStopped(void *data, calldata_t *cd);
 
 	struct Retiring {
 		OBSOutput output;
-		OBSEncoder videoEncoder, audioEncoder;
+		std::vector<OBSEncoder> encoders;
 		OBSService service;
-		obs_view_t *view = nullptr;
-		qint64 deadline = 0;
+		std::shared_ptr<MixView> mix; /* keeps the mix alive until the output has drained */
+		qint64 deadline = 0;          /* force-stop after this */
+		qint64 notBefore = 0;         /* never release sooner: output threads may still be finishing */
+		bool mayStop = true;          /* false: it stopped by itself, never stop it again */
 	};
 	void finishRetiring(Retiring &r, bool force);
 

@@ -533,6 +533,62 @@ void FunctionRegistry::registerAll()
 		ENGINE->setAudioAlwaysOn(in->key, true);
 		return FunctionResult::success();
 	});
+	auto parseBus = [](const QString &v, int &bus) -> bool {
+		bus = OpenMixEngine::busIndex(v.isEmpty() ? QStringLiteral("M") : v);
+		return bus >= 0;
+	};
+	static const QString busErr =
+		QStringLiteral("Bus must be M or A-E (OpenMix has Master + 5 buses: OBS has 6 audio tracks)");
+	add("AudioBusOn", A, "Route Input to an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, true);
+		    return FunctionResult::success();
+	    });
+	add("AudioBusOff", A, "Remove Input from an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, false);
+		    return FunctionResult::success();
+	    });
+	add("AudioBus", A, "Toggle Input on an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, !(in->audioBuses & (1u << bus)));
+		    return FunctionResult::success();
+	    });
+	add("SetAudioBuses", A, "Set every bus of Input at once. Value = e.g. M,A or A+C or none", true, "M,A,...",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    uint32_t mask = 0;
+		    if (c.value.trimmed().toLower() != "none") {
+			    for (const QString &b : c.value.split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+				    int bus = OpenMixEngine::busIndex(b);
+				    if (bus < 0)
+					    return FunctionResult::fail(busErr);
+				    mask |= 1u << bus;
+			    }
+		    }
+		    ENGINE->setAudioBuses(in->key, mask);
+		    return FunctionResult::success();
+	    });
 	add("SetBalance", A, "Set Input balance -1..1", true, "-1..1", [](const FunctionCall &c) {
 		Input *in = inputOrProgram(c);
 		if (!in)
@@ -890,6 +946,91 @@ void FunctionRegistry::registerAll()
 		    }
 		    return FunctionResult::success(id);
 	    });
+	add("SetOutputAudioBus", X,
+	    "Choose the audio an external output carries. Value = 'output,bus' with bus M or A-E. Recorder "
+	    "outputs take several buses as separate tracks, e.g. 2,M+A+B",
+	    false, "output,bus", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    uint32_t mask = 0;
+		    for (const QString &b : c.value.mid(comma + 1).split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+			    int bus = OpenMixEngine::busIndex(b);
+			    if (bus < 0)
+				    return FunctionResult::fail(busErr);
+			    mask |= 1u << bus;
+		    }
+		    if (!mask)
+			    return FunctionResult::fail(busErr);
+		    int first = 0;
+		    while (!(mask & (1u << first)))
+			    first++;
+		    obs_data_set_int(o->settings, "audio_bus", first);
+		    obs_data_set_int(o->settings, "audio_buses", mask);
+		    OUTPUTS->applySettings(o->id); /* restarts it if running */
+		    return FunctionResult::success();
+	    });
+	add("SetOutputRecordingAudioBus", X,
+	    "Choose the audio buses recorded with an output (one track each). Value = 'output,buses' e.g. 1,M+A",
+	    false, "output,buses", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    uint32_t mask = 0;
+		    for (const QString &b : c.value.mid(comma + 1).split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+			    int bus = OpenMixEngine::busIndex(b);
+			    if (bus < 0)
+				    return FunctionResult::fail(busErr);
+			    mask |= 1u << bus;
+		    }
+		    ExternalOutputManager::ensureRecDefaults(o);
+		    obs_data_set_int(o->rec(), "audio_buses", mask ? mask : 1);
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
+	    });
+	add("StartOutputRecording", X,
+	    "Record an external output (its own feed, overlays and audio buses) to its own file. Value = output",
+	    false, "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    return OUTPUTS->startRecording(o->id) ? FunctionResult::success() : FunctionResult::fail(o->recError);
+	    });
+	add("StopOutputRecording", X, "Stop recording an external output. Value = output", false, "output #/name",
+	    [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    OUTPUTS->stopRecording(o->id);
+		    return FunctionResult::success();
+	    });
+	add("StartStopOutputRecording", X, "Toggle recording of an external output. Value = output", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    if (OUTPUTS->isRecording(o->id)) {
+			    OUTPUTS->stopRecording(o->id);
+			    return FunctionResult::success();
+		    }
+		    return OUTPUTS->startRecording(o->id) ? FunctionResult::success() : FunctionResult::fail(o->recError);
+	    });
+	add("StartMultiCorder", X, "Start recording every output ticked 'Include in MultiCorder'", false, "",
+	    [](const FunctionCall &) {
+		    OUTPUTS->startMultiCorder();
+		    return FunctionResult::success();
+	    });
+	add("StopMultiCorder", X, "Stop all output recordings started by the MultiCorder", false, "",
+	    [](const FunctionCall &) {
+		    OUTPUTS->stopMultiCorder();
+		    return FunctionResult::success();
+	    });
+	add("StartStopMultiCorder", X, "Toggle the MultiCorder", false, "", [](const FunctionCall &) {
+		OUTPUTS->multiCorderActive() ? OUTPUTS->stopMultiCorder() : OUTPUTS->startMultiCorder();
+		return FunctionResult::success();
+	});
 	add("RemoveOutput", X, "Delete an external output (stopping it first). Value = output #/name", false,
 	    "output #/name", [](const FunctionCall &c) {
 		    ExternalOutput *o = OUTPUTS->resolve(c.value);
@@ -900,7 +1041,8 @@ void FunctionRegistry::registerAll()
 	    });
 	add("SetOutputSetting", X,
 	    "Change any setting of an external output. Value = 'output,key,value' (e.g. 3,srt_latency_ms,500 or "
-	    "2,scale_cx,1280). Takes effect the next time the output starts.",
+	    "2,scale_cx,1280; rec.<key> for the output's own recorder, e.g. 2,rec.target,~/Movies/{name}.mkv). "
+	    "Takes effect the next time the output starts.",
 	    false, "output,key,value", [](const FunctionCall &c) {
 		    QStringList p = c.value.split(',');
 		    if (p.size() < 3)
@@ -908,17 +1050,24 @@ void FunctionRegistry::registerAll()
 		    ExternalOutput *o = OUTPUTS->resolve(p[0]);
 		    if (!o)
 			    return FunctionResult::fail("Output not found");
-		    QByteArray key = p[1].trimmed().toUtf8();
+		    QString k = p[1].trimmed();
+		    obs_data_t *target = o->settings;
+		    if (k.startsWith("rec.")) { /* the output's own recorder, e.g. rec.target, rec.bitrate */
+			    ExternalOutputManager::ensureRecDefaults(o);
+			    target = o->rec();
+			    k = k.mid(4);
+		    }
+		    QByteArray key = k.toUtf8();
 		    QString v = p.mid(2).join(',');
 		    bool isInt = false;
 		    long long n = v.trimmed().toLongLong(&isInt);
 		    QString lv = v.trimmed().toLower();
 		    if (isInt)
-			    obs_data_set_int(o->settings, key.constData(), n);
+			    obs_data_set_int(target, key.constData(), n);
 		    else if (lv == "true" || lv == "false")
-			    obs_data_set_bool(o->settings, key.constData(), lv == "true");
+			    obs_data_set_bool(target, key.constData(), lv == "true");
 		    else
-			    obs_data_set_string(o->settings, key.constData(), v.toUtf8().constData());
+			    obs_data_set_string(target, key.constData(), v.toUtf8().constData());
 		    emit OUTPUTS->outputsChanged();
 		    return FunctionResult::success();
 	    });

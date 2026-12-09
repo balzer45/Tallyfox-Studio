@@ -163,7 +163,8 @@ void OpenMixEngine::initialize()
 
 	buildMaster();
 
-	obs_add_raw_audio_callback(0, nullptr, masterAudioCallback, m_masterLevels.get());
+	for (int b = 0; b < kAudioBuses; b++)
+		obs_add_raw_audio_callback((size_t)b, nullptr, masterAudioCallback, m_busLevels[b].get());
 
 	m_initialized = true;
 	rebuildMultiview();
@@ -394,7 +395,8 @@ void OpenMixEngine::shutdown()
 		return;
 	m_initialized = false;
 
-	obs_remove_raw_audio_callback(0, masterAudioCallback, m_masterLevels.get());
+	for (int b = 0; b < kAudioBuses; b++)
+		obs_remove_raw_audio_callback((size_t)b, masterAudioCallback, m_busLevels[b].get());
 
 	for (auto *t : m_volumeFades)
 		t->deleteLater();
@@ -582,6 +584,7 @@ void OpenMixEngine::attachInputRuntime(Input *in)
 
 	in->busItem = obs_scene_add(m_audioBus, in->source);
 	obs_sceneitem_set_visible(in->busItem, false);
+	obs_source_set_audio_mixers(in->source, in->audioBuses);
 }
 
 void OpenMixEngine::detachInputRuntime(Input *in)
@@ -734,6 +737,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		return newKey;
 	obs_source_copy_filters(dup->source, in->source);
 	dup->audioAlwaysOn = in->audioAlwaysOn;
+	setAudioBuses(dup->key, in->audioBuses);
 	dup->zoom = in->zoom;
 	dup->panX = in->panX;
 	dup->panY = in->panY;
@@ -1227,6 +1231,59 @@ void OpenMixEngine::refreshAudioBus()
 	}
 }
 
+QString OpenMixEngine::busName(int bus)
+{
+	return bus <= 0 ? QStringLiteral("M") : QString(QChar('A' + (bus - 1)));
+}
+
+QString OpenMixEngine::busLongName(int bus)
+{
+	return bus <= 0 ? QStringLiteral("Master") : QStringLiteral("Bus ") + busName(bus);
+}
+
+int OpenMixEngine::busIndex(const QString &nameIn)
+{
+	QString n = nameIn.trimmed().toUpper();
+	if (n.startsWith("BUS"))
+		n = n.mid(3).trimmed();
+	if (n == "M" || n == "MASTER" || n == "0")
+		return 0;
+	if (n.size() == 1 && n[0] >= 'A' && n[0] < QChar('A' + (kAudioBuses - 1)))
+		return n[0].unicode() - 'A' + 1;
+	bool ok = false;
+	int track = n.toInt(&ok); /* OBS track numbers 1-6 */
+	if (ok && track >= 1 && track <= kAudioBuses)
+		return track - 1;
+	return -1;
+}
+
+QString OpenMixEngine::busMaskString(uint32_t mask)
+{
+	QStringList l;
+	for (int b = 0; b < kAudioBuses; b++)
+		if (mask & (1u << b))
+			l << busName(b);
+	return l.join(',');
+}
+
+void OpenMixEngine::setAudioBuses(const QString &key, uint32_t mask)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	in->audioBuses = mask & kAllAudioBuses;
+	obs_source_set_audio_mixers(in->source, in->audioBuses);
+	emit inputUpdated(key);
+}
+
+void OpenMixEngine::setAudioBus(const QString &key, int bus, bool on)
+{
+	Input *in = inputByKey(key);
+	if (!in || bus < 0 || bus >= kAudioBuses)
+		return;
+	setAudioBuses(key, on ? (in->audioBuses | (1u << bus)) : (in->audioBuses & ~(1u << bus)));
+}
+
 void OpenMixEngine::setAudioAlwaysOn(const QString &key, bool on)
 {
 	Input *in = inputByKey(key);
@@ -1598,6 +1655,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_string(o, "key", in->key.toUtf8().constData());
 		obs_data_set_string(o, "title", in->title.toUtf8().constData());
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
+		obs_data_set_int(o, "audio_buses", in->audioBuses);
 		obs_data_set_bool(o, "loop", in->loop);
 		obs_data_set_double(o, "zoom", in->zoom);
 		obs_data_set_double(o, "pan_x", in->panX);
@@ -1712,6 +1770,10 @@ void OpenMixEngine::load(obs_data_t *data)
 		if (!in)
 			continue;
 		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
+		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
+					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
+					 : 1u;
+		obs_source_set_audio_mixers(in->source, in->audioBuses);
 		in->loop = obs_data_get_bool(o, "loop");
 		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
 		in->panX = obs_data_get_double(o, "pan_x");

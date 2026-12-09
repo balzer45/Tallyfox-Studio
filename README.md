@@ -39,12 +39,14 @@ Blackmagic SDI.
 | **Overlay channels** with their own fade or cut transitions | ✅ 4 by default, configurable up to 8, each with its own effect and duration |
 | Fade to Black | ✅ |
 | Audio mixer, mute, audio-follows-video / always-on, meters | ✅ |
+| **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter. Audio-follows-video applies to every bus |
+| **Per-output audio** | ✅ Every SDI / NDI / stream output sends the bus you pick (e.g. Master to the stream, Bus A to the truck, Bus B to a translator); recorder outputs record several buses as separate tracks |
 | **External outputs, unlimited** | ✅ Any number of outputs of any kind. **Each output has its own feed** (Program, clean Program, Overlays only for an external keyer, Preview, Multiview, any input as an ISO, or any OBS scene or source) **and its own overlay channels** (e.g. Program with only overlay 1 on the stage screen, and all overlays on the stream) |
 | SDI / HDMI out (Blackmagic) | ✅ DeckLink SDI ports and the HDMI out of UltraStudio, Intensity and Mini Monitor devices, limited only by the physical ports. Fill + key supported |
 | HDMI / DisplayPort out | ✅ Full-screen, frameless output on any display the computer drives (the Mac's HDMI port, USB-C / Thunderbolt adapters, projectors, LED processors) |
 | NDI outputs | ✅ Unlimited (DistroAV) |
 | **SRT / RTMP / RTMPS / RIST per output** | ✅ Each stream output has its own encoder: hardware (Apple VideoToolbox, NVENC, QSV, AMF) or x264, **CBR** / VBR / ABR / CRF / CQP, bitrate, max bitrate, VBV buffer, keyframe interval (GOP), profile, preset, tune, B-frames, output resolution, audio codec and bitrate, plus any raw encoder option. SRT caller / listener / rendezvous, latency, AES-128/192/256 passphrase and stream ID. Auto-reconnect. Live bitrate and dropped-frame stats |
-| MultiCorder / ISO recording | ✅ Recorder outputs record any feed with the same encoder settings to MKV, MOV, MP4, TS or FLV; `{name} {date} {time}` in the file name |
+| **Record each output** / MultiCorder | ✅ Every output (SDI, HDMI / display, NDI, stream) can record itself: exactly its feed and overlays, to its own file, with its own audio tracks (any buses) and encoder settings, or re-using the stream's encoding at no extra CPU. Start it per output, automatically with the output, or all at once with **MultiCorder**. A stream's recording keeps going if the stream drops (a local backup). Recorder outputs record any feed to MKV, MOV, MP4, TS or FLV; `{name} {date} {time}` in the file name |
 | Multiview | ✅ Fullscreen on any screen, or as an output feed |
 | **Triggers** (OnTransitionIn/Out, OnOverlay, OnCompletion…) | ✅ **WHEN** event **IF** conditions **DO** a sequence of actions with delays, see below |
 | Shortcuts | ✅ Shortcut table in the window, plus global OBS hotkeys (and anything OBS can bind) |
@@ -150,6 +152,14 @@ http://localhost:8088/api/?Function=AddOutput&Value=hdmi|Stage%20Screen|program|
 http://localhost:8088/api/?Function=SetOutputBitrate&Value=YouTube,4500       (live, no restart)
 http://localhost:8088/api/?Function=SetOutputSetting&Value=Studio%20B,srt_latency_ms,500
 http://localhost:8088/api/?Function=StartExternal&Value=YouTube
+http://localhost:8088/api/?Function=AudioBusOn&Input=Host%20Mic&Value=A     (send an input to bus A)
+http://localhost:8088/api/?Function=SetAudioBuses&Input=3&Value=M,B          (input 3 → Master and bus B only)
+http://localhost:8088/api/?Function=SetOutputAudioBus&Value=SDI%201,A        (SDI 1 carries bus A)
+http://localhost:8088/api/?Function=SetOutputAudioBus&Value=ISO,M%2BA%2BB    (recorder: 3 audio tracks)
+http://localhost:8088/api/?Function=SetOutputRecordingAudioBus&Value=YouTube,M%2BA
+http://localhost:8088/api/?Function=StartOutputRecording&Value=YouTube      (record that output)
+http://localhost:8088/api/?Function=StartStopMultiCorder
+http://localhost:8088/api/?Function=SetOutputSetting&Value=YouTube,rec.auto,true
 http://localhost:8088/functions                     list of every function
 ```
 
@@ -177,6 +187,7 @@ switcher is on an untrusted network.
 ```
 OBS program ──► "OpenMix Program" scene (public, so stream/record/vcam use it)
                  ├─ audio bus (off-canvas): inputs set to "audio always on"
+Audio buses     = OBS audio tracks: Master = track 1, A–E = tracks 2–6, per input
                  ├─ T1…T4 transition sources (only the active one visible) ─► input composite
                  ├─ overlay channel 1…8 transition sources ─► input composite / empty
                  └─ FTB transition ─► black / empty
@@ -188,6 +199,8 @@ Output mix      = private scene per output when it needs its own overlay set:
 External output = obs_view (own GPU mix of the feed) ─► decklink_output / ndi_output
                   or ─► OBS video + audio encoders ─► rtmp_output (RTMP/RTMPS),
                         ffmpeg_mpegts_muxer (SRT/RIST), ffmpeg_muxer (recording)
+                  + optional per-output recorder: ffmpeg_muxer on the same view, with its own
+                    encoders (one audio track per chosen bus) or the stream's encoders
                   or ─► full-screen OBS display on a chosen screen (HDMI / DisplayPort)
 ```
 
@@ -209,7 +222,12 @@ TCP APIs, multiview, four simultaneous per-feed outputs recorded at once,
 per-output overlay selection (four recorders of the same Program with different
 overlay sets), SRT (plain and AES-256) and RTMP streams received by FFmpeg with the
 CBR bitrate, High profile and 2 s GOP confirmed, output scaling, live re-routing,
-the full-screen display output, and connection-failure reporting. It builds cleanly
+the full-screen display output, and connection-failure reporting. Audio buses were
+checked with test tones: a recorder with buses M + A + B produced three tracks with
+the right tones in each, a stream on bus A carried only bus A, and per-output
+recordings (own encoders, shared stream encoders, MultiCorder, and an HDMI output's
+recording with audio) all wrote correct files. A stream's recording survives the
+stream dropping. It builds cleanly
 with GCC and Clang using the macOS warning set.
 
 Not yet tested here, because the build machine has no hardware or Mac:
@@ -224,13 +242,19 @@ Not yet tested here, because the build machine has no hardware or Mac:
 
 Notes: a display (HDMI / DisplayPort) output carries video only; for sound on that
 screen, route the Mac's audio output to it (for example, a macOS Multi-Output
-Device). Use a Blackmagic HDMI output when you need embedded audio. Stream and
-recorder outputs carry OBS's program audio mix (track 1).
+Device). Use a Blackmagic HDMI output when you need embedded audio. The
+display output's own recording does include audio (pick its buses on the
+Recording tab).
+
+Audio buses: OBS has six audio tracks, so OpenMix offers Master plus buses A–E
+(vMix has A–G). Buses have meters but no fader of their own (OBS has no per-track
+gain); set levels on the input faders. The buses are OBS tracks 1–6, so OBS's own
+Stream / Record settings can use them too.
 
 Not included (yet), compared with vMix: built-in GT title designer (use text,
 image or browser inputs, or the OBS title plugins), instant replay with slow-motion
 (the OBS replay buffer is wired in), vMix Call, PTZ control, data sources, audio
-buses A–G, and saving overlay state across restarts.
+buses F and G, and saving overlay state across restarts.
 
 ## License
 

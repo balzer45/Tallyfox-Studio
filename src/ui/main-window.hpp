@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 #include <QWidget>
+#include "../engine.hpp"
 #include <QFrame>
 #include <QTimer>
 #include <QPointer>
@@ -82,6 +83,7 @@ private:
 	QSlider *m_fader;
 	QPushButton *m_mute;
 	QPushButton *m_afv;
+	QPushButton *m_bus[kAudioBuses];
 	bool m_updating = false;
 };
 
@@ -156,6 +158,8 @@ private:
 	QHBoxLayout *m_mixerLayout;
 	QVector<MixerStrip *> m_strips;
 	LevelMeter *m_masterMeter;
+	LevelMeter *m_busMeters[kAudioBuses] = {};
+	QPushButton *m_multiBtn = nullptr;
 
 	QPushButton *m_recBtn, *m_streamBtn, *m_extBtn, *m_vcamBtn;
 	QLabel *m_stats;

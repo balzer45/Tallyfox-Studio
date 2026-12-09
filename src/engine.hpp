@@ -16,6 +16,7 @@
 #include <QVector>
 #include <QHash>
 #include <QTimer>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -24,6 +25,9 @@ constexpr int kMaxLayers = 10;
 constexpr int kTransitionButtons = 4;
 constexpr int kDefaultOverlayChannels = 4;
 constexpr int kMaxOverlayChannels = 8;
+/* audio buses = OBS audio tracks: Master (track 1) + buses A-E (tracks 2-6) */
+constexpr int kAudioBuses = 6;
+constexpr uint32_t kAllAudioBuses = (1u << kAudioBuses) - 1u;
 
 enum class Tally { Off = 0, Program = 1, Preview = 2 };
 
@@ -53,6 +57,7 @@ struct Input {
 	obs_sceneitem_t *busItem = nullptr; /* item in the audio bus scene */
 	InputLayer layers[kMaxLayers];
 	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
+	uint32_t audioBuses = 1u;   /* bit 0 = Master, bit 1..5 = buses A..E */
 	bool loop = false;
 	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
 	obs_volmeter_t *volmeter = nullptr;
@@ -163,7 +168,14 @@ public:
 	void setMuted(const QString &key, bool muted);
 	double volumePercent(const QString &key) const;
 	bool isMuted(const QString &key) const;
-	std::shared_ptr<AudioLevels> masterLevels() const { return m_masterLevels; }
+	std::shared_ptr<AudioLevels> masterLevels() const { return m_busLevels[0]; }
+	std::shared_ptr<AudioLevels> busLevels(int bus) const { return m_busLevels[std::clamp(bus, 0, kAudioBuses - 1)]; }
+	void setAudioBuses(const QString &key, uint32_t mask);
+	void setAudioBus(const QString &key, int bus, bool on);
+	static QString busName(int bus);            /* 0 -> "M", 1 -> "A" ... */
+	static QString busLongName(int bus);        /* "Master", "Bus A" ... */
+	static int busIndex(const QString &name);   /* "M"/"Master"/"A".."E"/"1".."6" -> 0..5, -1 if invalid */
+	static QString busMaskString(uint32_t mask); /* "M,A" */
 
 	/* media */
 	void mediaPlay(const QString &key);
@@ -271,7 +283,9 @@ private:
 	QString m_tbarDest;
 
 	std::vector<OBSSource> m_mvLabels;
-	std::shared_ptr<AudioLevels> m_masterLevels = std::make_shared<AudioLevels>();
+	std::shared_ptr<AudioLevels> m_busLevels[kAudioBuses] = {
+		std::make_shared<AudioLevels>(), std::make_shared<AudioLevels>(), std::make_shared<AudioLevels>(),
+		std::make_shared<AudioLevels>(), std::make_shared<AudioLevels>(), std::make_shared<AudioLevels>()};
 	QHash<QString, QString> m_variables;
 	QHash<QString, QTimer *> m_volumeFades;
 	QTimer m_mvTimer;

@@ -17,6 +17,8 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QJsonObject>
+#include <QJsonDocument>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGuiApplication>
@@ -32,6 +34,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -111,6 +114,54 @@ static QString comboValue(QComboBox *c)
 		return c->itemData(idx).toString();
 	return c->currentText();
 }
+
+/* M A B C D E checkboxes */
+static QWidget *makeBusChecks(QWidget *parent, uint32_t mask, std::vector<QCheckBox *> &out)
+{
+	auto *w = new QWidget(parent);
+	auto *h = new QHBoxLayout(w);
+	h->setContentsMargins(0, 0, 0, 0);
+	for (int b = 0; b < kAudioBuses; b++) {
+		auto *cb = new QCheckBox(OpenMixEngine::busName(b), w);
+		cb->setToolTip(OpenMixEngine::busLongName(b) + (b == 0 ? " (OBS track 1)" : QStringLiteral(" (OBS track %1)").arg(b + 1)));
+		cb->setChecked(mask & (1u << b));
+		h->addWidget(cb);
+		out.push_back(cb);
+	}
+	h->addStretch(1);
+	return w;
+}
+
+static uint32_t busChecksMask(const std::vector<QCheckBox *> &checks)
+{
+	uint32_t m = 0;
+	for (size_t b = 0; b < checks.size(); b++)
+		if (checks[b]->isChecked())
+			m |= 1u << b;
+	return m;
+}
+
+static QComboBox *makeContainerCombo(QWidget *parent, QLineEdit *target)
+{
+	auto *c = new QComboBox(parent);
+	c->addItem("Matroska (.mkv) - crash-safe, recommended", "mkv");
+	c->addItem("QuickTime (.mov)", "mov");
+	c->addItem("MP4 (.mp4)", "mp4");
+	c->addItem("MPEG-TS (.ts)", "ts");
+	c->addItem("FLV (.flv)", "flv");
+	int i = c->findData(QFileInfo(target->text()).suffix().toLower());
+	if (i >= 0)
+		c->setCurrentIndex(i);
+	QObject::connect(c, &QComboBox::currentIndexChanged, target, [c, target]() {
+		QString t = target->text();
+		QString ext = QFileInfo(t).suffix();
+		if (!ext.isEmpty())
+			t.chop(ext.size() + 1);
+		target->setText(t + "." + c->currentData().toString());
+	});
+	return c;
+}
+
 
 /* ------------------------------------------------------------------ */
 /* AddInputDialog                                                     */
@@ -463,6 +514,13 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent) : 
 	m_alwaysOn->setChecked(in && in->audioAlwaysOn);
 	connect(m_alwaysOn, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setAudioAlwaysOn(m_key, on); });
 	gl->addRow("Audio", m_alwaysOn);
+	{
+		std::vector<QCheckBox *> checks;
+		QWidget *w = makeBusChecks(gen, in ? in->audioBuses : 1u, checks);
+		for (int b = 0; b < (int)checks.size(); b++)
+			connect(checks[b], &QCheckBox::toggled, this, [this, b](bool on) { ENGINE->setAudioBus(m_key, b, on); });
+		gl->addRow("Audio buses", w);
+	}
 	auto mkSpin = [gen](double min, double max, double val) {
 		auto *s = new QDoubleSpinBox(gen);
 		s->setRange(min, max);
@@ -593,7 +651,7 @@ void InputSettingsDialog::applyLayer(int row)
 OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 {
 	setWindowTitle("External Outputs");
-	resize(1280, 480);
+	resize(1440, 500);
 	auto *root = new QVBoxLayout(this);
 	auto *info = new QLabel(
 		"Add as many outputs as you like: SDI / HDMI out of Blackmagic cards, any HDMI / DisplayPort screen or "
@@ -604,12 +662,13 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	info->setWordWrap(true);
 	root->addWidget(info);
 
-	m_table = new QTableWidget(0, 7, this);
-	m_table->setHorizontalHeaderLabels({"#", "Name", "Type", "Feed", "Overlays", "Auto", "Status"});
-	for (int c : {0, 1, 3, 4, 5})
+	m_table = new QTableWidget(0, 9, this);
+	m_table->setHorizontalHeaderLabels({"#", "Name", "Type", "Feed", "Overlays", "Audio", "Auto", "Status", "Recording"});
+	for (int c : {0, 1, 3, 4, 5, 6})
 		m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
 	m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-	m_table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
+	m_table->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+	m_table->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
 	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -664,7 +723,28 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	QPushButton *stop = mk("Stop");
 	QPushButton *startAll = mk("Start All");
 	QPushButton *stopAll = mk("Stop All");
+	row->addSpacing(16);
+	QPushButton *rec = mk("● Record");
+	rec->setToolTip("Record the selected output to its own file (settings on its Recording tab)");
+	QPushButton *stopRec = mk("Stop Rec");
+	QPushButton *multi = mk("MultiCorder");
+	multi->setToolTip("Start / stop recording every output ticked 'Include in MultiCorder'");
 	root->addLayout(row);
+	connect(rec, &QPushButton::clicked, this, [this]() {
+		QString id = selectedId();
+		if (!OUTPUTS->startRecording(id))
+			if (ExternalOutput *o = OUTPUTS->byId(id))
+				QMessageBox::warning(this, "Record output", o->recError.isEmpty() ? o->lastError : o->recError);
+		reload();
+	});
+	connect(stopRec, &QPushButton::clicked, this, [this]() {
+		OUTPUTS->stopRecording(selectedId());
+		reload();
+	});
+	connect(multi, &QPushButton::clicked, this, [this]() {
+		OUTPUTS->multiCorderActive() ? OUTPUTS->stopMultiCorder() : OUTPUTS->startMultiCorder();
+		reload();
+	});
 
 	connect(edit, &QPushButton::clicked, this, [this]() { editOutput(selectedId()); });
 	connect(del, &QPushButton::clicked, this, [this]() {
@@ -740,12 +820,24 @@ void OutputsDialog::reload()
 				 new QTableWidgetItem(ExternalOutputManager::feedSupportsOverlays(o->feed)
 							      ? overlayMaskLabel(OUTPUTS->effectiveOverlayMask(o))
 							      : QStringLiteral("-")));
-		m_table->setItem(i, 5, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
+		QString audio;
+		if (!ExternalOutputManager::supportsAudio(o->kind))
+			audio = "-";
+		else if (o->kind == "record")
+			audio = OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"));
+		else
+			audio = OpenMixEngine::busLongName((int)obs_data_get_int(o->settings, "audio_bus"));
+		m_table->setItem(i, 5, new QTableWidgetItem(audio));
+		m_table->setItem(i, 6, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
 		bool active = OUTPUTS->isActive(o->id);
 		auto *status = new QTableWidgetItem(OUTPUTS->statusText(o->id));
 		status->setForeground(active ? (OUTPUTS->isReconnecting(o->id) ? QColor(255, 190, 60) : QColor(80, 220, 120))
 					     : (o->lastError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
-		m_table->setItem(i, 6, status);
+		m_table->setItem(i, 7, status);
+		auto *recItem = new QTableWidgetItem(OUTPUTS->recordingStatusText(o->id));
+		recItem->setForeground(o->recOutput ? QColor(255, 80, 80)
+						    : (o->recError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
+		m_table->setItem(i, 8, recItem);
 		if (o->id == sel)
 			m_table->selectRow(i);
 	}
@@ -987,6 +1079,28 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	}
 	if (o->kind == "stream" || o->kind == "record")
 		buildEncodingTab(tabs, o->settings);
+	if (o->kind != "record")
+		buildRecordingTab(tabs, o);
+
+	/* audio */
+	ExternalOutputManager::ensureRecDefaults(o);
+	if (o->kind == "record") {
+		form->addRow("Audio tracks", makeBusChecks(this, (uint32_t)obs_data_get_int(o->settings, "audio_buses"),
+							      m_busChecks));
+		auto *h = new QLabel("Each ticked bus is recorded as its own audio track (track 1 = first ticked).", this);
+		h->setStyleSheet("color:#9aa1ab;");
+		form->addRow("", h);
+	} else if (ExternalOutputManager::supportsAudio(o->kind)) {
+		m_audioBus = new QComboBox(this);
+		for (int b = 0; b < kAudioBuses; b++)
+			m_audioBus->addItem(OpenMixEngine::busLongName(b), b);
+		selectData(m_audioBus, (int)obs_data_get_int(o->settings, "audio_bus"));
+		m_audioBus->setToolTip("Which audio mix this output carries. Route inputs to buses in the mixer "
+				       "(M A B C D E buttons) or in Input Settings.");
+		form->addRow("Audio", m_audioBus);
+	} else {
+		form->addRow("Audio", new QLabel("Video only (record it with audio on the Recording tab)", this));
+	}
 
 	m_autoStart = new QCheckBox("Start automatically when OBS loads", this);
 	m_autoStart->setChecked(o->autoStart);
@@ -1166,11 +1280,11 @@ void OutputEditDialog::buildRecordTab(QTabWidget *tabs, obs_data_t *s)
 static QStringList kResolutions = {"3840x2160", "2560x1440", "1920x1080", "1600x900",
 				   "1280x720",  "1024x576",  "960x540",   "854x480",  "640x360"};
 
-void OutputEditDialog::buildEncodingTab(QTabWidget *tabs, obs_data_t *s)
+EncodingPanel::EncodingPanel(obs_data_t *s, QWidget *parent) : QWidget(parent)
 {
-	auto *page = new QWidget(tabs);
-	auto *v = new QVBoxLayout(page);
-	tabs->addTab(page, "Encoding");
+	QWidget *page = this;
+	auto *v = new QVBoxLayout(this);
+	v->setContentsMargins(0, 0, 0, 0);
 
 	auto *vbox = new QGroupBox("Video", page);
 	auto *form = new QFormLayout(vbox);
@@ -1321,13 +1435,13 @@ void OutputEditDialog::buildEncodingTab(QTabWidget *tabs, obs_data_t *s)
 	m_savedProfile = settingStr(s, "profile");
 	m_savedPreset = settingStr(s, "preset");
 	m_savedTune = settingStr(s, "tune");
-	connect(m_venc, &QComboBox::currentIndexChanged, this, &OutputEditDialog::refreshEncoderOptions);
-	connect(m_rc, &QComboBox::currentIndexChanged, this, &OutputEditDialog::refreshRateControl);
+	connect(m_venc, &QComboBox::currentIndexChanged, this, &EncodingPanel::refreshEncoderOptions);
+	connect(m_rc, &QComboBox::currentIndexChanged, this, &EncodingPanel::refreshRateControl);
 	refreshEncoderOptions();
 }
 
 /* fill profile / preset / tune from what the selected encoder actually offers */
-void OutputEditDialog::refreshEncoderOptions()
+void EncodingPanel::refreshEncoderOptions()
 {
 	if (m_profile->count())
 		m_savedProfile = m_profile->currentData().toString();
@@ -1380,7 +1494,7 @@ void OutputEditDialog::refreshEncoderOptions()
 	refreshRateControl();
 }
 
-void OutputEditDialog::refreshRateControl()
+void EncodingPanel::refreshRateControl()
 {
 	QString rc = m_rc->currentData().toString();
 	bool quality = rc == "CRF" || rc == "CQP";
@@ -1388,6 +1502,105 @@ void OutputEditDialog::refreshRateControl()
 	m_vmax->setEnabled(rc == "VBR" || rc == "ABR");
 	m_vbuf->setEnabled(rc == "CBR" || rc == "VBR");
 	m_cq->setEnabled(quality);
+}
+
+void EncodingPanel::save(obs_data_t *s) const
+{
+		obs_data_set_string(s, "venc", m_venc->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "rate_control", m_rc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "bitrate", m_vbitrate->value());
+		obs_data_set_int(s, "max_bitrate", m_vmax->value());
+		obs_data_set_int(s, "buffer_size", m_vbuf->value());
+		obs_data_set_int(s, "cq_level", m_cq->value());
+		obs_data_set_int(s, "keyint_sec", m_keyint->value());
+		obs_data_set_string(s, "profile", m_profile->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "preset", m_preset->currentData().toString().toUtf8().constData());
+		obs_data_set_string(s, "tune", m_tune->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "bframes", m_bframes->value());
+		QString res = m_scale->currentData().toString();
+		obs_data_set_int(s, "scale_cx", res.isEmpty() ? 0 : res.section('x', 0, 0).toInt());
+		obs_data_set_int(s, "scale_cy", res.isEmpty() ? 0 : res.section('x', 1, 1).toInt());
+		obs_data_set_string(s, "venc_opts", m_vopts->text().trimmed().toUtf8().constData());
+		obs_data_set_string(s, "aenc", m_aenc->currentData().toString().toUtf8().constData());
+		obs_data_set_int(s, "abitrate", m_abitrate->currentData().toInt());
+	}
+
+void OutputEditDialog::buildRecordingTab(QTabWidget *tabs, ExternalOutput *o)
+{
+	ExternalOutputManager::ensureRecDefaults(o);
+	obs_data_t *r = o->rec();
+	auto *scroll = new QScrollArea(tabs);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	auto *page = new QWidget(scroll);
+	scroll->setWidget(page);
+	tabs->addTab(scroll, "Recording");
+	auto *v = new QVBoxLayout(page);
+
+	auto *intro = new QLabel("Record exactly what this output carries - its feed, its overlays - to its own file, "
+				 "with its own audio buses. Start / stop it from the Outputs window, the MultiCorder "
+				 "button, shortcuts, triggers or the API (StartOutputRecording).",
+				 page);
+	intro->setWordWrap(true);
+	v->addWidget(intro);
+
+	auto *form = new QFormLayout();
+	v->addLayout(form);
+	m_recMulti = new QCheckBox("Include in MultiCorder", page);
+	m_recMulti->setChecked(obs_data_get_bool(r, "multicorder"));
+	form->addRow("", m_recMulti);
+	m_recAuto = new QCheckBox("Record automatically whenever this output is running", page);
+	m_recAuto->setChecked(obs_data_get_bool(r, "auto"));
+	form->addRow("", m_recAuto);
+	if (o->kind == "stream") {
+		m_recShared = new QCheckBox("Use the stream's encoding (no extra CPU / GPU; same quality as the stream)",
+					    page);
+		m_recShared->setChecked(obs_data_get_bool(r, "shared"));
+		m_recShared->setToolTip("Records the stream's own encoded video and audio (the stream's audio bus). "
+					"If the stream is not running when recording starts, the settings below are used.");
+		form->addRow("", m_recShared);
+	}
+
+	m_recTarget = new QLineEdit(settingStr(r, "target"), page);
+	m_recTarget->setToolTip("{name} {date} {time} are replaced each time the recording starts.");
+	auto *browse = new QPushButton("…", page);
+	connect(browse, &QPushButton::clicked, this, [this]() {
+		QString f = QFileDialog::getSaveFileName(this, "Record to", m_recTarget->text(),
+							 "Video (*.mkv *.mov *.mp4 *.ts *.flv)");
+		if (!f.isEmpty())
+			m_recTarget->setText(f);
+	});
+	auto *trow = new QHBoxLayout();
+	trow->addWidget(m_recTarget, 1);
+	trow->addWidget(browse);
+	form->addRow("File", trow);
+	m_recContainer = makeContainerCombo(page, m_recTarget);
+	form->addRow("Container", m_recContainer);
+	m_recMuxer = new QLineEdit(settingStr(r, "muxer_settings"), page);
+	m_recMuxer->setPlaceholderText("optional FFmpeg muxer options");
+	form->addRow("Muxer options", m_recMuxer);
+	form->addRow("Audio tracks", makeBusChecks(page, (uint32_t)obs_data_get_int(r, "audio_buses"), m_recBusChecks));
+
+	m_recEnc = new EncodingPanel(r, page);
+	v->addWidget(m_recEnc);
+	if (m_recShared) {
+		auto *note = new QLabel("Shared: the file gets the stream's own video and its audio bus. The audio tracks "
+					"and encoding below are used only if the stream is not running when recording starts.",
+					page);
+		note->setWordWrap(true);
+		note->setStyleSheet("color:#e0b050;");
+		v->insertWidget(v->indexOf(m_recEnc), note);
+		auto sync = [this, note]() { note->setVisible(m_recShared->isChecked()); };
+		connect(m_recShared, &QCheckBox::toggled, this, sync);
+		sync();
+	}
+	v->addStretch(1);
+}
+
+void OutputEditDialog::buildEncodingTab(QTabWidget *tabs, obs_data_t *s)
+{
+	m_enc = new EncodingPanel(s, tabs);
+	tabs->addTab(m_enc, "Encoding");
 }
 
 void OutputEditDialog::fillDecklinkModes()
@@ -1430,6 +1643,26 @@ void OutputEditDialog::accept()
 		}
 	}
 
+	/* what the running output depends on (feed / overlays / recording settings apply without a restart) */
+	auto mainSettingsJson = [o]() {
+		OBSDataAutoRelease copy = obs_data_create();
+		obs_data_apply(copy, o->settings);
+		obs_data_erase(copy, "rec");
+		obs_data_erase(copy, "last_path");
+		obs_data_erase(copy, "url");
+		/* a key that is missing reads as "" / 0 / false, so treat those as equal (the editor writes
+		   every field, outputs created from the API or the Add buttons only store some) */
+		QJsonObject obj = QJsonDocument::fromJson(QByteArray(obs_data_get_json(copy))).object();
+		for (const QString &k : obj.keys()) {
+			const QJsonValue v = obj.value(k);
+			if (v.isNull() || (v.isString() && v.toString().isEmpty()) || (v.isBool() && !v.toBool()) ||
+			    (v.isDouble() && v.toDouble() == 0.0))
+				obj.remove(k);
+		}
+		return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+	};
+	QString before = mainSettingsJson();
+
 	o->name = m_name->text();
 	o->autoStart = m_autoStart->isChecked();
 	obs_data_t *s = o->settings;
@@ -1465,26 +1698,31 @@ void OutputEditDialog::accept()
 		obs_data_set_string(s, "target", m_target->text().toUtf8().constData());
 		obs_data_set_string(s, "muxer_settings", m_muxer->text().trimmed().toUtf8().constData());
 	}
-	if (m_venc) {
-		obs_data_set_string(s, "venc", m_venc->currentData().toString().toUtf8().constData());
-		obs_data_set_string(s, "rate_control", m_rc->currentData().toString().toUtf8().constData());
-		obs_data_set_int(s, "bitrate", m_vbitrate->value());
-		obs_data_set_int(s, "max_bitrate", m_vmax->value());
-		obs_data_set_int(s, "buffer_size", m_vbuf->value());
-		obs_data_set_int(s, "cq_level", m_cq->value());
-		obs_data_set_int(s, "keyint_sec", m_keyint->value());
-		obs_data_set_string(s, "profile", m_profile->currentData().toString().toUtf8().constData());
-		obs_data_set_string(s, "preset", m_preset->currentData().toString().toUtf8().constData());
-		obs_data_set_string(s, "tune", m_tune->currentData().toString().toUtf8().constData());
-		obs_data_set_int(s, "bframes", m_bframes->value());
-		QString res = m_scale->currentData().toString();
-		obs_data_set_int(s, "scale_cx", res.isEmpty() ? 0 : res.section('x', 0, 0).toInt());
-		obs_data_set_int(s, "scale_cy", res.isEmpty() ? 0 : res.section('x', 1, 1).toInt());
-		obs_data_set_string(s, "venc_opts", m_vopts->text().trimmed().toUtf8().constData());
-		obs_data_set_string(s, "aenc", m_aenc->currentData().toString().toUtf8().constData());
-		obs_data_set_int(s, "abitrate", m_abitrate->currentData().toInt());
+	if (m_enc)
+		m_enc->save(s);
+	if (m_audioBus)
+		obs_data_set_int(s, "audio_bus", m_audioBus->currentData().toInt());
+	if (!m_busChecks.empty()) {
+		uint32_t m = busChecksMask(m_busChecks);
+		obs_data_set_int(s, "audio_buses", m ? m : 1);
+		for (int b = 0; b < kAudioBuses; b++)
+			if (m & (1u << b)) {
+				obs_data_set_int(s, "audio_bus", b);
+				break;
+			}
 	}
-
+	if (m_recTarget) {
+		ExternalOutputManager::ensureRecDefaults(o);
+		obs_data_t *r = o->rec();
+		obs_data_set_bool(r, "multicorder", m_recMulti->isChecked());
+		obs_data_set_bool(r, "auto", m_recAuto->isChecked());
+		obs_data_set_bool(r, "shared", m_recShared && m_recShared->isChecked());
+		obs_data_set_string(r, "target", m_recTarget->text().toUtf8().constData());
+		obs_data_set_string(r, "muxer_settings", m_recMuxer->text().trimmed().toUtf8().constData());
+		uint32_t m = busChecksMask(m_recBusChecks);
+		obs_data_set_int(r, "audio_buses", m ? m : 1);
+		m_recEnc->save(r);
+	}
 	QString feed = m_feed->currentData().toString();
 	uint32_t mask = 0;
 	for (int ch = 0; ch < (int)m_ovChecks.size(); ch++)
@@ -1493,8 +1731,12 @@ void OutputEditDialog::accept()
 	uint32_t def = ExternalOutputManager::defaultOverlayMask(feed) & ENGINE->allOverlaysMask();
 	o->feed = feed;
 	o->overlayMask = (mask == def) ? -1 : (int)mask;
-	OUTPUTS->setFeed(m_id, feed);
-	OUTPUTS->applySettings(m_id);
+	OUTPUTS->setFeed(m_id, feed); /* live, no restart */
+	QString after = mainSettingsJson();
+	if (after != before)
+		OUTPUTS->applySettings(m_id); /* restarts the output if it is running */
+	else
+		emit OUTPUTS->outputsChanged();
 	QDialog::accept();
 }
 

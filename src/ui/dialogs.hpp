@@ -10,6 +10,7 @@
 #include <obs.hpp>
 #include <vector>
 
+struct ExternalOutput;
 class QListWidget;
 class QStackedWidget;
 class QLineEdit;
@@ -84,6 +85,34 @@ private:
 	QTableWidget *m_table;
 };
 
+/* video + audio encoder settings (used for streams, recorders and each output's own recording) */
+class EncodingPanel : public QWidget {
+	Q_OBJECT
+public:
+	EncodingPanel(obs_data_t *settings, QWidget *parent = nullptr);
+	void save(obs_data_t *settings) const;
+
+private:
+	void refreshEncoderOptions();
+	void refreshRateControl();
+	QComboBox *m_venc = nullptr;
+	QComboBox *m_rc = nullptr;
+	QSpinBox *m_vbitrate = nullptr;
+	QSpinBox *m_vmax = nullptr;
+	QSpinBox *m_vbuf = nullptr;
+	QSpinBox *m_cq = nullptr;
+	QSpinBox *m_keyint = nullptr;
+	QComboBox *m_profile = nullptr;
+	QComboBox *m_preset = nullptr;
+	QComboBox *m_tune = nullptr;
+	QSpinBox *m_bframes = nullptr;
+	QComboBox *m_scale = nullptr;
+	QLineEdit *m_vopts = nullptr;
+	QComboBox *m_aenc = nullptr;
+	QComboBox *m_abitrate = nullptr;
+	QString m_savedProfile, m_savedPreset, m_savedTune;
+};
+
 class OutputEditDialog : public QDialog {
 	Q_OBJECT
 public:
@@ -96,8 +125,6 @@ private:
 	void buildRecordTab(class QTabWidget *tabs, obs_data_t *s);
 	void buildEncodingTab(class QTabWidget *tabs, obs_data_t *s);
 	void writeStreamSettings(obs_data_t *s) const;
-	void refreshEncoderOptions();
-	void refreshRateControl();
 
 	QString m_id;
 	QString m_kind;
@@ -139,22 +166,20 @@ private:
 	QSpinBox *m_maxRetries = nullptr;
 	QLabel *m_urlPreview = nullptr;
 	/* encoding */
-	QComboBox *m_venc = nullptr;
-	QComboBox *m_rc = nullptr;
-	QSpinBox *m_vbitrate = nullptr;
-	QSpinBox *m_vmax = nullptr;
-	QSpinBox *m_vbuf = nullptr;
-	QSpinBox *m_cq = nullptr;
-	QSpinBox *m_keyint = nullptr;
-	QComboBox *m_profile = nullptr;
-	QComboBox *m_preset = nullptr;
-	QComboBox *m_tune = nullptr;
-	QSpinBox *m_bframes = nullptr;
-	QComboBox *m_scale = nullptr;
-	QLineEdit *m_vopts = nullptr;
-	QComboBox *m_aenc = nullptr;
-	QComboBox *m_abitrate = nullptr;
-	QString m_savedProfile, m_savedPreset, m_savedTune;
+	EncodingPanel *m_enc = nullptr;
+	/* audio buses */
+	QComboBox *m_audioBus = nullptr;      /* single-bus outputs */
+	std::vector<QCheckBox *> m_busChecks; /* recorder outputs: one track per bus */
+	/* this output's own recording */
+	void buildRecordingTab(class QTabWidget *tabs, ExternalOutput *o);
+	QCheckBox *m_recMulti = nullptr;
+	QCheckBox *m_recAuto = nullptr;
+	QCheckBox *m_recShared = nullptr;
+	QLineEdit *m_recTarget = nullptr;
+	QComboBox *m_recContainer = nullptr;
+	QLineEdit *m_recMuxer = nullptr;
+	std::vector<QCheckBox *> m_recBusChecks;
+	EncodingPanel *m_recEnc = nullptr;
 };
 
 /* ---- Triggers ---- */

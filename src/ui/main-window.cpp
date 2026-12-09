@@ -79,6 +79,8 @@ QPushButton#tileBtn[muted="true"] { background: #7a1f1f; border-color: #b3261e; 
 QFrame#strip { background: #25282e; border-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
+QPushButton#busBtn { padding: 1px 0px; min-width: 18px; font-size: 10px; }
+QPushButton#busBtn:checked { background: #1d4f91; border-color: #3b82f6; color: white; }
 QScrollArea { border: none; background: transparent; }
 QTableWidget, QListWidget, QTreeWidget { background: #15171a; alternate-background-color: #1b1e22; gridline-color: #33373e; border: 1px solid #33373e; }
 QHeaderView::section { background: #2a2d33; padding: 4px; border: none; border-right: 1px solid #3b4048; }
@@ -349,6 +351,19 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_afv->setToolTip("Checked: audio follows video. Unchecked: audio always on.");
 	v->addWidget(m_mute);
 	v->addWidget(m_afv);
+	/* vMix-style bus routing: M A B / C D E */
+	auto *busGrid = new QGridLayout();
+	busGrid->setSpacing(2);
+	for (int b = 0; b < kAudioBuses; b++) {
+		m_bus[b] = new QPushButton(OpenMixEngine::busName(b), this);
+		m_bus[b]->setObjectName("busBtn");
+		m_bus[b]->setCheckable(true);
+		m_bus[b]->setFocusPolicy(Qt::NoFocus);
+		m_bus[b]->setToolTip("Send this input to " + OpenMixEngine::busLongName(b));
+		busGrid->addWidget(m_bus[b], b / 3, b % 3);
+		connect(m_bus[b], &QPushButton::clicked, this, [this, b](bool on) { ENGINE->setAudioBus(m_key, b, on); });
+	}
+	v->addLayout(busGrid);
 
 	if (Input *in = ENGINE->inputByKey(key))
 		m_meter->setLevels(in->levels);
@@ -372,6 +387,8 @@ void MixerStrip::refresh()
 	m_fader->setValue((int)std::lround(ENGINE->volumePercent(m_key)));
 	m_mute->setChecked(ENGINE->isMuted(m_key));
 	m_afv->setChecked(!in->audioAlwaysOn);
+	for (int b = 0; b < kAudioBuses; b++)
+		m_bus[b]->setChecked(in->audioBuses & (1u << b));
 	m_updating = false;
 }
 
@@ -584,6 +601,34 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		mv->addWidget(ml);
 		mv->addWidget(m_masterMeter, 1);
 		m_mixerLayout->addWidget(master);
+		m_busMeters[0] = m_masterMeter;
+
+		/* buses A-E */
+		auto *buses = new QFrame(m_mixerContainer);
+		buses->setObjectName("strip");
+		auto *bv = new QVBoxLayout(buses);
+		bv->setContentsMargins(4, 4, 4, 4);
+		auto *bl = new QLabel("BUSES", buses);
+		bl->setAlignment(Qt::AlignCenter);
+		bl->setStyleSheet("font-size:10px;font-weight:600;");
+		bv->addWidget(bl);
+		auto *bh = new QHBoxLayout();
+		bh->setSpacing(3);
+		for (int b = 1; b < kAudioBuses; b++) {
+			auto *col = new QVBoxLayout();
+			m_busMeters[b] = new LevelMeter(buses);
+			m_busMeters[b]->setLevels(ENGINE->busLevels(b));
+			m_busMeters[b]->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+			m_busMeters[b]->setToolTip(OpenMixEngine::busLongName(b) + QStringLiteral(" (OBS track %1)").arg(b + 1));
+			auto *name = new QLabel(OpenMixEngine::busName(b), buses);
+			name->setAlignment(Qt::AlignCenter);
+			name->setStyleSheet("font-size:10px;");
+			col->addWidget(m_busMeters[b], 1);
+			col->addWidget(name);
+			bh->addLayout(col);
+		}
+		bv->addLayout(bh, 1);
+		m_mixerLayout->addWidget(buses);
 	}
 	m_mixerLayout->addStretch(1);
 	mixerScroll->setWidget(m_mixerContainer);
@@ -810,10 +855,16 @@ QWidget *OpenMixWindow::buildBottomBar()
 	m_recBtn = mk("Record");
 	connect(m_recBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopRecording"); });
 	m_extBtn = mk("External");
-	m_extBtn->setToolTip("Start/stop all SDI & NDI outputs. Right-click to configure.");
+	m_extBtn->setToolTip("Start/stop all external outputs. Right-click to configure.");
 	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(m_extBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopExternal"); });
 	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
+	m_multiBtn = mk("MultiCorder");
+	m_multiBtn->setToolTip("Record every output ticked 'Include in MultiCorder', each to its own file. "
+			       "Right-click to configure.");
+	m_multiBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_multiBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopMultiCorder"); });
+	connect(m_multiBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
 	m_streamBtn = mk("Stream");
 	connect(m_streamBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopStreaming"); });
 	m_vcamBtn = mk("Virtual Cam");
@@ -903,6 +954,8 @@ void OpenMixWindow::refreshStatus()
 	setProp(m_streamBtn, "active", obs_frontend_streaming_active());
 	setProp(m_vcamBtn, "active", obs_frontend_virtualcam_active());
 	setProp(m_extBtn, "active", OUTPUTS->anyActive());
+	if (m_multiBtn)
+		setProp(m_multiBtn, "active", OUTPUTS->multiCorderActive());
 	int n = OUTPUTS->count();
 	int active = 0;
 	for (int i = 0; i < n; i++)
@@ -913,7 +966,9 @@ void OpenMixWindow::refreshStatus()
 
 void OpenMixWindow::tick()
 {
-	m_masterMeter->tick();
+	for (auto *m : m_busMeters)
+		if (m)
+			m->tick();
 	for (auto *s : m_strips)
 		s->tick();
 	if (++m_tickCount % 10 == 0) {

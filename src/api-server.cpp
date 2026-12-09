@@ -396,7 +396,7 @@ QString ApiServer::stateXml()
 		int64_t dur = obs_source_media_get_duration(in->source);
 		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
-				    "volume=\"%10\" balance=\"0\" solo=\"False\" audiobusses=\"M\" "
+				    "volume=\"%10\" balance=\"0\" solo=\"False\" audiobusses=\"%13\" "
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"0\">")
 			     .arg(in->key)
 			     .arg(i + 1)
@@ -409,7 +409,8 @@ QString ApiServer::stateXml()
 			     .arg(boolStr(e->isMuted(in->key)))
 			     .arg(e->volumePercent(in->key), 0, 'f', 2)
 			     .arg(std::pow(10.0, in->levels->peakL.load() / 20.0), 0, 'f', 4)
-			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4);
+			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4)
+			     .arg(OpenMixEngine::busMaskString(in->audioBuses));
 		x += esc(in->title);
 		for (int l = 0; l < kMaxLayers; l++) {
 			const InputLayer &L = in->layers[l];
@@ -457,20 +458,34 @@ QString ApiServer::stateXml()
 			if (mask & (1u << ch))
 				ov << QString::number(ch + 1);
 		x += QStringLiteral("<output number=\"%1\" name=\"%2\" type=\"%3\" feed=\"%4\" overlays=\"%5\" "
-				    "active=\"%6\" kbps=\"%7\" status=\"%8\"/>")
+				    "active=\"%6\" kbps=\"%7\" status=\"%8\" audio=\"%9\" recording=\"%10\" recordingStatus=\"%11\"/>")
 			     .arg(i + 1)
 			     .arg(esc(o->name), esc(o->kind), esc(ExternalOutputManager::feedLabel(o->feed)),
 				  ov.join('+'), boolStr(OUTPUTS->isActive(o->id)))
 			     .arg(qRound(o->kbps))
-			     .arg(esc(OUTPUTS->statusText(o->id)));
+			     .arg(esc(OUTPUTS->statusText(o->id)))
+			     .arg(ExternalOutputManager::supportsAudio(o->kind)
+					  ? OpenMixEngine::busMaskString(
+						    o->kind == "record"
+							    ? (uint32_t)obs_data_get_int(o->settings, "audio_buses")
+							    : 1u << obs_data_get_int(o->settings, "audio_bus"))
+					  : QString())
+			     .arg(boolStr(OUTPUTS->isRecording(o->id)))
+			     .arg(esc(OUTPUTS->recordingStatusText(o->id)));
 	}
 	x += "</outputs>";
-	x += "<playList>False</playList><multiCorder>False</multiCorder><fullscreen>False</fullscreen>";
-	auto ml = ENGINE->masterLevels();
-	x += QStringLiteral("<audio><master volume=\"100\" muted=\"False\" meterF1=\"%1\" meterF2=\"%2\" "
-			    "headphonesVolume=\"100\"/></audio>")
-		     .arg(std::pow(10.0, ml->peakL.load() / 20.0), 0, 'f', 4)
-		     .arg(std::pow(10.0, ml->peakR.load() / 20.0), 0, 'f', 4);
+	x += QStringLiteral("<playList>False</playList><multiCorder>%1</multiCorder><fullscreen>False</fullscreen>")
+		     .arg(boolStr(OUTPUTS->multiCorderActive()));
+	x += "<audio>";
+	for (int b = 0; b < kAudioBuses; b++) {
+		auto lv = ENGINE->busLevels(b);
+		x += QStringLiteral("<%1 volume=\"100\" muted=\"False\" meterF1=\"%2\" meterF2=\"%3\"%4/>")
+			     .arg(b == 0 ? QStringLiteral("master") : QStringLiteral("bus") + OpenMixEngine::busName(b))
+			     .arg(std::pow(10.0, lv->peakL.load() / 20.0), 0, 'f', 4)
+			     .arg(std::pow(10.0, lv->peakR.load() / 20.0), 0, 'f', 4)
+			     .arg(b == 0 ? QStringLiteral(" headphonesVolume=\"100\"") : QStringLiteral(" solo=\"False\""));
+	}
+	x += "</audio>";
 	x += "<dynamic>";
 	for (int i = 1; i <= 4; i++)
 		x += QStringLiteral("<value%1>%2</value%1>").arg(i).arg(esc(e->variable(QStringLiteral("DynamicValue%1").arg(i))));
