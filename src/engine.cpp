@@ -1825,6 +1825,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_double(o, "y", m_overlays[ch].y);
 		obs_data_set_double(o, "w", m_overlays[ch].w);
 		obs_data_set_double(o, "h", m_overlays[ch].h);
+		obs_data_set_string(o, "last_input", m_overlays[ch].lastInputKey.toUtf8().constData());
 		obs_data_array_push_back(ovs, o);
 	}
 	obs_data_set_array(data, "overlays", ovs);
@@ -1868,6 +1869,7 @@ void OpenMixEngine::load(obs_data_t *data)
 		OBSDataAutoRelease o = obs_data_array_item(ovs, ch);
 		const char *type = obs_data_get_string(o, "type");
 		m_overlays[ch].durationMs = (int)obs_data_get_int(o, "duration");
+		m_overlays[ch].lastInputKey = QString::fromUtf8(obs_data_get_string(o, "last_input"));
 		if (type && *type && m_overlays[ch].type != type) {
 			m_overlays[ch].type = QString::fromUtf8(type);
 			rebuildOverlaySource(ch);

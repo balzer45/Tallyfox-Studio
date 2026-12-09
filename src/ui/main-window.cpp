@@ -788,18 +788,30 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		m_ovBtn[ch] = new QPushButton(QString::number(ch + 1), ovRow);
 		m_ovBtn[ch]->setObjectName("ovBtn");
 		m_ovBtn[ch]->setFocusPolicy(Qt::NoFocus);
-		m_ovBtn[ch]->setToolTip("Click: toggle the preview input on this overlay. Right-click: settings.");
+		m_ovBtn[ch]->setToolTip("Click: bring the last input used on this overlay back in (the preview input "
+					"if it has none yet), or take it out. Right-click: put the preview input on it, "
+					"and settings.");
 		m_ovBtn[ch]->setContextMenuPolicy(Qt::CustomContextMenu);
 		connect(m_ovBtn[ch], &QPushButton::clicked, this, [ch]() {
 			OverlayChannel &o = ENGINE->overlay(ch);
 			if (!o.inputKey.isEmpty())
 				ENGINE->overlayOut(ch);
+			else if (ENGINE->inputByKey(o.lastInputKey))
+				ENGINE->overlayIn(ch, o.lastInputKey); /* remember the channel's input */
 			else
 				ENGINE->overlayToggle(ch, ENGINE->previewKey());
 		});
 		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this, [this, ch](const QPoint &p) {
 			QMenu m;
 			OverlayChannel &o = ENGINE->overlay(ch);
+			if (Input *pv = ENGINE->inputByKey(ENGINE->previewKey())) {
+				QAction *a = m.addAction(QStringLiteral("Put preview on it (%1  %2)")
+								 .arg(ENGINE->indexOf(pv->key) + 1)
+								 .arg(pv->title),
+							 [ch, key = pv->key]() { ENGINE->overlayIn(ch, key); });
+				a->setEnabled(o.inputKey != pv->key);
+				m.addSeparator();
+			}
 			QMenu *eff = m.addMenu("Effect");
 			for (auto &t : OpenMixEngine::availableTransitions()) {
 				QAction *a = eff->addAction(t.second, [ch, id = t.first]() {
@@ -1278,7 +1290,11 @@ void OpenMixWindow::refreshTally()
 		bool visible = ch < ENGINE->overlayChannelCount();
 		m_ovBtn[ch]->setVisible(visible);
 		Input *in = ENGINE->inputByKey(ENGINE->overlay(ch).inputKey);
-		m_ovBtn[ch]->setText(in ? QStringLiteral("%1: %2").arg(ch + 1).arg(in->title) : QString::number(ch + 1));
+		Input *last = in ? nullptr : ENGINE->inputByKey(ENGINE->overlay(ch).lastInputKey);
+		/* off: show which input a click brings back */
+		m_ovBtn[ch]->setText(in     ? QStringLiteral("%1: %2").arg(ch + 1).arg(in->title)
+				     : last ? QStringLiteral("%1 (%2)").arg(ch + 1).arg(last->title)
+					    : QString::number(ch + 1));
 		setProp(m_ovBtn[ch], "active", in != nullptr);
 	}
 	m_ftb->setChecked(ENGINE->isFadedToBlack());

@@ -269,6 +269,7 @@ bool obs_module_load(void)
 	QObject::connect(ENGINE, &OpenMixEngine::inputUpdated, scheduleSave);
 	QObject::connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, scheduleSave);
 	QObject::connect(ENGINE, &OpenMixEngine::transitionStarted, scheduleSave);
+	QObject::connect(ENGINE, &OpenMixEngine::overlayChanged, scheduleSave);
 	QObject::connect(TRIGGERS, &TriggerManager::triggersChanged, scheduleSave);
 	QObject::connect(OUTPUTS, &ExternalOutputManager::outputsChanged, scheduleSave);
 	QObject::connect(SHORTCUTS, &ShortcutManager::changed, scheduleSave);
