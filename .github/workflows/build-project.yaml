@@ -312,14 +312,16 @@ jobs:
         run: |
           : Package Plugin 📀
           bash packaging/arch/package.sh build_arch release
+          ls -l release/*.tar.xz release/*.pkg.tar.zst
 
       - name: Upload Artifacts 📡
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-arch-x86_64-${{ needs.check-event.outputs.commitHash }}
           path: |
-            ${{ github.workspace }}/release/*.tar.xz
-            ${{ github.workspace }}/release/*.pkg.tar.zst
+            release/*.tar.xz
+            release/*.pkg.tar.zst
+          if-no-files-found: error
 
   windows-build:
     name: Build for Windows 🪟
