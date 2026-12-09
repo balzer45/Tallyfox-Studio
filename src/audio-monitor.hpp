@@ -1,11 +1,11 @@
 /*
- * OpenMix Studio - headphone monitoring
+ * Tallyfox Studio - headphone monitoring
  *
  * Any number of things can be sent to the headphones (OBS's audio monitoring device) at once,
  * like routing to a bus:
  *   - a whole audio bus (Master, A-E): the mix exactly as it goes to the outputs, or
  *   - an input / OBS source, pre-fader (PFL / solo): heard even when it is off air or muted.
- * Each one gets its own hidden "OpenMix Headphones" source that plays on the monitoring
+ * Each one gets its own hidden "Tallyfox Headphones" source that plays on the monitoring
  * device, so the device mixes them.
  */
 #pragma once

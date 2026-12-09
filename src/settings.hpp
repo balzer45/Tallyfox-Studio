@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - application-wide settings (not tied to a scene collection)
+ * Tallyfox Studio - application-wide settings (not tied to a scene collection)
  */
 #pragma once
 
@@ -8,8 +8,8 @@
 
 struct OpenMixSettings {
 	bool openOnStartup = true;    /* show the switcher when OBS starts */
-	bool takeOverProgram = true;  /* make OBS program = OpenMix output on load */
-	bool hideObsWindow = false;   /* minimise the OBS window when OpenMix opens */
+	bool takeOverProgram = true;  /* make OBS program = Tallyfox output on load */
+	bool hideObsWindow = false;   /* minimise the OBS window when Tallyfox opens */
 	QByteArray windowGeometry;
 
 	/* performance: previews only (outputs, streams and recordings are never affected) */

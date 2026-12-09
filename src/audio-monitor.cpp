@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - headphone monitoring (see audio-monitor.hpp)
+ * Tallyfox Studio - headphone monitoring (see audio-monitor.hpp)
  */
 #include "audio-monitor.hpp"
 #include "engine.hpp"
@@ -15,7 +15,7 @@
 
 static const char *listenGetName(void *)
 {
-	return "OpenMix Headphones";
+	return "Tallyfox Headphones";
 }
 
 static void *listenCreate(obs_data_t *, obs_source_t *source)
@@ -196,9 +196,9 @@ bool AudioMonitor::start(Listener *l)
 		l->channels = (uint32_t)get_audio_channels(l->speakers);
 		if (l->channels == 0)
 			l->channels = 2;
-		OBSSourceAutoRelease src = obs_source_create_private("openmix_listen", "OpenMix Headphones", nullptr);
+		OBSSourceAutoRelease src = obs_source_create_private("openmix_listen", "Tallyfox Headphones", nullptr);
 		if (!src) {
-			blog(LOG_WARNING, "[OpenMix] could not create a headphone source");
+			blog(LOG_WARNING, "[Tallyfox] could not create a headphone source");
 			return false;
 		}
 		obs_source_set_audio_mixers(src, 0); /* never in a mix, only on the monitoring device */

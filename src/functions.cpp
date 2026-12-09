@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - function registry implementation
+ * Tallyfox Studio - function registry implementation
  */
 #include "functions.hpp"
 #include <QGuiApplication>
@@ -101,7 +101,7 @@ FunctionResult FunctionRegistry::execute(const FunctionCall &call, CallOrigin or
 			QStringLiteral("%1 is disabled for remote callers (enable it in Settings > Web API).")
 				.arg(f->name));
 	if (!ENGINE->isInitialized())
-		return FunctionResult::fail("OpenMix is not initialised yet.");
+		return FunctionResult::fail("Tallyfox is not initialised yet.");
 	return f->run(call);
 }
 
@@ -724,7 +724,7 @@ void FunctionRegistry::registerAll()
 		return bus >= 0;
 	};
 	static const QString busErr =
-		QStringLiteral("Bus must be M or A-E (OpenMix has Master + 5 buses: OBS has 6 audio tracks)");
+		QStringLiteral("Bus must be M or A-E (Tallyfox has Master + 5 buses: OBS has 6 audio tracks)");
 	add("AudioBusOn", A, "Route Input to an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
 	    [parseBus](const FunctionCall &c) {
 		    Input *in = inputOrProgram(c);
@@ -1533,7 +1533,7 @@ void FunctionRegistry::registerAll()
 			    &ctx);
 		    return ctx.found ? FunctionResult::success() : FunctionResult::fail("Hotkey not found");
 	    });
-	add("SetObsScene", G, "Switch OBS program to a regular OBS scene (leaves OpenMix control)", false,
+	add("SetObsScene", G, "Switch OBS program to a regular OBS scene (leaves Tallyfox control)", false,
 	    "scene name", [](const FunctionCall &c) {
 		    OBSSourceAutoRelease s = obs_get_source_by_name(c.value.toUtf8().constData());
 		    if (!s || !obs_scene_from_source(s))
@@ -1541,7 +1541,7 @@ void FunctionRegistry::registerAll()
 		    obs_frontend_set_current_scene(s);
 		    return FunctionResult::success();
 	    });
-	add("TakeOverProgram", G, "Make OBS program show the OpenMix output again", false, "", [](const FunctionCall &) {
+	add("TakeOverProgram", G, "Make OBS program show the Tallyfox output again", false, "", [](const FunctionCall &) {
 		ENGINE->takeOverProgram();
 		return FunctionResult::success();
 	});

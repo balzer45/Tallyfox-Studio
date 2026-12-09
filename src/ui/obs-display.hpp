@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - native OBS render surface for a single source
+ * Tallyfox Studio - native OBS render surface for a single source
  */
 #pragma once
 

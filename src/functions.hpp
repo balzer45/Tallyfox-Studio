@@ -1,7 +1,7 @@
 /*
- * OpenMix Studio - function registry
+ * Tallyfox Studio - function registry
  *
- * Every action in OpenMix (buttons, shortcuts, triggers, HTTP/TCP API,
+ * Every action in Tallyfox (buttons, shortcuts, triggers, HTTP/TCP API,
  * OBS scripts) is a named "function" with vMix-compatible names and
  * parameters (Input, Value, Duration, SelectedName, SelectedIndex), so
  * existing control surfaces (Companion, Stream Deck, etc.) work unchanged.

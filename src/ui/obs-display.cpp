@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - native OBS render surface
+ * Tallyfox Studio - native OBS render surface
  */
 #include "obs-display.hpp"
 #include "../settings.hpp"
@@ -108,7 +108,7 @@ private:
 		DWORD pid = 0;
 		GetWindowThreadProcessId(fg, &pid);
 		if (pid == GetCurrentProcessId())
-			return nullptr; /* OBS / OpenMix itself (e.g. a fullscreen monitor wall) */
+			return nullptr; /* OBS / Tallyfox itself (e.g. a fullscreen monitor wall) */
 		wchar_t cls[64] = {};
 		GetClassNameW(fg, cls, 63);
 		if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd"))
@@ -208,7 +208,7 @@ private:
 				    *(uint32_t *)xcb_get_property_value(r) == (uint32_t)getpid();
 			free(r);
 			if (self)
-				return nullptr; /* OBS / OpenMix itself */
+				return nullptr; /* OBS / Tallyfox itself */
 		}
 		auto *geo = xcb_get_geometry_reply(conn, xcb_get_geometry(conn, active), nullptr);
 		if (!geo)

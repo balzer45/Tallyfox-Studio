@@ -1,11 +1,11 @@
 /*
- * OpenMix Studio - remote guests ("calls"), in the spirit of vMix Call
+ * Tallyfox Studio - remote guests ("calls"), in the spirit of vMix Call
  *
  * A call is a browser input that shows one guest's camera and microphone through
  * VDO.Ninja (WebRTC, peer to peer). The guest opens ONE invite link in any
  * browser, no install: that page sends their camera and microphone and, in the same
  * tab, plays the return feed (programme picture plus a mix-minus audio bus, so the
- * guest never hears themselves) that OpenMix sends over WHIP (OBS 30+) as an output.
+ * guest never hears themselves) that Tallyfox sends over WHIP (OBS 30+) as an output.
  *
  * VDO.Ninja's WHIP relay only accepts OBS's connection while the guest's page is open
  * and waiting, so a return feed is "armed": while armed and not connected, it is
@@ -28,7 +28,7 @@ struct Info {
 	QString id;           /* VDO.Ninja stream id of the guest */
 	QString password;     /* shared by guest and host links ("" = none) */
 	QString returnToken;  /* WHIP bearer token of the return feed ("" = none) */
-	QString returnOutput; /* OpenMix output id carrying the return feed */
+	QString returnOutput; /* Tallyfox output id carrying the return feed */
 	QString guestName;
 };
 
@@ -50,7 +50,7 @@ QString returnPublishUrl(const Info &c);
 void applySourceSettings(obs_data_t *s, const Info &c);
 
 /* create the return-feed output for the call input; returns the output id.
- * feed = OpenMix output feed ("program", "clean", "input:<key>"...), bus = 0 Master, 1-5 A-E */
+ * feed = Tallyfox output feed ("program", "clean", "input:<key>"...), bus = 0 Master, 1-5 A-E */
 QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start);
 
 /* add every other input to the bus and keep the guest off it, so the bus is a mix-minus */

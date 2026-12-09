@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - OBS's global audio devices (see global-audio.hpp)
+ * Tallyfox Studio - OBS's global audio devices (see global-audio.hpp)
  */
 #include "global-audio.hpp"
 #include "engine.hpp"
@@ -140,7 +140,7 @@ void GlobalAudio::apply(bool restore)
 			want = kAllAudioBuses;
 		if (want != cur) {
 			obs_source_set_audio_mixers(s, want);
-			obs_log(LOG_INFO, "OBS audio device '%s' now on bus(es) %s (OpenMix Settings → Audio)",
+			obs_log(LOG_INFO, "OBS audio device '%s' now on bus(es) %s (Tallyfox Settings → Audio)",
 				obs_source_get_name(s), busList(want).toUtf8().constData());
 		}
 	});
@@ -202,7 +202,7 @@ void GlobalAudio::warnIfLoop()
 		return;
 	s_warned = true;
 	QTimer::singleShot(0, [loop]() {
-		auto *box = new QMessageBox(QMessageBox::Warning, "OpenMix Studio - headphones",
+		auto *box = new QMessageBox(QMessageBox::Warning, "Tallyfox Studio - headphones",
 					    QStringLiteral(
 						    "<b>What you listen to is being mixed back into your show.</b><br><br>"
 						    "'%1' records <b>%2</b>, the same device your headphones play on, "
@@ -214,8 +214,8 @@ void GlobalAudio::warnIfLoop()
 						    "your headset, if Desktop Audio is your speakers).</li>"
 						    "<li>Or set <b>Desktop Audio</b> to <i>Disabled</i> in OBS "
 						    "Settings → Audio, and add only the program audio you need as "
-						    "OpenMix inputs (for example Application Audio Capture).</li>"
-						    "<li>Or in <b>OpenMix Settings → Audio</b>, set OBS Desktop Audio "
+						    "Tallyfox inputs (for example Application Audio Capture).</li>"
+						    "<li>Or in <b>Tallyfox Settings → Audio</b>, set OBS Desktop Audio "
 						    "to <i>Off</i>.</li></ul>")
 						    .arg(loop.sourceName.toHtmlEscaped(), loop.deviceName.toHtmlEscaped(),
 							 busList(loop.buses)),

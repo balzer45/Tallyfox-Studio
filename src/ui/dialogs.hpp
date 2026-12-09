@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - dialogs
+ * Tallyfox Studio - dialogs
  */
 #pragma once
 

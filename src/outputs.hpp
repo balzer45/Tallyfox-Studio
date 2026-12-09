@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - external outputs
+ * Tallyfox Studio - external outputs
  *
  * Any number of outputs, each with its own feed and its own choice of
  * overlay channels:

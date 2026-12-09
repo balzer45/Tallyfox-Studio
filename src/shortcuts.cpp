@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - keyboard shortcuts & global hotkeys
+ * Tallyfox Studio - keyboard shortcuts & global hotkeys
  */
 #include "shortcuts.hpp"
 #include "functions.hpp"
@@ -150,25 +150,25 @@ void ShortcutManager::registerObsHotkeys()
 	if (!m_hotkeys.isEmpty())
 		return;
 	g_hotkeyDefs.clear();
-	g_hotkeyDefs.append({"OpenMix.Cut", "OpenMix: Cut", "Cut", ""});
+	g_hotkeyDefs.append({"OpenMix.Cut", "Tallyfox: Cut", "Cut", ""});
 	for (int i = 1; i <= kTransitionButtons; i++)
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Transition%1").arg(i),
-				     QStringLiteral("OpenMix: Transition %1").arg(i), QStringLiteral("Transition%1").arg(i),
+				     QStringLiteral("Tallyfox: Transition %1").arg(i), QStringLiteral("Transition%1").arg(i),
 				     ""});
-	g_hotkeyDefs.append({"OpenMix.FTB", "OpenMix: Fade to Black", "FadeToBlack", ""});
-	g_hotkeyDefs.append({"OpenMix.PreviewNext", "OpenMix: Preview next input", "PreviewInputNext", ""});
-	g_hotkeyDefs.append({"OpenMix.PreviewPrev", "OpenMix: Preview previous input", "PreviewInputPrevious", ""});
+	g_hotkeyDefs.append({"OpenMix.FTB", "Tallyfox: Fade to Black", "FadeToBlack", ""});
+	g_hotkeyDefs.append({"OpenMix.PreviewNext", "Tallyfox: Preview next input", "PreviewInputNext", ""});
+	g_hotkeyDefs.append({"OpenMix.PreviewPrev", "Tallyfox: Preview previous input", "PreviewInputPrevious", ""});
 	for (int ch = 1; ch <= kMaxOverlayChannels; ch++)
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Overlay%1").arg(ch),
-				     QStringLiteral("OpenMix: Overlay %1 toggle (preview input)").arg(ch),
+				     QStringLiteral("Tallyfox: Overlay %1 toggle (preview input)").arg(ch),
 				     QStringLiteral("OverlayInput%1").arg(ch), ""});
-	g_hotkeyDefs.append({"OpenMix.OverlayAllOff", "OpenMix: All overlays off", "OverlayInputAllOff", ""});
+	g_hotkeyDefs.append({"OpenMix.OverlayAllOff", "Tallyfox: All overlays off", "OverlayInputAllOff", ""});
 	for (int i = 1; i <= 20; i++) {
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Preview%1").arg(i),
-				     QStringLiteral("OpenMix: Preview input %1").arg(i), "PreviewInput",
+				     QStringLiteral("Tallyfox: Preview input %1").arg(i), "PreviewInput",
 				     QString::number(i)});
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.CutTo%1").arg(i),
-				     QStringLiteral("OpenMix: Cut to input %1").arg(i), "CutDirect", QString::number(i)});
+				     QStringLiteral("Tallyfox: Cut to input %1").arg(i), "CutDirect", QString::number(i)});
 	}
 	for (int i = 0; i < g_hotkeyDefs.size(); i++) {
 		const auto &d = g_hotkeyDefs[i];

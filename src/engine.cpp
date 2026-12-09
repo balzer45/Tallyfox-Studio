@@ -1,7 +1,7 @@
 /*
- * OpenMix Studio - switching engine
+ * Tallyfox Studio - switching engine
  *
- * Signal flow (bottom to top of the master "OpenMix Program" scene):
+ * Signal flow (bottom to top of the master "Tallyfox Program" scene):
  *   [audio bus]  off-canvas scene holding "Always On" audio inputs
  *   [T1..T4,TX]  one transition source per transition button; only the
  *                active one is visible. Each holds the program input's
@@ -24,7 +24,8 @@
 #include <algorithm>
 
 static OpenMixEngine *g_engine = nullptr;
-static const char *kMasterName = "OpenMix Program";
+static const char *kMasterName = "Tallyfox Program";
+static const char *kOldMasterName = "OpenMix Program"; /* before the rename to Tallyfox */
 
 const OverlayPreset kOverlayPresets[] = {
 	{"TopRight", "Top right", 0.66, 0.04, 0.30, 0.30},
@@ -158,6 +159,14 @@ void OpenMixEngine::initialize()
 
 	/* master scene: reuse the public one from the scene collection if present */
 	OBSSourceAutoRelease existing = obs_get_source_by_name(kMasterName);
+	if (!existing) {
+		/* scene collections saved as OpenMix: take that scene over under the new name */
+		existing = obs_get_source_by_name(kOldMasterName);
+		if (existing && obs_scene_from_source(existing)) {
+			obs_source_set_name(existing, kMasterName);
+			obs_log(LOG_INFO, "Renamed scene '%s' to '%s'", kOldMasterName, kMasterName);
+		}
+	}
 	if (existing && obs_scene_from_source(existing)) {
 		m_master = obs_scene_from_source(existing);
 		/* wipe whatever OBS restored - we rebuild every item ourselves */
@@ -167,24 +176,24 @@ void OpenMixEngine::initialize()
 		m_master = s.Get();
 	}
 
-	OBSSceneAutoRelease clean = obs_scene_create_private("OpenMix Clean Program");
+	OBSSceneAutoRelease clean = obs_scene_create_private("Tallyfox Clean Program");
 	m_clean = clean.Get();
-	OBSSceneAutoRelease empty = obs_scene_create_private("OpenMix Empty");
+	OBSSceneAutoRelease empty = obs_scene_create_private("Tallyfox Empty");
 	m_empty = empty.Get();
-	OBSSceneAutoRelease bus = obs_scene_create_private("OpenMix Audio Bus");
+	OBSSceneAutoRelease bus = obs_scene_create_private("Tallyfox Audio Bus");
 	m_audioBus = bus.Get();
-	OBSSceneAutoRelease mv = obs_scene_create_private("OpenMix Multiview");
+	OBSSceneAutoRelease mv = obs_scene_create_private("Tallyfox Multiview");
 	m_multiview = mv.Get();
-	OBSSceneAutoRelease ovo = obs_scene_create_private("OpenMix Overlays Only");
+	OBSSceneAutoRelease ovo = obs_scene_create_private("Tallyfox Overlays Only");
 	m_overlayOnly = ovo.Get();
 
 	OBSDataAutoRelease blackSettings = obs_data_create();
 	obs_data_set_int(blackSettings, "color", 0xFF000000);
 	obs_data_set_int(blackSettings, "width", cx);
 	obs_data_set_int(blackSettings, "height", cy);
-	OBSSourceAutoRelease black = obs_source_create_private("color_source_v3", "OpenMix Black", blackSettings);
+	OBSSourceAutoRelease black = obs_source_create_private("color_source_v3", "Tallyfox Black", blackSettings);
 	if (!black)
-		black = obs_source_create_private("color_source", "OpenMix Black", blackSettings);
+		black = obs_source_create_private("color_source", "Tallyfox Black", blackSettings);
 	m_black = black.Get();
 
 	buildMaster();
@@ -211,7 +220,7 @@ void OpenMixEngine::buildMaster()
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++)
 		rebuildOverlaySource(ch);
 
-	OBSSourceAutoRelease ftb = createPrivateTransition("fade_transition", "OpenMix FTB");
+	OBSSourceAutoRelease ftb = createPrivateTransition("fade_transition", "Tallyfox FTB");
 	m_ftbTransition = ftb.Get();
 	obs_transition_set(m_ftbTransition, obs_scene_get_source(m_empty));
 	m_ftbItem = obs_scene_add(m_master, m_ftbTransition);
@@ -231,7 +240,7 @@ void OpenMixEngine::rebuildTransitionSource(int i)
 	if (t.source)
 		current = obs_transition_get_active_source(t.source);
 
-	QByteArray name = QStringLiteral("OpenMix Transition %1").arg(i + 1).toUtf8();
+	QByteArray name = QStringLiteral("Tallyfox Transition %1").arg(i + 1).toUtf8();
 	OBSSourceAutoRelease tr = createPrivateTransition(t.type, name.constData());
 	t.type = QString::fromUtf8(obs_source_get_unversioned_id(tr));
 	signal_handler_connect(obs_source_get_signal_handler(tr), "transition_stop", transitionStopSignal, this);
@@ -273,7 +282,7 @@ void OpenMixEngine::rebuildTransitionSource(int i)
 void OpenMixEngine::rebuildOverlaySource(int ch)
 {
 	OverlayChannel &o = m_overlays[ch];
-	QByteArray name = QStringLiteral("OpenMix Overlay %1").arg(ch + 1).toUtf8();
+	QByteArray name = QStringLiteral("Tallyfox Overlay %1").arg(ch + 1).toUtf8();
 	OBSSourceAutoRelease tr = createPrivateTransition(o.type, name.constData());
 	o.type = QString::fromUtf8(obs_source_get_unversioned_id(tr));
 	Input *in = inputByKey(o.inputKey);
@@ -381,7 +390,7 @@ obs_source_t *OpenMixEngine::customMix(const QString &id, const QString &base, u
 	auto it = m_mixes.find(id);
 	if (it == m_mixes.end()) {
 		CustomMix mix;
-		QByteArray name = QStringLiteral("OpenMix Output Mix %1").arg(id.left(8)).toUtf8();
+		QByteArray name = QStringLiteral("Tallyfox Output Mix %1").arg(id.left(8)).toUtf8();
 		OBSSceneAutoRelease scene = obs_scene_create_private(name.constData());
 		mix.scene = scene.Get();
 		mix.base = base;
@@ -628,7 +637,7 @@ QString OpenMixEngine::addInput(obs_source_t *source, const QString &title, cons
 	in->title = title.isEmpty() ? QString::fromUtf8(obs_source_get_name(source)) : title;
 	in->source = source;
 
-	QByteArray sceneName = QStringLiteral("OpenMix Input: %1").arg(in->title).toUtf8();
+	QByteArray sceneName = QStringLiteral("Tallyfox Input: %1").arg(in->title).toUtf8();
 	OBSSceneAutoRelease scene = obs_scene_create_private(sceneName.constData());
 	in->scene = scene.Get();
 	in->mainItem = obs_scene_add(in->scene, source);
@@ -1658,7 +1667,7 @@ static obs_source_t *makeLabel(const QString &text, int size)
 	obs_data_set_string(s, "text", text.toUtf8().constData());
 	obs_data_set_bool(s, "outline", true);
 	obs_data_set_bool(s, "drop_shadow", true);
-	return obs_source_create_private(id, "OpenMix MV Label", s);
+	return obs_source_create_private(id, "Tallyfox MV Label", s);
 }
 
 static obs_source_t *makeColor(uint32_t abgr, uint32_t w, uint32_t h)
@@ -1667,7 +1676,7 @@ static obs_source_t *makeColor(uint32_t abgr, uint32_t w, uint32_t h)
 	obs_data_set_int(s, "color", abgr);
 	obs_data_set_int(s, "width", w);
 	obs_data_set_int(s, "height", h);
-	return obs_source_create_private("color_source_v3", "OpenMix MV Box", s);
+	return obs_source_create_private("color_source_v3", "Tallyfox MV Box", s);
 }
 
 static void addCell(obs_scene_t *scene, obs_source_t *src, float x, float y, float w, float h)

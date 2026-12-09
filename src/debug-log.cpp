@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - debug report
+ * Tallyfox Studio - debug report
  */
 #include "debug-log.hpp"
 #include "engine.hpp"
@@ -39,7 +39,7 @@ static QString currentObsLogPath()
 	QString dir = cfg ? QString::fromUtf8(cfg) : QString();
 	bfree(cfg);
 	QDir d(dir);
-	/* .../obs-studio/plugin_config/openmix-studio/ -> .../obs-studio/logs */
+	/* .../obs-studio/plugin_config/tallyfox-studio/ -> .../obs-studio/logs */
 	for (int up = 0; up < 2 && !dir.isEmpty(); up++)
 		d.cdUp();
 	if (!d.cd("logs"))
@@ -65,7 +65,7 @@ static QString obsLogExcerpt(QString &pathOut)
 	return out.join('\n');
 }
 
-/* every secret OpenMix knows about, so it can be masked wherever it appears */
+/* every secret Tallyfox knows about, so it can be masked wherever it appears */
 static QSet<QString> collectSecrets()
 {
 	QSet<QString> s;
@@ -122,7 +122,7 @@ static QString stateSection()
 	QString r;
 	auto line = [&r](const QString &s) { r += s + '\n'; };
 	auto *e = ENGINE;
-	line(QStringLiteral("OpenMix Studio %1, OBS %2, Qt %3").arg(PLUGIN_VERSION, obs_get_version_string(), qVersion()));
+	line(QStringLiteral("Tallyfox Studio %1, OBS %2, Qt %3").arg(PLUGIN_VERSION, obs_get_version_string(), qVersion()));
 	line(QStringLiteral("System: %1 (%2), CPU arch %3")
 		     .arg(QSysInfo::prettyProductName(), QSysInfo::kernelVersion(), QSysInfo::currentCpuArchitecture()));
 	obs_video_info ovi;
@@ -224,7 +224,7 @@ QString buildReport()
 {
 	QString logPath;
 	QString log = obsLogExcerpt(logPath);
-	QString r = "===== OpenMix Studio debug report =====\n";
+	QString r = "===== Tallyfox Studio debug report =====\n";
 	r += stateSection();
 	r += "\n===== OBS log (" + QFileInfo(logPath).fileName() + ") =====\n";
 	r += log;
@@ -246,7 +246,7 @@ void copyToClipboard(QWidget *parent)
 void saveToFile(QWidget *parent)
 {
 	const QString dir = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-	const QString name = QStringLiteral("openmix-debug-%1.txt").arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
+	const QString name = QStringLiteral("tallyfox-debug-%1.txt").arg(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"));
 	QString path = QFileDialog::getSaveFileName(parent, "Save Debug Log", QDir(dir).filePath(name), "Text (*.txt)");
 	if (path.isEmpty())
 		return;

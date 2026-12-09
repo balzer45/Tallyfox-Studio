@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - monitor wall (see monitor-window.hpp)
+ * Tallyfox Studio - monitor wall (see monitor-window.hpp)
  */
 #include "monitor-window.hpp"
 #include "main-window.hpp"
@@ -405,7 +405,7 @@ QStringList MonitorWindow::allFeeds(int cats)
 		obs_frontend_source_list_free(&scenes);
 	}
 	if (cats & MonObsSources) {
-		/* every OBS source with a picture that isn't already an OpenMix input */
+		/* every OBS source with a picture that isn't already an Tallyfox input */
 		QSet<QString> inputUuids;
 		for (int i = 0; i < ENGINE->inputCount(); i++)
 			if (Input *in = ENGINE->inputAt(i))
@@ -432,7 +432,7 @@ QStringList MonitorWindow::allFeeds(int cats)
 MonitorWindow::MonitorWindow(int id, QWidget *parent) : QWidget(parent, Qt::Window), m_id(id)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
-	setWindowTitle(QStringLiteral("OpenMix - Monitor %1").arg(id));
+	setWindowTitle(QStringLiteral("Tallyfox - Monitor %1").arg(id));
 	setStyleSheet(kMonitorStyle);
 	resize(1280, 800);
 

@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - triggers implementation
+ * Tallyfox Studio - triggers implementation
  */
 #include "triggers.hpp"
 #include "engine.hpp"
@@ -46,7 +46,7 @@ QVector<EventType> TriggerManager::eventTypes()
 		 "hold ms (e.g. 3000)"},
 		{"Timer", "Every N seconds", false, "interval seconds", ""},
 		{"TimeOfDay", "At a time of day", false, "HH:mm:ss", ""},
-		{"Startup", "When OpenMix loads", false, "", ""},
+		{"Startup", "When Tallyfox loads", false, "", ""},
 		{"Hotkey", "OBS hotkey (bind it in OBS Settings > Hotkeys)", false, "", ""},
 		{"Manual", "Only when fired (FireTrigger / API / button)", false, "", ""},
 		{"StreamingStarted", "Streaming started", false, "", ""},
@@ -209,7 +209,7 @@ void TriggerManager::arm(Trigger *t)
 		}
 	} else if (t->event == "Hotkey") {
 		QByteArray name = ("OpenMix.Trigger." + t->id).toUtf8();
-		QByteArray desc = ("OpenMix trigger: " + t->name).toUtf8();
+		QByteArray desc = ("Tallyfox trigger: " + t->name).toUtf8();
 		t->hotkey = obs_hotkey_register_frontend(name.constData(), desc.constData(), hotkeyCallback, t);
 		if (t->hotkeyData)
 			obs_hotkey_load(t->hotkey, t->hotkeyData);

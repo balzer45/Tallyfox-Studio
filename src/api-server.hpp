@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - remote control API
+ * Tallyfox Studio - remote control API
  *
  *  HTTP  (default port 8088):
  *    GET /api/?Function=Cut&Input=2       run a function
@@ -16,7 +16,7 @@
  *
  * Both protocols follow the widely supported vMix API conventions so
  * Bitfocus Companion, Stream Deck plugins, tally lights etc. can drive
- * OpenMix without changes.
+ * Tallyfox without changes.
  *
  * Sockets are serviced on a background thread; every command is executed
  * on the Qt main thread.

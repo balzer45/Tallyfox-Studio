@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - external outputs
+ * Tallyfox Studio - external outputs
  * SDI/HDMI (DeckLink), HDMI/DisplayPort screens, NDI, RTMP/SRT/RIST streams and ISO recorders.
  */
 #include "outputs.hpp"
@@ -513,7 +513,7 @@ void ExternalOutputManager::ensureRecDefaults(ExternalOutput *o)
 	QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
 	if (dir.isEmpty())
 		dir = QDir::homePath();
-	QString path = dir + "/OpenMix {name} {date} {time}.mkv";
+	QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
 	obs_data_set_string(r, "target", path.toUtf8().constData());
 	obs_data_set_obj(o->settings, "rec", r);
 }
@@ -525,7 +525,7 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 	if (vid.isEmpty() || !encoderExists(vid.toUtf8().constData()))
 		vid = defaultVideoEncoder();
 	QByteArray vidU = vid.toUtf8();
-	QByteArray vname = QStringLiteral("OpenMix %1 %2video").arg(o->name, suffix).toUtf8();
+	QByteArray vname = QStringLiteral("Tallyfox %1 %2video").arg(o->name, suffix).toUtf8();
 	OBSDataAutoRelease vs = buildVideoEncoderSettings(vidU.constData(), s);
 	if (o->kind == "stream" &&
 	    QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).compare("whip", Qt::CaseInsensitive) == 0) {
@@ -582,7 +582,7 @@ bool ExternalOutputManager::createAudioEncoders(ExternalOutput *o, obs_data_t *s
 		int64_t abitrate = obs_data_get_int(s, "abitrate");
 		obs_data_set_int(as, "bitrate", abitrate > 0 ? abitrate : 160);
 		QByteArray aname =
-			QStringLiteral("OpenMix %1 %2audio %3").arg(o->name, suffix, OpenMixEngine::busLongName(b)).toUtf8();
+			QStringLiteral("Tallyfox %1 %2audio %3").arg(o->name, suffix, OpenMixEngine::busLongName(b)).toUtf8();
 		OBSEncoderAutoRelease aenc =
 			obs_audio_encoder_create(aidU.constData(), aname.constData(), as, (size_t)b, nullptr);
 		if (!aenc) {
@@ -637,10 +637,10 @@ QString ExternalOutputManager::add(const QString &kind, const QString &name)
 		applyStreamDefaults(s);
 		obs_data_set_int(s, "bitrate", 25000);
 		obs_data_set_int(s, "abitrate", 320);
-		QString path = dir + "/OpenMix {name} {date} {time}.mkv";
+		QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
 		obs_data_set_string(s, "target", path.toUtf8().constData());
 	} else if (kind == "ffmpeg") {
-		QString path = dir + "/OpenMix {name} {date} {time}.mkv";
+		QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
 		obs_data_set_string(s, "target", path.toUtf8().constData());
 		obs_data_set_string(s, "format_name", "matroska");
 		/* NVIDIA's encoder chip when there is one: x264 would take several CPU cores */
@@ -840,7 +840,7 @@ bool ExternalOutputManager::startDisplay(ExternalOutput *o)
 	}
 
 	auto *w = new DisplayOutputWindow();
-	w->setWindowTitle("OpenMix Output - " + o->name);
+	w->setWindowTitle("Tallyfox Output - " + o->name);
 	w->display->setSource(sourceFor(o));
 	w->setGeometry(screen->geometry());
 	w->showFullScreen();
@@ -1088,7 +1088,7 @@ bool ExternalOutputManager::start(const QString &id)
 		}
 	}
 
-	QByteArray name = QStringLiteral("OpenMix Output: %1").arg(o->name).toUtf8();
+	QByteArray name = QStringLiteral("Tallyfox Output: %1").arg(o->name).toUtf8();
 	OBSOutputAutoRelease out = obs_output_create(type, name.constData(), outSettings, nullptr);
 	if (!out) {
 		fail(o, "Could not create output");
@@ -1216,7 +1216,7 @@ bool ExternalOutputManager::startRecording(const QString &id)
 	OBSDataAutoRelease rs = obs_data_create();
 	obs_data_set_string(rs, "path", target.toUtf8().constData());
 	obs_data_set_string(rs, "muxer_settings", obs_data_get_string(r, "muxer_settings"));
-	QByteArray name = QStringLiteral("OpenMix Recording: %1").arg(o->name).toUtf8();
+	QByteArray name = QStringLiteral("Tallyfox Recording: %1").arg(o->name).toUtf8();
 	OBSOutputAutoRelease out = obs_output_create("ffmpeg_muxer", name.constData(), rs, nullptr);
 	if (!out) {
 		failRec(o, "Could not create the recorder");

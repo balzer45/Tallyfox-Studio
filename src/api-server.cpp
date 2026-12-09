@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - HTTP/TCP remote control API
+ * Tallyfox Studio - HTTP/TCP remote control API
  */
 #include "api-server.hpp"
 #include "engine.hpp"
@@ -531,7 +531,7 @@ QString ApiServer::stateXml()
 	x.reserve(4096);
 	/* Root element / version follow the vMix API schema so existing
 	 * control surfaces parse it. */
-	x += "<vmix><version>27.0.0.0</version><edition>OpenMix Studio</edition><preset></preset><inputs>";
+	x += "<vmix><version>27.0.0.0</version><edition>Tallyfox Studio</edition><preset></preset><inputs>";
 	for (int i = 0; i < e->inputCount(); i++) {
 		Input *in = e->inputAt(i);
 		obs_media_state ms = obs_source_media_get_state(in->source);
@@ -582,7 +582,7 @@ QString ApiServer::stateXml()
 		x += "</input>";
 	}
 	{
-		/* OpenMix status, as the text fields of a title input (never on air, not in TALLY) */
+		/* Tallyfox status, as the text fields of a title input (never on air, not in TALLY) */
 		const int n = e->inputCount() + 1;
 		x += QStringLiteral("<input key=\"openmix-status\" number=\"%1\" type=\"GT\" title=\"OMStatus\" "
 				    "shortTitle=\"OMStatus\" state=\"Paused\" position=\"0\" duration=\"0\" loop=\"False\">OMStatus")
@@ -651,7 +651,7 @@ QString ApiServer::stateXml()
 		const bool active = OUTPUTS->isActive(o->id);
 		if (o->kind == "display" && active)
 			fullscreenOn = true;
-		/* vMix fields (type/number/source/inputNumber/ndi/srt) first, OpenMix extras after */
+		/* vMix fields (type/number/source/inputNumber/ndi/srt) first, Tallyfox extras after */
 		QString source = "Output", inputNumber;
 		if (o->feed == "preview")
 			source = "Preview";
@@ -699,7 +699,7 @@ QString ApiServer::stateXml()
 				  QStringLiteral(" solo=\"%1\"").arg(boolStr(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)))));
 	}
 	x += "</audio>";
-	/* OpenMix extra (vMix clients ignore it): every trigger, for buttons and the web controller */
+	/* Tallyfox extra (vMix clients ignore it): every trigger, for buttons and the web controller */
 	x += "<triggers>";
 	for (int i = 0; i < TRIGGERS->count(); i++) {
 		Trigger *t = TRIGGERS->at(i);

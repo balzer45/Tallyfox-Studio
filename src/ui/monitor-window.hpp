@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - monitor wall
+ * Tallyfox Studio - monitor wall
  *
  * A window, which can be made fullscreen on any screen, that shows any number of sources and mixes
  * at once:

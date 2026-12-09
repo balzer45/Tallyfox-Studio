@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - can OpenMix see another program's fullscreen window on this system?
+ * Tallyfox Studio - can Tallyfox see another program's fullscreen window on this system?
  * Windows and macOS: yes. Linux: on X11 (when built with xcb), not on Wayland.
  */
 #pragma once

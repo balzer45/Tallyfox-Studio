@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - triggers
+ * Tallyfox Studio - triggers
  *
  * A trigger is:   WHEN <event> [for input X]  IF <conditions>  DO <actions>
  * Actions are any registered function (see functions.hpp) with an optional

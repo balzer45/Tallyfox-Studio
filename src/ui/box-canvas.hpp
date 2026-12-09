@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - drag-and-drop editor for boxes on the canvas
+ * Tallyfox Studio - drag-and-drop editor for boxes on the canvas
  * (layer positions, overlay picture-in-picture boxes)
  */
 #pragma once

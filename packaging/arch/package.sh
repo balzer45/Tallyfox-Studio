@@ -9,7 +9,7 @@ set -euo pipefail
 build_dir=$(realpath "$1")
 mkdir -p "$2"
 out_dir=$(realpath "$2")
-name=${PLUGIN_NAME:-openmix-studio}
+name=${PLUGIN_NAME:-tallyfox-studio}
 version=${PLUGIN_VERSION:?PLUGIN_VERSION must be set}
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -35,9 +35,9 @@ if command -v makepkg > /dev/null; then
     id builder > /dev/null 2>&1 || useradd -m builder
     chown -R builder "$pkgwork"
     chmod a+rwx "$out_dir"
-    runuser -u builder -- env OPENMIX_STAGE="$stage" PLUGIN_VERSION="$version" \
+    runuser -u builder -- env TALLYFOX_STAGE="$stage" PLUGIN_VERSION="$version" \
       PKGDEST="$out_dir" bash -c "cd '$pkgwork' && makepkg --nodeps --noconfirm"
   else
-    (cd "$pkgwork" && OPENMIX_STAGE="$stage" PKGDEST="$out_dir" makepkg --nodeps --noconfirm)
+    (cd "$pkgwork" && TALLYFOX_STAGE="$stage" PKGDEST="$out_dir" makepkg --nodeps --noconfirm)
   fi
 fi

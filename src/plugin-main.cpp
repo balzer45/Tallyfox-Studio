@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - a vMix-style live production switcher for OBS Studio
+ * Tallyfox Studio - a vMix-style live production switcher for OBS Studio
  * Copyright (C) 2026
  *
  * This program is free software; you can redistribute it and/or modify
@@ -14,6 +14,9 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
+#include <QFileInfo>
+#include <QFile>
+#include <QDir>
 
 #include "plugin-support.h"
 #include "engine.hpp"
@@ -35,14 +38,14 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "OpenMix Studio: vMix-style live production switcher (inputs with layers, overlay channels, "
+	return "Tallyfox Studio: vMix-style live production switcher (inputs with layers, overlay channels, "
 	       "T-bar transitions, triggers, unlimited SDI/NDI outputs, vMix-compatible API).";
 }
 
 static QPointer<OpenMixWindow> g_window;
 static QTimer *g_autosave = nullptr;
 
-/* vMix-style autosave: any OpenMix change schedules an OBS project save */
+/* vMix-style autosave: any Tallyfox change schedules an OBS project save */
 static void scheduleSave()
 {
 	if (g_autosave && ENGINE->isInitialized())
@@ -186,7 +189,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	}
 }
 
-/* lets OBS Lua/Python scripts drive OpenMix:
+/* lets OBS Lua/Python scripts drive Tallyfox:
  *   local cd = calldata_create()
  *   calldata_set_string(cd, "function", "Cut")
  *   calldata_set_string(cd, "input", "2")
@@ -210,10 +213,40 @@ static void procFunction(void *, calldata_t *cd)
 	calldata_set_bool(cd, "queued", true);
 }
 
+/* Settings from before the rename to Tallyfox live in .../plugin_config/openmix-studio:
+ * copy them over once, the first time Tallyfox starts without its own. */
+static void migrateOldConfig()
+{
+	char *cfg = obs_module_config_path("");
+	if (!cfg)
+		return;
+	QDir newDir(QString::fromUtf8(cfg));
+	bfree(cfg);
+	/* cleanPath: the new folder may not exist yet, so ".." cannot go through it */
+	QDir oldDir(QDir::cleanPath(newDir.absolutePath() + QStringLiteral("/../openmix-studio")));
+	if (!oldDir.exists() || newDir.exists(QStringLiteral("settings.json")))
+		return;
+	newDir.mkpath(QStringLiteral("."));
+	int copied = 0;
+	for (const QFileInfo &fi : oldDir.entryInfoList(QDir::Files))
+		if (!newDir.exists(fi.fileName()) && QFile::copy(fi.absoluteFilePath(), newDir.absoluteFilePath(fi.fileName())))
+			copied++;
+	if (copied)
+		obs_log(LOG_INFO, "Copied %d settings file(s) from the OpenMix Studio settings folder", copied);
+}
+
 bool obs_module_load(void)
 {
+	/* the same plugin under its old name: running both would fight over the same
+	 * scene collection data, scenes and API ports */
+	if (obs_get_module("openmix-studio")) {
+		obs_log(LOG_ERROR, "OpenMix Studio (the old name of this plugin) is also installed. Not loading "
+				   "Tallyfox Studio: delete the 'openmix-studio' plugin and restart OBS.");
+		return false;
+	}
+	migrateOldConfig();
 	AudioMonitor::registerSourceType();
-	obs_log(LOG_INFO, "OpenMix Studio loaded (version %s)", PLUGIN_VERSION);
+	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();
 
 	/* instantiate singletons on the UI thread */
@@ -243,7 +276,7 @@ bool obs_module_load(void)
 	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, AUDIOMON, &AudioMonitor::reapply);
 	QObject::connect(ENGINE, &OpenMixEngine::inputUpdated, AUDIOMON, &AudioMonitor::reapply);
 
-	obs_frontend_add_tools_menu_item("OpenMix Studio", [](void *) { showWindow(); }, nullptr);
+	obs_frontend_add_tools_menu_item("Tallyfox Studio", [](void *) { showWindow(); }, nullptr);
 	obs_frontend_add_event_callback(frontendEvent, nullptr);
 	obs_frontend_add_save_callback(saveCallback, nullptr);
 	SHORTCUTS->registerObsHotkeys();
@@ -272,5 +305,5 @@ void obs_module_unload(void)
 	ExternalOutputManager::destroyInstance();
 	ShortcutManager::destroyInstance();
 	OpenMixEngine::destroyInstance();
-	obs_log(LOG_INFO, "OpenMix Studio unloaded");
+	obs_log(LOG_INFO, "Tallyfox Studio unloaded");
 }

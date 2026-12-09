@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - built-in web controller (served at http://<host>:8088/)
+ * Tallyfox Studio - built-in web controller (served at http://<host>:8088/)
  */
 #pragma once
 #include <string>
@@ -9,7 +9,7 @@ inline const std::string &webControllerHtml()
 	static const std::string html = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenMix Web Controller</title>
+<title>Tallyfox Web Controller</title>
 <style>
 :root{--bg:#1b1d21;--panel:#25282e;--line:#33373e;--txt:#e6e8eb;--mut:#8b919a;--pgm:#d62d2d;--pvw:#2ea043;--ovl:#e08a1e;--acc:#3b82f6}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.3 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -36,7 +36,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)
 .inp .ov span.hp{flex:0 0 26px}.inp .ov span.hp.on{background:#c98a12;border-color:#f0b43c;color:#111}
 button.trig.off{opacity:.45}button.trig small{display:block;color:var(--mut);font-weight:400;font-size:11px}
 </style></head><body>
-<header><h1>OpenMix</h1><span id="rec" class="pill">REC</span><span id="str" class="pill">LIVE</span><span id="ext" class="pill">EXT</span><span id="msg"></span></header>
+<header><h1>Tallyfox</h1><span id="rec" class="pill">REC</span><span id="str" class="pill">LIVE</span><span id="ext" class="pill">EXT</span><span id="msg"></span></header>
 <main>
 <section><h2>Transition</h2><div class="row">
 <button class="big cut" onclick="fn('Cut')">CUT</button>

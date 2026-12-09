@@ -33,13 +33,13 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "com.openmix.openmix-studio"
+            "bundleId": "com.tallyfox.tallyfox-studio"
         }
     },
-    "name": "openmix-studio",
-    "displayName": "OpenMix Studio",
+    "name": "tallyfox-studio",
+    "displayName": "Tallyfox Studio",
     "version": "0.1.0",
-    "author": "OpenMix contributors",
+    "author": "Tallyfox contributors",
     "website": "https://github.com/",
-    "email": "openmix@example.com"
+    "email": "tallyfox@example.com"
 }

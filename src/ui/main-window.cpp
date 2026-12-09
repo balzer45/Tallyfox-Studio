@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - main switcher window
+ * Tallyfox Studio - main switcher window
  */
 #include "main-window.hpp"
 #include "monitor-window.hpp"
@@ -661,7 +661,7 @@ ProjectorWindow::ProjectorWindow(const QString &feed, int screen, QWidget *paren
 	: QWidget(parent, Qt::Window), m_feed(feed)
 {
 	setAttribute(Qt::WA_DeleteOnClose);
-	setWindowTitle("OpenMix - " + ExternalOutputManager::feedLabel(feed));
+	setWindowTitle("Tallyfox - " + ExternalOutputManager::feedLabel(feed));
 	auto *l = new QVBoxLayout(this);
 	l->setContentsMargins(0, 0, 0, 0);
 	m_display = new OMDisplay(this);
@@ -720,7 +720,7 @@ void ProjectorWindow::mouseDoubleClickEvent(QMouseEvent *)
 
 OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 {
-	setWindowTitle("OpenMix Studio");
+	setWindowTitle("Tallyfox Studio");
 	setObjectName("OpenMixWindow");
 	setStyleSheet(kStyle);
 	resize(1600, 960);
@@ -986,7 +986,7 @@ OpenMixWindow::~OpenMixWindow()
 
 void OpenMixWindow::closeEvent(QCloseEvent *e)
 {
-	/* closing just hides; OpenMix keeps running inside OBS */
+	/* closing just hides; Tallyfox keeps running inside OBS */
 	OpenMixSettings::get().windowGeometry = saveGeometry();
 	OpenMixSettings::get().save();
 	e->accept();
@@ -1059,7 +1059,7 @@ void OpenMixWindow::buildMenus()
 	auto *debug = new QToolButton(this);
 	debug->setText("🐞 Copy Debug Log");
 	debug->setToolButtonStyle(Qt::ToolButtonTextOnly);
-	debug->setToolTip("Copy OpenMix's state and the OBS log to the clipboard (keys and passwords masked), "
+	debug->setToolTip("Copy Tallyfox's state and the OBS log to the clipboard (keys and passwords masked), "
 			  "ready to paste into a bug report. Ctrl+Shift+D");
 	connect(debug, &QToolButton::clicked, this, [this]() { DebugLog::copyToClipboard(this); });
 	menuBar()->setCornerWidget(debug, Qt::TopRightCorner);

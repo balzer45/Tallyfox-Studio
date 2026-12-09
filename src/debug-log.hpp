@@ -1,7 +1,7 @@
 /*
- * OpenMix Studio - debug report
+ * Tallyfox Studio - debug report
  *
- * One click copies what is needed to diagnose a problem: OpenMix's state
+ * One click copies what is needed to diagnose a problem: Tallyfox's state
  * (outputs, calls, transitions, API) and the current OBS log, with stream
  * keys, tokens and passwords masked.
  */

@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - dialogs
+ * Tallyfox Studio - dialogs
  */
 #include "../global-audio.hpp"
 #include "displays-covered.hpp"
@@ -303,7 +303,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	auto *call = new QWidget(this);
 	auto *cfl = new QFormLayout(call);
 	auto *callHelp = new QLabel(
-		"Bring in a remote guest, vMix Call style. OpenMix makes an invite link: the guest opens it in "
+		"Bring in a remote guest, vMix Call style. Tallyfox makes an invite link: the guest opens it in "
 		"any browser (phone or computer, nothing to install), allows camera and microphone, and appears "
 		"here as an input. Video and audio travel peer-to-peer over WebRTC through VDO.Ninja.",
 		call);
@@ -457,7 +457,7 @@ QStringList ndiSourceNames()
 	if (!b.source) {
 		OBSDataAutoRelease settings = obs_data_create();
 		obs_data_set_string(settings, "ndi_source_name", "");
-		b.source = obs_source_create_private("ndi_source", "OpenMix NDI browser", settings);
+		b.source = obs_source_create_private("ndi_source", "Tallyfox NDI browser", settings);
 		if (!b.source)
 			return names;
 	}
@@ -1336,7 +1336,7 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	addButton("HDMI / Display", "display", "Display", true,
 		  "Full-screen output on any screen the computer drives: the HDMI port, DisplayPort, USB-C, a projector");
 	bool ndi = ExternalOutputManager::ndiAvailable();
-	addButton("NDI", "ndi", "OpenMix Output", ndi,
+	addButton("NDI", "ndi", "Tallyfox Output", ndi,
 		  ndi ? "NDI sender" : "Install the DistroAV plugin to enable NDI outputs.");
 	bool enc = ExternalOutputManager::outputTypeExists("rtmp_output") ||
 		   ExternalOutputManager::outputTypeExists("ffmpeg_mpegts_muxer");
@@ -2725,7 +2725,7 @@ void TriggersDialog::updateHints()
 		m_param2Label->setText(e.param2Hint.isEmpty() ? "Parameter 2" : e.param2Hint);
 		m_param2->setEnabled(!e.param2Hint.isEmpty());
 		if (e.id == "Hotkey")
-			m_paramLabel->setText("Bind the key in OBS Settings > Hotkeys (\"OpenMix trigger: <name>\")");
+			m_paramLabel->setText("Bind the key in OBS Settings > Hotkeys (\"Tallyfox trigger: <name>\")");
 	}
 }
 
@@ -2867,7 +2867,7 @@ CompanionDialog::CompanionDialog(QWidget *parent) : QDialog(parent)
 		QGuiApplication::clipboard()->setText(lines.join("\n"));
 	});
 	connect(saveCsv, &QPushButton::clicked, this, [this, csv]() {
-		QString path = QFileDialog::getSaveFileName(this, "Save trigger buttons", "openmix-triggers.csv",
+		QString path = QFileDialog::getSaveFileName(this, "Save trigger buttons", "tallyfox-triggers.csv",
 							    "CSV (*.csv)");
 		if (path.isEmpty())
 			return;
@@ -2886,8 +2886,8 @@ ShortcutsDialog::ShortcutsDialog(QWidget *parent) : QDialog(parent)
 	setWindowTitle("Shortcuts");
 	resize(900, 520);
 	auto *root = new QVBoxLayout(this);
-	root->addWidget(new QLabel("Keys work while the OpenMix window is focused. For system-wide keys and "
-				   "MIDI/Stream Deck use OBS Settings > Hotkeys (\"OpenMix: …\") or the Web API.",
+	root->addWidget(new QLabel("Keys work while the Tallyfox window is focused. For system-wide keys and "
+				   "MIDI/Stream Deck use OBS Settings > Hotkeys (\"Tallyfox: …\") or the Web API.",
 				   this));
 	m_table = new QTableWidget(0, 5, this);
 	m_table->setHorizontalHeaderLabels({"Key", "Function", "Input", "Value", "Duration"});
@@ -2957,7 +2957,7 @@ void ShortcutsDialog::accept()
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
-	setWindowTitle("OpenMix Settings");
+	setWindowTitle("Tallyfox Settings");
 	resize(560, 520);
 	auto *root = new QVBoxLayout(this);
 	auto *tabs = new QTabWidget(this);
@@ -2975,11 +2975,11 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	m_ftbDuration->setValue(ENGINE->ftbDurationMs());
 	gf->addRow("Fade to black duration", m_ftbDuration);
 	auto &st = OpenMixSettings::get();
-	m_openOnStartup = new QCheckBox("Open the OpenMix window when OBS starts", gen);
+	m_openOnStartup = new QCheckBox("Open the Tallyfox window when OBS starts", gen);
 	m_openOnStartup->setChecked(st.openOnStartup);
-	m_takeOver = new QCheckBox("Make OBS stream/record/virtual-cam use the OpenMix output", gen);
+	m_takeOver = new QCheckBox("Make OBS stream/record/virtual-cam use the Tallyfox output", gen);
 	m_takeOver->setChecked(st.takeOverProgram);
-	m_hideObs = new QCheckBox("Minimise the OBS window when OpenMix opens", gen);
+	m_hideObs = new QCheckBox("Minimise the OBS window when Tallyfox opens", gen);
 	m_hideObs->setChecked(st.hideObsWindow);
 	gf->addRow("", m_openOnStartup);
 	gf->addRow("", m_takeOver);
@@ -3000,19 +3000,19 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	m_obsGlobalAudio = new QComboBox(aud);
 	m_obsGlobalAudio->addItem("Master only (default)", (int)GlobalAudio::MasterOnly);
 	m_obsGlobalAudio->addItem("Master and buses A-E (OBS's own setting)", (int)GlobalAudio::AllBuses);
-	m_obsGlobalAudio->addItem("Off: not in OpenMix mixes", (int)GlobalAudio::Off);
+	m_obsGlobalAudio->addItem("Off: not in Tallyfox mixes", (int)GlobalAudio::Off);
 	m_obsGlobalAudio->setCurrentIndex(std::max(0, m_obsGlobalAudio->findData(st.obsGlobalAudio)));
 	audf->addRow("OBS Desktop Audio", m_obsGlobalAudio);
 	auto *audNote = new QLabel(
-		"OBS's own Desktop Audio devices (OBS Settings → Audio) are not OpenMix inputs, but OBS "
-		"mixes them into every track, and OpenMix's buses are those tracks. \"Master only\" "
+		"OBS's own Desktop Audio devices (OBS Settings → Audio) are not Tallyfox inputs, but OBS "
+		"mixes them into every track, and Tallyfox's buses are those tracks. \"Master only\" "
 		"keeps them out of buses A-E, so a caller's mix-minus carries only the inputs you send "
 		"to it. OBS's Mic/Aux devices are left as they are (your own mic usually belongs in "
 		"the callers' mix).\n\n"
 		"If Desktop Audio records the same device your headphones play on (OBS Settings → Audio "
 		"→ Advanced → Monitoring Device), everything you listen to is recorded again into the "
 		"show. Choose a different monitoring device, disable Desktop Audio, or choose \"Off\" "
-		"here and add the program audio you need as OpenMix inputs.",
+		"here and add the program audio you need as Tallyfox inputs.",
 		aud);
 	audNote->setWordWrap(true);
 	audNote->setStyleSheet("color:#9aa1ab;");

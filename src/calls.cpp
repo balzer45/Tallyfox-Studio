@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - remote guests ("calls")
+ * Tallyfox Studio - remote guests ("calls")
  */
 #include "calls.hpp"
 #include "engine.hpp"
@@ -67,7 +67,7 @@ QString hostViewUrl(const Info &c)
 
 QString guestInviteUrl(const Info &c)
 {
-	/* &whip: this same page also receives OpenMix's return feed and plays it full size;
+	/* &whip: this same page also receives Tallyfox's return feed and plays it full size;
 	 * &minipreview keeps the guest's own camera as a small picture in the corner */
 	QString u = "https://vdo.ninja/?push=" + enc(c.id) + "&webcam&proaudio&autostart";
 	if (!c.returnToken.isEmpty())
@@ -111,7 +111,7 @@ void applySourceSettings(obs_data_t *s, const Info &c)
 	obs_data_set_int(s, "width", cx);
 	obs_data_set_int(s, "height", cy);
 	obs_data_set_int(s, "fps", 30);
-	obs_data_set_bool(s, "reroute_audio", true); /* guest audio into OpenMix's mixer */
+	obs_data_set_bool(s, "reroute_audio", true); /* guest audio into Tallyfox's mixer */
 	obs_data_set_bool(s, "shutdown", false);     /* stay connected when not on air */
 	obs_data_set_bool(s, "restart_when_active", false);
 	obs_data_set_string(s, kId, c.id.toUtf8().constData());

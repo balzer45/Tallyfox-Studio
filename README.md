@@ -1,9 +1,9 @@
-# OpenMix Studio
+# Tallyfox Studio
 
 A vMix-style live production switcher built on top of OBS Studio (macOS first,
 also builds for Windows and Linux).
 
-OpenMix runs inside OBS as a plugin and opens its own full-screen switcher window,
+Tallyfox runs inside OBS as a plugin and opens its own full-screen switcher window,
 so you work in a vMix-style layout: Preview on the left, Output on the right,
 transitions and the T-bar in the middle, input thumbnails along the bottom and an
 audio mixer on the right. OBS handles the parts it already does well: capture,
@@ -28,7 +28,7 @@ Blackmagic SDI.
 
 ## Features
 
-| vMix concept | OpenMix |
+| vMix concept | Tallyfox |
 |---|---|
 | Inputs with live thumbnails and tally (green = preview, red = live, orange = overlay) | ✅ Click = preview, double-click = settings, right-click = full menu |
 | **NDI inputs** | ✅ Via the DistroAV plugin. The Add Input dialog lists NDI sources on the network |
@@ -38,7 +38,7 @@ Blackmagic SDI.
 | **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart |
 | Preview / Program, Quick Play, Cut, 4 transition buttons, T-bar | ✅ Effects: Fade, Swipe (Merge), Slide, Luma Wipe, Stinger, Fade-to-colour, Cut, plus any installed OBS transition, each with its own duration |
 | **Overlay channels** with their own fade or cut transitions | ✅ **8 channels**, each with its own effect and duration, and its own **position: Fullscreen or picture-in-picture** (10 PIP presets or a custom box you drag on a canvas). Right-click an overlay button → Position. Functions `SetOverlayPosition1…8` (Value = `Fullscreen`, `TopRight`… or `x,y,w,h` %), `OverlayInputNFullscreen`, `OverlayInputNPIP`. Keys F1–F8 |
-| **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary OpenMix output, and plays **in the same browser tab** (one link: their camera goes out, the show comes back full size with their own camera small in the corner). The return feed connects by itself once the guest's page is open and reconnects if they reload. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
+| **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary Tallyfox output, and plays **in the same browser tab** (one link: their camera goes out, the show comes back full size with their own camera small in the corner). The return feed connects by itself once the guest's page is open and reconnects if they reload. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
 | Fade to Black | ✅ |
 | Audio mixer, mute, audio-follows-video / always-on, meters | ✅ The **Audio** button on each tile is **green when that input is heard** on the output (green outline = always-on but not live), grey when it is not, red when muted |
 | **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter. Audio-follows-video applies to every bus |
@@ -56,9 +56,9 @@ Blackmagic SDI.
 | **Companion / Stream Deck button for every trigger** | ✅ Triggers → **Companion / Stream Deck buttons…** lists each trigger with the vMix function to use (`FireTrigger`, Value = its name or number) and a ready HTTP URL; copy one, copy all or save a CSV. `TriggerOn/Off/Toggle` enable and disable them, the XML lists them under `<triggers>`, and the Web Controller has a button for each |
 | Shortcuts | ✅ Shortcut table in the window, plus global OBS hotkeys (and anything OBS can bind) |
 | Web Controller | ✅ `http://<computer>:8088/`, works on phones and tablets |
-| vMix HTTP API (`/api/?Function=…`) and TCP API (port 8099: `FUNCTION`, `XML`, `TALLY`, `SUBSCRIBE TALLY/ACTS`) | ✅ Same function names and XML layout, so Bitfocus Companion, Stream Deck vMix plugins and vMix tally lights can control OpenMix |
+| vMix HTTP API (`/api/?Function=…`) and TCP API (port 8099: `FUNCTION`, `XML`, `TALLY`, `SUBSCRIBE TALLY/ACTS`) | ✅ Same function names and XML layout, so Bitfocus Companion, Stream Deck vMix plugins and vMix tally lights can control Tallyfox |
 | Scripting | ✅ OBS Lua/Python scripts can call any function through `proc_handler` `openmix_function` |
-| Streaming / Recording / Virtual camera | ✅ Uses OBS's own outputs, which carry the OpenMix program |
+| Streaming / Recording / Virtual camera | ✅ Uses OBS's own outputs, which carry the Tallyfox program |
 | Autosave | ✅ Every change is saved into the OBS scene collection |
 
 ### Triggers: "just about anything"
@@ -94,19 +94,29 @@ Download the file for your system from the repository's **Releases** page (right
 side of the GitHub page). Every build needs **OBS Studio 31 or newer**. For NDI, also
 install **DistroAV** (https://github.com/DistroAV/DistroAV) and the NDI Runtime it asks
 for; for SDI/HDMI cards, **Blackmagic Desktop Video**. Start OBS afterwards: the
-OpenMix window opens automatically and is also under **Tools → OpenMix Studio**.
+Tallyfox window opens automatically and is also under **Tools → Tallyfox Studio**.
 
 | System | File | How |
 |---|---|---|
-| **Windows 10/11** | `…-windows-x64.zip` | Close OBS. Unzip it into `C:\ProgramData\obs-studio\plugins\` (paste that path into Explorer's address bar; create the `plugins` folder if it is missing), so you end up with `C:\ProgramData\obs-studio\plugins\openmix-studio\bin\64bit\openmix-studio.dll`. |
+| **Windows 10/11** | `…-windows-x64.zip` | Close OBS. Unzip it into `C:\ProgramData\obs-studio\plugins\` (paste that path into Explorer's address bar; create the `plugins` folder if it is missing), so you end up with `C:\ProgramData\obs-studio\plugins\tallyfox-studio\bin\64bit\tallyfox-studio.dll`. |
 | **macOS 12+** (Apple Silicon and Intel) | `…-macos-universal.pkg` | The package is not signed by Apple, so double-clicking says it "cannot be opened". Right-click (Control-click) it → **Open → Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**. It installs into `~/Library/Application Support/obs-studio/plugins/`. |
-| **Ubuntu 24.04** (and Debian-based) | `…-x86_64-linux-gnu.deb` | `sudo apt install ./openmix-studio-*.deb`. Needs the `obs-studio` package from the OBS PPA (`sudo add-apt-repository ppa:obsproject/obs-studio`), not the Flatpak or Snap. |
-| **Arch / CachyOS** | `…-1-x86_64.pkg.tar.zst` | `sudo pacman -U openmix-studio-*.pkg.tar.zst`. Needs the `obs-studio` package (`sudo pacman -S obs-studio`), not the Flatpak. |
+| **Ubuntu 24.04** (and Debian-based) | `…-x86_64-linux-gnu.deb` | `sudo apt install ./tallyfox-studio-*.deb`. Needs the `obs-studio` package from the OBS PPA (`sudo add-apt-repository ppa:obsproject/obs-studio`), not the Flatpak or Snap. |
+| **Arch / CachyOS** | `…-1-x86_64.pkg.tar.zst` | `sudo pacman -U tallyfox-studio-*.pkg.tar.zst`. Needs the `obs-studio` package (`sudo pacman -S obs-studio`), not the Flatpak. |
 | **Arch / CachyOS, no root** | `…-arch-x86_64.tar.xz` | Extract it and run `./install.sh`: it copies the plugin into `~/.config/obs-studio/plugins/`. |
 
 The Linux builds are made against the OBS of their distribution at release time; after a
-major OBS update (for example 31 → 32) install the matching newer OpenMix release, or
+major OBS update (for example 31 → 32) install the matching newer Tallyfox release, or
 build it yourself (below).
+
+**Upgrading from OpenMix Studio** (this plugin's earlier name): close OBS, delete the old
+`openmix-studio` plugin, then install Tallyfox. On Windows that is
+`C:\ProgramData\obs-studio\plugins\openmix-studio` (and `openmix-studio.dll` in
+`C:\Program Files\obs-studio\obs-plugins\64bit\` if you installed it there); on a Mac
+`~/Library/Application Support/obs-studio/plugins/openmix-studio.plugin`; on Linux
+`~/.config/obs-studio/plugins/openmix-studio` (the Arch package and `install.sh` remove it
+for you). Your inputs, outputs, triggers, settings and hotkeys carry over, the
+"OpenMix Program" scene becomes "Tallyfox Program", and Companion keeps working
+unchanged. If both are installed, Tallyfox refuses to load and says so in the OBS log.
 
 **Same features everywhere:** switching, overlays, multiview, outputs, recording,
 streaming, calls and the return feed, the web controller and the vMix-compatible API
@@ -148,8 +158,8 @@ Requires Xcode 16+ and CMake 3.28+.
 ```sh
 cmake --preset macos
 cmake --build --preset macos
-# result: build_macos/RelWithDebInfo/openmix-studio.plugin
-cp -R build_macos/RelWithDebInfo/openmix-studio.plugin ~/Library/Application\ Support/obs-studio/plugins/
+# result: build_macos/RelWithDebInfo/tallyfox-studio.plugin
+cp -R build_macos/RelWithDebInfo/tallyfox-studio.plugin ~/Library/Application\ Support/obs-studio/plugins/
 ```
 
 The preset downloads the matching OBS sources and prebuilt dependencies listed in
@@ -164,8 +174,8 @@ sudo apt install -t noble-backports libobs-dev obs-studio
 sudo apt install qt6-base-dev qt6-base-private-dev cmake build-essential
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
-mkdir -p ~/.config/obs-studio/plugins/openmix-studio/bin/64bit
-cp build/openmix-studio.so ~/.config/obs-studio/plugins/openmix-studio/bin/64bit/
+mkdir -p ~/.config/obs-studio/plugins/tallyfox-studio/bin/64bit
+cp build/tallyfox-studio.so ~/.config/obs-studio/plugins/tallyfox-studio/bin/64bit/
 ```
 
 Arch / CachyOS:
@@ -176,7 +186,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/
   -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
 cmake --build build
 PLUGIN_VERSION=$(jq -r .version buildspec.json) packaging/arch/package.sh build release
-sudo pacman -U release/openmix-studio-*.pkg.tar.zst
+sudo pacman -U release/tallyfox-studio-*.pkg.tar.zst
 ```
 
 ## Remote control
@@ -231,12 +241,12 @@ feedbacks work without setup:
 | Input playing / loop / position | media inputs |
 
 Streaming channel 1 is OBS's own stream; channels 2–5 are the first four
-OpenMix stream outputs. Fullscreen = any display output running, External = any
+Tallyfox stream outputs. Fullscreen = any display output running, External = any
 output running. Display outputs are numbered Fullscreen 1, 2…; every other kind
 is Output 1, 2… in list order.
 
 **Per-output, per-overlay and status tallies.** The vMix module has no feedback
-for "is output 5 live", so OpenMix adds a title input named **OMStatus** (last
+for "is output 5 live", so Tallyfox adds a title input named **OMStatus** (last
 in the list, never on air, not in TALLY). Tick **Input Title Variables by name**
 in the vMix connection's options; each field then becomes a Companion variable
 `$(vmix:input_omstatus_layer_<field>_titletext)`. Use Companion's internal
@@ -294,7 +304,7 @@ switcher is on an untrusted network.
 ## How it works
 
 ```
-OBS program ──► "OpenMix Program" scene (public, so stream/record/vcam use it)
+OBS program ──► "Tallyfox Program" scene (public, so stream/record/vcam use it)
                  ├─ audio bus (off-canvas): inputs set to "audio always on"
 Audio buses     = OBS audio tracks: Master = track 1, A–E = tracks 2–6, per input
                  ├─ T1…T4 transition sources (only the active one visible) ─► input composite
@@ -325,7 +335,7 @@ External output = obs_view (own GPU mix of the feed) ─► decklink_output / nd
 
 ## Performance (gaming on the same PC)
 
-Every preview in OpenMix is a live OBS render surface. Settings → **Performance**
+Every preview in Tallyfox is a live OBS render surface. Settings → **Performance**
 controls them; outputs, streams, recordings, NDI, SDI and HDMI outputs are never
 affected:
 
@@ -388,7 +398,7 @@ monitor wall also changes it in OBS's Settings → Audio → Advanced. Solo is p
 (after the source's own filters). Actual sound playback was not heard on the build machine (it has no
 sound card), only metered.
 
-Audio buses: OBS has six audio tracks, so OpenMix offers Master plus buses A–E
+Audio buses: OBS has six audio tracks, so Tallyfox offers Master plus buses A–E
 (vMix has A–G). Buses have meters but no fader of their own (OBS has no per-track
 gain); set levels on the input faders. The buses are OBS tracks 1–6, so OBS's own
 Stream / Record settings can use them too.
@@ -415,13 +425,13 @@ password or none got no video in the test.
 If the return feed plays for about a second and then freezes in the guest's browser, the
 encoder was not repeating its SPS/PPS headers before each keyframe (OBS's NVENC default).
 Browsers decoding on the GPU and Safari need them, and OBS's own WHIP service turns them on.
-OpenMix now does the same for every WHIP output (plus no B-frames, and no look-ahead on call
+Tallyfox now does the same for every WHIP output (plus no B-frames, and no look-ahead on call
 returns); the OBS log shows "WebRTC encoder settings" when the output starts. Return feeds now
 default to 1280×720 (Output settings → scale), which is lighter for the guest.
 
 **A caller hears themselves when you listen on the headphones:** OBS's *Desktop Audio*
 records the same device your headphones play on, so what you listen to is recorded again
-and mixed back in. OpenMix now keeps OBS's Desktop Audio out of buses A-E (Settings →
+and mixed back in. Tallyfox now keeps OBS's Desktop Audio out of buses A-E (Settings →
 Audio) and warns when it finds this loop. To remove it completely, pick a different
 **Monitoring Device** in OBS Settings → Audio → Advanced, or disable Desktop Audio there.
 
@@ -433,7 +443,7 @@ call window again. Every call now gets its
 return token when it is created, so the link no longer changes when the return feed is
 turned on later. The return feed needs OBS 30 or newer (WHIP output);
 over the internet OBS 31 or newer works best. VDO.Ninja's WHIP relay only accepts
-OBS while the guest's page is open, so OpenMix keeps retrying the return feed every
+OBS while the guest's page is open, so Tallyfox keeps retrying the return feed every
 4 s until it connects (the call window shows "Waiting for the guest…"). The call itself
 goes through VDO.Ninja's free public service (peer-to-peer, so the video does not
 pass through their servers except for signalling, and through a relay when a
@@ -441,8 +451,8 @@ firewall blocks direct connections).
 
 ## Reporting a problem
 
-Click **🐞 Copy Debug Log** (top right of the OpenMix window, or Help → Copy Debug Log,
-Ctrl+Shift+D) and paste the result into the bug report. It holds OpenMix's state
+Click **🐞 Copy Debug Log** (top right of the Tallyfox window, or Help → Copy Debug Log,
+Ctrl+Shift+D) and paste the result into the bug report. It holds Tallyfox's state
 (inputs, outputs with their last errors, calls with their links and return-feed status,
 transitions, overlays, Web API) and the current OBS log (startup header plus the last
 2500 lines). Stream keys, bearer tokens, passwords, call ids and your home folder path are
@@ -450,5 +460,12 @@ masked. Help → Save Debug Log… writes the same text to a file.
 
 ## License
 
-GPL-2.0-or-later (same as OBS Studio). OpenMix is not affiliated with vMix or
-StudioCoast; "vMix" is used only to describe API compatibility.
+GPL-2.0-or-later (same as OBS Studio).
+
+vMix is a trademark of StudioCoast Pty Ltd, NDI® of Vizrt NDI AB, and Blackmagic Design
+and DeckLink of Blackmagic Design Pty Ltd. Tallyfox Studio is not affiliated with or
+endorsed by any of them; their names are used only to describe compatibility.
+
+Built on [OBS Studio](https://obsproject.com/); remote guest calls use
+[VDO.Ninja](https://vdo.ninja/)'s public servers; NDI through
+[DistroAV](https://github.com/DistroAV/DistroAV).

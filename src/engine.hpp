@@ -1,5 +1,5 @@
 /*
- * OpenMix Studio - a vMix-style live production switcher built on OBS
+ * Tallyfox Studio - a vMix-style live production switcher built on OBS
  * Copyright (C) 2026
  *
  * This program is free software; you can redistribute it and/or modify
@@ -284,7 +284,7 @@ private:
 	std::vector<std::unique_ptr<Input>> m_inputs;
 	QString m_previewKey, m_programKey;
 
-	OBSScene m_master;    /* public "OpenMix Program" scene */
+	OBSScene m_master;    /* public "Tallyfox Program" scene */
 	OBSScene m_clean;     /* program without overlays */
 	OBSScene m_empty;     /* nothing */
 	OBSScene m_audioBus;  /* always-on audio inputs */
