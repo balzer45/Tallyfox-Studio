@@ -8,6 +8,8 @@
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "triggers.hpp"
+#include "audio-monitor.hpp"
+#include "ui/monitor-window.hpp"
 #include "plugin-support.h"
 
 #include <obs-frontend-api.h>
@@ -604,6 +606,53 @@ void FunctionRegistry::registerAll()
 		return FunctionResult::success();
 	});
 
+	/* ---- headphones / monitoring ---- */
+	auto headphoneTarget = [](const FunctionCall &c, QString &target) -> bool {
+		if (!c.input.isEmpty()) {
+			Input *in = ENGINE->resolveInput(c.input);
+			if (!in)
+				return false;
+			target = "input:" + in->key;
+			return true;
+		}
+		QString v = c.value.trimmed();
+		if (v.isEmpty() || v.compare("off", Qt::CaseInsensitive) == 0) {
+			target.clear();
+			return true;
+		}
+		int bus = OpenMixEngine::busIndex(v);
+		if (bus < 0)
+			return false;
+		target = QStringLiteral("bus:%1").arg(bus);
+		return true;
+	};
+	add("HeadphonesListen", A,
+	    "Listen on the headphones (OBS monitoring device). Value = M or A-E for a bus, or give Input to "
+	    "solo it pre-fader (heard even when off air). Value off stops.",
+	    false, "M|A-E|off", [headphoneTarget](const FunctionCall &c) {
+		    QString t;
+		    if (!headphoneTarget(c, t))
+			    return FunctionResult::fail("Give Input, or Value M, A-E or off");
+		    AUDIOMON->listen(t);
+		    return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+	    });
+	add("HeadphonesToggle", A, "Like HeadphonesListen, but switches off if already listening to it", false,
+	    "M|A-E", [headphoneTarget](const FunctionCall &c) {
+		    QString t;
+		    if (!headphoneTarget(c, t))
+			    return FunctionResult::fail("Give Input, or Value M or A-E");
+		    AUDIOMON->toggle(t);
+		    return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+	    });
+	add("HeadphonesOff", A, "Stop listening on the headphones", false, "", [](const FunctionCall &) {
+		AUDIOMON->off();
+		return FunctionResult::success();
+	});
+	add("SetHeadphonesVolume", A, "Headphone level 0-100", false, "0-100", [](const FunctionCall &c) {
+		AUDIOMON->setVolume((float)std::clamp(c.value.toDouble(), 0.0, 100.0) / 100.0f);
+		return FunctionResult::success();
+	});
+
 	/* ---- media ---- */
 	add("Play", M, "Play Input", true, "", [](const FunctionCall &c) {
 		Input *in = inputOrPreview(c);
@@ -1108,6 +1157,22 @@ void FunctionRegistry::registerAll()
 	});
 	add("ReplaySave", X, "Save the replay buffer", false, "", [](const FunctionCall &) {
 		obs_frontend_replay_buffer_save();
+		return FunctionResult::success();
+	});
+	add("OpenMonitor", X,
+	    "Open a monitor wall (every mix, overlay channel, output and input). Value = screen number for "
+	    "fullscreen, empty for a window. Brings an open wall to the front if there is one and no Value.",
+	    false, "screen", [](const FunctionCall &c) {
+		    bool ok = false;
+		    int screen = c.value.trimmed().toInt(&ok);
+		    if (ok && screen >= 1)
+			    MONITORS->open(screen - 1);
+		    else if (!MONITORS->raiseAny())
+			    MONITORS->open(-1);
+		    return FunctionResult::success();
+	    });
+	add("CloseMonitors", X, "Close every monitor wall", false, "", [](const FunctionCall &) {
+		MONITORS->closeWindows();
 		return FunctionResult::success();
 	});
 	add("Snapshot", X, "Save a snapshot of program", false, "", [](const FunctionCall &) {

@@ -2,6 +2,8 @@
  * OpenMix Studio - main switcher window
  */
 #include "main-window.hpp"
+#include "monitor-window.hpp"
+#include "../audio-monitor.hpp"
 #include "obs-display.hpp"
 #include "dialogs.hpp"
 #include "flow-layout.hpp"
@@ -724,6 +726,29 @@ void OpenMixWindow::buildMenus()
 	out->addAction("Windowed Multiview", [this]() { openProjector("multiview", -1); });
 	out->addAction("Windowed Program", [this]() { openProjector("program", -1); });
 	out->addSeparator();
+	out->addAction("Monitor Wall (every source && mix)…", QKeySequence("Ctrl+M"), this, []() { MONITORS->open(-1); });
+	QMenu *monFs = out->addMenu("Fullscreen Monitor Wall");
+	for (int i = 0; i < screens.size(); i++)
+		monFs->addAction(QStringLiteral("Screen %1 (%2)").arg(i + 1).arg(screens[i]->name()),
+				 [i]() { MONITORS->open(i); });
+	QMenu *hp = out->addMenu("Headphones");
+	connect(hp, &QMenu::aboutToShow, hp, [hp]() {
+		hp->clear();
+		auto add = [hp](const QString &label, const QString &target) {
+			QAction *a = hp->addAction(label, [target]() { AUDIOMON->toggle(target); });
+			a->setCheckable(true);
+			a->setChecked(AUDIOMON->isListening(target));
+		};
+		for (int b = 0; b < kAudioBuses; b++)
+			add(OpenMixEngine::busLongName(b), QStringLiteral("bus:%1").arg(b));
+		hp->addSeparator();
+		for (int i = 0; i < ENGINE->inputCount(); i++)
+			if (Input *in = ENGINE->inputAt(i))
+				add(QStringLiteral("Solo input %1: %2").arg(i + 1).arg(in->title), "input:" + in->key);
+		hp->addSeparator();
+		hp->addAction("Off", []() { AUDIOMON->off(); });
+	});
+	out->addSeparator();
 	out->addAction("Take Over OBS Program", []() { ENGINE->takeOverProgram(); });
 
 	QMenu *tools = menuBar()->addMenu("&Automation");
@@ -873,6 +898,26 @@ QWidget *OpenMixWindow::buildBottomBar()
 	});
 	QPushButton *mv = mk("Multiview");
 	connect(mv, &QPushButton::clicked, this, [this]() { openProjector("multiview", -1); });
+	QPushButton *mon = mk("Monitor");
+	mon->setToolTip("Monitor wall: every mix, overlay channel, output and input at once, with "
+			"audio meters and headphone listen. Right-click for more walls.");
+	mon->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(mon, &QPushButton::clicked, this, []() {
+		FUNCTIONS.execute("OpenMonitor");
+	});
+	connect(mon, &QPushButton::customContextMenuRequested, this, [mon](const QPoint &p) {
+		QMenu m;
+		m.addAction("New monitor wall (window)", []() { MONITORS->open(-1); });
+		QList<QScreen *> screens = QGuiApplication::screens();
+		for (int i = 0; i < screens.size(); i++)
+			m.addAction(QStringLiteral("New monitor wall, fullscreen on screen %1 (%2)")
+					    .arg(i + 1)
+					    .arg(screens[i]->name()),
+				    [i]() { MONITORS->open(i); });
+		m.addSeparator();
+		m.addAction("Headphones off", []() { AUDIOMON->off(); });
+		m.exec(mon->mapToGlobal(p));
+	});
 	QPushButton *trig = mk("Triggers");
 	connect(trig, &QPushButton::clicked, this, &OpenMixWindow::showTriggers);
 	QPushButton *settings = mk("Settings");

@@ -23,7 +23,7 @@ Blackmagic SDI.
  ┌1 Camera 1┐┌2 Camera 2┐┌3 NDI Guest┐┌4 Lower 3rd┐ …            │ MASTER │ mixer │
  │▒▒▒▒▒▒▒▒▒▒││▒▒▒▒▒▒▒▒▒▒││▒▒▒▒▒▒▒▒▒▒▒││▒▒▒▒▒▒▒▒▒▒▒│              │  ▮▮    │ ▮ ▮ ▮ │
  │✕ QuickPlay Cut Loop Audio  Overlay 1 2 3 4 │                   │        │       │
- [Add Input] [Record] [External] [Stream] [Virtual Cam] [Multiview] [Triggers] … FPS  12:00:00
+ [Add Input] [Record] [External] [Stream] [Virtual Cam] [Multiview] [Monitor] [Triggers] … 12:00:00
 ```
 
 ## Features
@@ -48,6 +48,8 @@ Blackmagic SDI.
 | **SRT / RTMP / RTMPS / RIST per output** | ✅ Each stream output has its own encoder: hardware (Apple VideoToolbox, NVENC, QSV, AMF) or x264, **CBR** / VBR / ABR / CRF / CQP, bitrate, max bitrate, VBV buffer, keyframe interval (GOP), profile, preset, tune, B-frames, output resolution, audio codec and bitrate, plus any raw encoder option. SRT caller / listener / rendezvous, latency, AES-128/192/256 passphrase and stream ID. Auto-reconnect. Live bitrate and dropped-frame stats |
 | **Record each output** / MultiCorder | ✅ Every output (SDI, HDMI / display, NDI, stream) can record itself: exactly its feed and overlays, to its own file, with its own audio tracks (any buses) and encoder settings, or re-using the stream's encoding at no extra CPU. Start it per output, automatically with the output, or all at once with **MultiCorder**. A stream's recording keeps going if the stream drops (a local backup). Recorder outputs record any feed to MKV, MOV, MP4, TS or FLV; `{name} {date} {time}` in the file name |
 | Multiview | ✅ Fullscreen on any screen, or as an output feed |
+| **Monitor wall: every source and mix at once** | ✅ **Monitor** button (or Outputs → Monitor Wall, Ctrl+M). "Everything" shows Program, Preview, clean Program, Overlays only, **each overlay channel on its own**, **every output exactly as it goes out** (its feed and overlay channels), and every input, optionally also OBS scenes and sources. Tiles show tally (red live, green preview, orange overlay), LIVE / REC / ERROR for outputs, and an audio meter. Right-click a tile to put any source or mix in it; layouts 1×1 to 6×6, 8×4, 1 large + 5, 2 large + 8, 1 large + 12. Double-click enlarges a tile. Open as many walls as you like, windowed or fullscreen on any screen; they reopen at the next start |
+| **Headphones: listen to any bus, solo any input** | ✅ The 🎧 button on a tile, the bus buttons under the wall (M, A–E, each with a meter), or Outputs → Headphones. A bus is heard exactly as it is sent; an input is heard **pre-fader (PFL)**, so you can check a source before it goes on air or while it's muted. Pick the headphone device and level under the wall. Functions `HeadphonesListen`, `HeadphonesToggle`, `HeadphonesOff`, `SetHeadphonesVolume`, `OpenMonitor`, `CloseMonitors` |
 | **Triggers** (OnTransitionIn/Out, OnOverlay, OnCompletion…) | ✅ **WHEN** event **IF** conditions **DO** a sequence of actions with delays, see below |
 | Shortcuts | ✅ Shortcut table in the window, plus global OBS hotkeys (and anything OBS can bind) |
 | Web Controller | ✅ `http://<computer>:8088/`, works on phones and tablets |
@@ -227,7 +229,10 @@ checked with test tones: a recorder with buses M + A + B produced three tracks w
 the right tones in each, a stream on bus A carried only bus A, and per-output
 recordings (own encoders, shared stream encoders, MultiCorder, and an HDMI output's
 recording with audio) all wrote correct files. A stream's recording survives the
-stream dropping. It builds cleanly
+stream dropping. The monitor wall was checked with 30 tiles (every mix, overlay
+channel, output and input), source picking, layouts, enlarging, fullscreen and
+restore after restart; headphone listening was checked on the headphone meter for a
+bus and for an input that was off air. It builds cleanly
 with GCC and Clang using the macOS warning set.
 
 Not yet tested here, because the build machine has no hardware or Mac:
@@ -245,6 +250,12 @@ screen, route the Mac's audio output to it (for example, a macOS Multi-Output
 Device). Use a Blackmagic HDMI output when you need embedded audio. The
 display output's own recording does include audio (pick its buses on the
 Recording tab).
+
+Headphones: one thing is heard at a time (like the headphone selector on a desk).
+They use OBS's audio monitoring device, which is OBS-wide: choosing a device under the
+monitor wall also changes it in OBS's Settings → Audio → Advanced. Solo is pre-fader
+(after the source's own filters). Actual sound playback was not heard on the build machine (it has no
+sound card), only metered.
 
 Audio buses: OBS has six audio tracks, so OpenMix offers Master plus buses A–E
 (vMix has A–G). Buses have meters but no fader of their own (OBS has no per-track

@@ -116,6 +116,24 @@ obs_source_t *OpenMixEngine::createPrivateTransition(const QString &type, const 
 /* ------------------------------------------------------------------ */
 /* lifecycle                                                          */
 
+/* Remove every item of a scene. Items are released while the scene is locked, and releasing
+ * needs the graphics context; a display rendering the same scene holds the graphics context and
+ * then waits for the scene lock. Take the graphics context first so both go in the same order. */
+static void clearScene(obs_scene_t *scene)
+{
+	if (!scene)
+		return;
+	obs_enter_graphics();
+	obs_scene_enum_items(
+		scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	obs_leave_graphics();
+}
+
 void OpenMixEngine::initialize()
 {
 	if (m_initialized)
@@ -129,13 +147,7 @@ void OpenMixEngine::initialize()
 	if (existing && obs_scene_from_source(existing)) {
 		m_master = obs_scene_from_source(existing);
 		/* wipe whatever OBS restored - we rebuild every item ourselves */
-		obs_scene_enum_items(
-			m_master,
-			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-				obs_sceneitem_remove(item);
-				return true;
-			},
-			nullptr);
+		clearScene(m_master);
 	} else {
 		OBSSceneAutoRelease s = obs_scene_create(kMasterName);
 		m_master = s.Get();
@@ -302,13 +314,7 @@ void OpenMixEngine::showTransitionSlot(int i)
 
 void OpenMixEngine::populateCustomMix(CustomMix &mix)
 {
-	obs_scene_enum_items(
-		mix.scene,
-		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-			obs_sceneitem_remove(item);
-			return true;
-		},
-		nullptr);
+	clearScene(mix.scene);
 	for (auto &t : mix.trans)
 		t = nullptr;
 
@@ -379,13 +385,7 @@ void OpenMixEngine::releaseCustomMix(const QString &id)
 	auto it = m_mixes.find(id);
 	if (it == m_mixes.end())
 		return;
-	obs_scene_enum_items(
-		it->scene,
-		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-			obs_sceneitem_remove(item);
-			return true;
-		},
-		nullptr);
+	clearScene(it->scene);
 	m_mixes.erase(it);
 }
 
@@ -435,13 +435,7 @@ void OpenMixEngine::shutdown()
 
 	m_mvLabels.clear();
 	if (m_master) {
-		obs_scene_enum_items(
-			m_master,
-			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-				obs_sceneitem_remove(item);
-				return true;
-			},
-			nullptr);
+		clearScene(m_master);
 	}
 	m_master = nullptr;
 	m_clean = nullptr;
@@ -601,13 +595,7 @@ void OpenMixEngine::detachInputRuntime(Input *in)
 		obs_sceneitem_remove(in->busItem);
 	in->busItem = nullptr;
 	if (in->scene) {
-		obs_scene_enum_items(
-			in->scene,
-			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-				obs_sceneitem_remove(item);
-				return true;
-			},
-			nullptr);
+		clearScene(in->scene);
 	}
 	in->mainItem = nullptr;
 	for (auto &l : in->layers)
@@ -1570,13 +1558,7 @@ void OpenMixEngine::rebuildMultiview()
 {
 	if (!m_multiview)
 		return;
-	obs_scene_enum_items(
-		m_multiview,
-		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
-			obs_sceneitem_remove(item);
-			return true;
-		},
-		nullptr);
+	clearScene(m_multiview);
 	m_mvLabels.clear();
 
 	uint32_t cx, cy;

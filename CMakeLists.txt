@@ -48,6 +48,8 @@ target_sources(
     src/functions.hpp
     src/outputs.cpp
     src/outputs.hpp
+    src/audio-monitor.cpp
+    src/audio-monitor.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp
@@ -63,6 +65,8 @@ target_sources(
     src/ui/main-window.hpp
     src/ui/dialogs.cpp
     src/ui/dialogs.hpp
+    src/ui/monitor-window.cpp
+    src/ui/monitor-window.hpp
     src/ui/flow-layout.hpp
 )
 

@@ -120,6 +120,12 @@ public:
 	void load(obs_data_t *data);
 	void shutdown();
 
+	/* The picture for a feed: program, clean, preview, overlays, overlay:<n>, multiview,
+	 * input:<key>, obs:<uuid> or output:<id> (what that output carries), with an overlay
+	 * mask (-1 = the feed's default). mixId names the private mix used when one is needed;
+	 * release it with ENGINE->releaseCustomMix(mixId). */
+	OBSSource resolveFeed(const QString &mixId, const QString &feed, int overlayMask);
+
 	/* overlay mask actually in effect for an output (resolves -1) */
 	uint32_t effectiveOverlayMask(const ExternalOutput *o) const;
 	static uint32_t defaultOverlayMask(const QString &feed);

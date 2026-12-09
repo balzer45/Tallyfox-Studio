@@ -25,6 +25,8 @@
 #include "settings.hpp"
 #include "ui/main-window.hpp"
 #include "ui/dialogs.hpp"
+#include "ui/monitor-window.hpp"
+#include "audio-monitor.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -120,6 +122,8 @@ static void afterCollectionLoaded()
 				ENGINE->takeOverProgram();
 		});
 	}
+	/* monitor walls and headphones from last time */
+	MONITORS->restore();
 }
 
 static void frontendEvent(enum obs_frontend_event event, void *)
@@ -137,6 +141,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
 		if (g_autosave)
 			g_autosave->stop();
+		MONITORS->collectionCleanup();
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		ENGINE->shutdown();
@@ -145,6 +150,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		g_exiting = true;
 		if (g_autosave)
 			g_autosave->stop();
+		MONITORS->closeAll();
 		if (g_window) {
 			OpenMixSettings::get().windowGeometry = g_window->saveGeometry();
 			OpenMixSettings::get().save();
@@ -200,6 +206,7 @@ static void procFunction(void *, calldata_t *cd)
 
 bool obs_module_load(void)
 {
+	AudioMonitor::registerSourceType();
 	obs_log(LOG_INFO, "OpenMix Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();
 
@@ -207,6 +214,7 @@ bool obs_module_load(void)
 	ENGINE;
 	OUTPUTS;
 	TRIGGERS;
+	AUDIOMON;
 	(void)FUNCTIONS;
 	API_SERVER;
 
@@ -224,6 +232,9 @@ bool obs_module_load(void)
 	QObject::connect(TRIGGERS, &TriggerManager::triggersChanged, scheduleSave);
 	QObject::connect(OUTPUTS, &ExternalOutputManager::outputsChanged, scheduleSave);
 	QObject::connect(SHORTCUTS, &ShortcutManager::changed, scheduleSave);
+	/* a listened-to input may have been removed or rebuilt */
+	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, AUDIOMON, &AudioMonitor::reapply);
+	QObject::connect(ENGINE, &OpenMixEngine::inputUpdated, AUDIOMON, &AudioMonitor::reapply);
 
 	obs_frontend_add_tools_menu_item("OpenMix Studio", [](void *) { showWindow(); }, nullptr);
 	obs_frontend_add_event_callback(frontendEvent, nullptr);
@@ -246,6 +257,8 @@ void obs_module_unload(void)
 	delete g_autosave;
 	g_autosave = nullptr;
 	releaseNdiBrowser();
+	MonitorManager::destroyInstance();
+	AudioMonitor::destroyInstance();
 	ApiServer::destroyInstance();
 	TriggerManager::destroyInstance();
 	ExternalOutputManager::destroyInstance();

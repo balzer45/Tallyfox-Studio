@@ -104,6 +104,14 @@ QString ExternalOutputManager::feedLabel(const QString &feed)
 		return "Multiview";
 	if (feed == "overlays")
 		return "Overlays only (key/fill)";
+	if (feed.startsWith("overlay:"))
+		return QStringLiteral("Overlay %1 only").arg(feed.mid(8).toInt() + 1);
+	if (feed.startsWith("output:")) {
+		for (int i = 0; i < OUTPUTS->count(); i++)
+			if (OUTPUTS->at(i)->id == feed.mid(7))
+				return QStringLiteral("Output %1: %2").arg(i + 1).arg(OUTPUTS->at(i)->name);
+		return QStringLiteral("(missing output)");
+	}
 	if (feed.startsWith("input:")) {
 		QString key = feed.mid(6);
 		int idx = ENGINE->indexOf(key);
@@ -636,11 +644,32 @@ void ExternalOutputManager::remove(const QString &id)
 
 OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 {
+	return resolveFeed(o->id, o->feed, o->overlayMask);
+}
+
+OBSSource ExternalOutputManager::resolveFeed(const QString &mixId, const QString &feedIn, int overlayMask)
+{
 	if (!ENGINE->isInitialized())
 		return nullptr;
-	const QString &feed = o->feed;
+	QString feed = feedIn;
+	/* "output:<id>": exactly what that output carries (its feed and overlay channels) */
+	if (feed.startsWith("output:")) {
+		ExternalOutput *o = byId(feed.mid(7));
+		if (!o || o->feed.startsWith("output:")) {
+			ENGINE->releaseCustomMix(mixId);
+			return nullptr;
+		}
+		feed = o->feed;
+		overlayMask = o->overlayMask;
+	}
+	/* "overlay:<n>": one overlay channel on its own (transparent elsewhere) */
+	if (feed.startsWith("overlay:")) {
+		int ch = feed.mid(8).toInt();
+		feed = "overlays";
+		overlayMask = (ch >= 0 && ch < 31) ? (int)(1u << ch) : 0;
+	}
 	if (feed == "multiview") {
-		ENGINE->releaseCustomMix(o->id);
+		ENGINE->releaseCustomMix(mixId);
 		return ENGINE->multiviewSource();
 	}
 
@@ -656,8 +685,8 @@ OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 	else
 		base = "program";
 
-	uint32_t mask = o->overlayMask < 0 ? defaultOverlayMask(feed) : (uint32_t)o->overlayMask;
-	if (feed == "clean" && o->overlayMask < 0)
+	uint32_t mask = overlayMask < 0 ? defaultOverlayMask(feed) : (uint32_t)overlayMask;
+	if (feed == "clean" && overlayMask < 0)
 		mask = 0;
 	uint32_t all = ENGINE->allOverlaysMask();
 	mask &= all;
@@ -674,23 +703,23 @@ OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 		Input *in = ENGINE->inputByKey(base.mid(6));
 		direct = in ? in->sceneSource() : nullptr;
 		if (!in) {
-			ENGINE->releaseCustomMix(o->id);
+			ENGINE->releaseCustomMix(mixId);
 			return nullptr;
 		}
 	} else if (base.startsWith("obs:") && mask == 0) {
 		OBSSourceAutoRelease s = obs_get_source_by_uuid(base.mid(4).toUtf8().constData());
 		if (!s) {
-			ENGINE->releaseCustomMix(o->id);
+			ENGINE->releaseCustomMix(mixId);
 			return nullptr;
 		}
 		if (obs_scene_from_source(s))
 			direct = s.Get();
 	}
 	if (direct) {
-		ENGINE->releaseCustomMix(o->id);
+		ENGINE->releaseCustomMix(mixId);
 		return direct;
 	}
-	return ENGINE->customMix(o->id, base, mask);
+	return ENGINE->customMix(mixId, base, mask);
 }
 
 void ExternalOutputManager::setFeed(const QString &id, const QString &feed)
