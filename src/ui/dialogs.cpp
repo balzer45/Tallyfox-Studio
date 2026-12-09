@@ -2796,7 +2796,12 @@ CompanionDialog::CompanionDialog(QWidget *parent) : QDialog(parent)
 			"button with the URL. The built-in web controller (http://%1:%2/) also has a button for "
 			"every trigger.<br>Numbers follow the Triggers list (#1, #2…); a trigger's name works too "
 			"and does not change when triggers are reordered. TriggerOn / TriggerOff / TriggerToggle "
-			"take the same Value to arm or disarm a trigger.")
+			"take the same Value to arm or disarm a trigger.<br>"
+			"<b>Feedbacks:</b> the vMix module's own feedbacks work (tally, overlays 1–8, audio, "
+			"FTB, recording, streaming, outputs). For per-output and per-overlay states, tick "
+			"<b>Input Title Variables by name</b> in the vMix connection and check variables such as "
+			"<tt>$(vmix:input_omstatus_layer_out1_titletext)</tt> = LIVE with Companion's "
+			"<i>Variable: Check value</i> feedback. The README lists every field.")
 			.arg(host.toHtmlEscaped())
 			.arg(port),
 		this);

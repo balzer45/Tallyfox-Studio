@@ -996,18 +996,30 @@ void OpenMixEngine::transition(int button)
 	swapAfterTransition(pv->key);
 }
 
-void OpenMixEngine::transitionWith(const QString &type, int durationMs)
+void OpenMixEngine::transitionWith(const QString &type, int durationMs, obs_data_t *settings)
 {
 	if (m_tbarActive)
 		return;
 	Input *pv = inputByKey(m_previewKey);
 	if (!pv || m_previewKey == m_programKey)
 		return;
-	/* use a button slot if one already has this effect, else the ad-hoc slot */
+	/* use a button slot if one already has this effect, else the ad-hoc slot;
+	 * a variant with its own settings always uses the ad-hoc slot */
 	int slot = kTransitionButtons;
-	for (int i = 0; i < kTransitionButtons; i++)
-		if (m_transitions[i].type == type)
-			slot = i;
+	if (!settings)
+		for (int i = 0; i < kTransitionButtons; i++)
+			if (m_transitions[i].type == type)
+				slot = i;
+	if (settings && slot == m_activeSlot && isTransitioning())
+		return; /* do not restyle a transition that is running */
+	if (settings) {
+		TransitionSlot &adhoc = m_transitions[kTransitionButtons];
+		if (adhoc.type != type) {
+			adhoc.type = type;
+			rebuildTransitionSource(kTransitionButtons);
+		}
+		obs_source_update(adhoc.source, settings);
+	}
 	startTransition(slot, type, durationMs, pv->sceneSource());
 	swapAfterTransition(pv->key);
 }
@@ -1223,6 +1235,7 @@ void OpenMixEngine::overlayIn(int ch, const QString &key)
 	OverlayChannel &o = m_overlays[ch];
 	QString previous = o.inputKey;
 	o.inputKey = key;
+	o.lastInputKey = key;
 	if (o.durationMs <= 0 || o.type == "cut_transition")
 		obs_transition_set(o.source, in->sceneSource());
 	else

@@ -9,6 +9,9 @@
 #include "outputs.hpp"
 #include "plugin-support.h"
 #include "web-controller.hpp"
+#include "calls.hpp"
+#include <QDateTime>
+#include <QMap>
 
 #include <obs-frontend-api.h>
 #include <QUrl>
@@ -88,6 +91,8 @@ ApiServer::ApiServer()
 #endif
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ApiServer::onTally);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ApiServer::onTally);
+	connect(&m_stateTimer, &QTimer::timeout, this, &ApiServer::onTally);
+	m_stateTimer.start(200);
 }
 
 ApiServer::~ApiServer()
@@ -383,8 +388,144 @@ static QString boolStr(bool b)
 	return b ? "True" : "False";
 }
 
+/* vMix effect names, so the Companion module's transition feedbacks match */
+static QString vmixEffectName(const QString &type)
+{
+	if (type == "cut_transition")
+		return "Cut";
+	if (type == "fade_transition")
+		return "Fade";
+	if (type == "swipe_transition")
+		return "Merge";
+	if (type == "slide_transition")
+		return "Slide";
+	if (type == "wipe_transition")
+		return "Wipe";
+	if (type == "obs_stinger_transition")
+		return "Stinger1";
+	if (type == "fade_to_color_transition")
+		return "FadeToColour";
+	return OpenMixEngine::transitionDisplayName(type);
+}
+
+/* main thread only: when the OBS recording started (0 = not recording) */
+static qint64 s_recStartMs = 0;
+
+static void updateRecordingClock()
+{
+	bool rec = obs_frontend_recording_active();
+	if (rec && !s_recStartMs)
+		s_recStartMs = QDateTime::currentMSecsSinceEpoch();
+	else if (!rec)
+		s_recStartMs = 0;
+}
+
+static QString outputState(ExternalOutput *o)
+{
+	if (OUTPUTS->isReconnecting(o->id))
+		return "RECONNECTING";
+	if (OUTPUTS->isActive(o->id))
+		return "LIVE";
+	if (!o->lastError.isEmpty())
+		return "ERROR";
+	return "OFF";
+}
+
+/* vMix numbers fullscreen and external outputs separately */
+static QString vmixOutputType(const ExternalOutput *o)
+{
+	return o->kind == "display" ? QStringLiteral("fullscreen") : QStringLiteral("output");
+}
+
+static int vmixOutputNumber(int index)
+{
+	ExternalOutput *o = OUTPUTS->at(index);
+	int n = 0;
+	for (int i = 0; i <= index; i++)
+		if (vmixOutputType(OUTPUTS->at(i)) == vmixOutputType(o))
+			n++;
+	return n;
+}
+
+/* return feed's picture as a vMix call video source */
+static QString callVideoSourceName(const QString &feed)
+{
+	if (feed == "program")
+		return "Output1";
+	if (feed == "clean")
+		return "Output2";
+	if (feed == "preview")
+		return "Output3";
+	if (feed == "multiview")
+		return "Output4";
+	return "None";
+}
+
+static QString busAudioName(int bus)
+{
+	return bus == 0 ? QStringLiteral("Master") : QStringLiteral("Bus") + OpenMixEngine::busName(bus);
+}
+
+/* Status text fields of the "OMStatus" pseudo-input: readable in Companion as
+ * $(vmix:input_omstatus_layer_<field>_titletext) with "Input Title Variables by name" ticked. */
+static QList<QPair<QString, QString>> statusFields()
+{
+	auto *e = ENGINE;
+	QList<QPair<QString, QString>> f;
+	auto title = [e](const QString &key) {
+		Input *in = key.isEmpty() ? nullptr : e->inputByKey(key);
+		return in ? in->title : QString();
+	};
+	f << qMakePair(QStringLiteral("program"), title(e->programKey()));
+	f << qMakePair(QStringLiteral("preview"), title(e->previewKey()));
+	f << qMakePair(QStringLiteral("ftb"), QString(e->isFadedToBlack() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("transitioning"), QString(e->isTransitioning() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("rec"), QString(obs_frontend_recording_active() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("rectime"), QString::number(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0));
+	f << qMakePair(QStringLiteral("stream"), QString(obs_frontend_streaming_active() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("vcam"), QString(obs_frontend_virtualcam_active() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("multicorder"), QString(OUTPUTS->multiCorderActive() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("external"), QString(OUTPUTS->anyActive() ? "ON" : "OFF"));
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		QString n = QString::number(i + 1);
+		f << qMakePair("out" + n, outputState(o));
+		f << qMakePair("out" + n + "name", o->name);
+		f << qMakePair("out" + n + "feed", ExternalOutputManager::feedLabel(o->feed));
+		f << qMakePair("out" + n + "rec", QString(OUTPUTS->isRecording(o->id) ? "ON" : "OFF"));
+		f << qMakePair("out" + n + "status", OUTPUTS->statusText(o->id));
+	}
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		QString n = QString::number(ch + 1);
+		const OverlayChannel &oc = e->overlay(ch);
+		bool used = ch < e->overlayChannelCount();
+		QString t = used ? title(oc.inputKey) : QString();
+		f << qMakePair("ov" + n, t.isEmpty() ? QStringLiteral("OFF") : t);
+		f << qMakePair("ov" + n + "on", QString(t.isEmpty() ? "OFF" : "ON"));
+		f << qMakePair("ov" + n + "pos", QString(oc.pip ? "PIP" : "FULLSCREEN"));
+		f << qMakePair("ov" + n + "last", title(oc.lastInputKey));
+	}
+	for (int i = 0; i < kTransitionButtons; i++) {
+		TransitionSlot &t = e->transitionSlot(i);
+		QString n = QString::number(i + 1);
+		f << qMakePair("t" + n + "effect", vmixEffectName(t.type));
+		f << qMakePair("t" + n + "dur", QString::number(t.durationMs));
+	}
+	int callNo = 0;
+	for (int i = 0; i < e->inputCount(); i++) {
+		Input *in = e->inputAt(i);
+		if (!Calls::isCall(in))
+			continue;
+		QString n = QString::number(++callNo);
+		f << qMakePair("call" + n, in->title);
+		f << qMakePair("call" + n + "return", Calls::returnStatus(in->key));
+	}
+	return f;
+}
+
 QString ApiServer::stateXml()
 {
+	updateRecordingClock();
 	auto *e = ENGINE;
 	QString x;
 	x.reserve(4096);
@@ -402,7 +543,7 @@ QString ApiServer::stateXml()
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"0\">")
 			     .arg(in->key)
 			     .arg(i + 1)
-			     .arg(inputTypeName(in))
+			     .arg(Calls::isCall(in) ? QStringLiteral("VideoCall") : inputTypeName(in))
 			     .arg(esc(in->title))
 			     .arg(mediaStateName(ms))
 			     .arg(pos)
@@ -414,6 +555,18 @@ QString ApiServer::stateXml()
 			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4)
 			     .arg(OpenMixEngine::busMaskString(in->audioBuses))
 			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)));
+		if (Calls::isCall(in)) {
+			/* vMix call attributes go before the closing '>' */
+			Calls::Info ci = Calls::info(in);
+			ExternalOutput *ro = ci.returnOutput.isEmpty() ? nullptr : OUTPUTS->byId(ci.returnOutput);
+			QString call = QStringLiteral(" callPassword=\"%1\" callConnected=\"%2\" callVideoSource=\"%3\" callAudioSource=\"%4\">")
+					       .arg(esc(ci.password), boolStr(ro && OUTPUTS->isActive(ro->id)),
+						    ro ? callVideoSourceName(ro->feed) : QStringLiteral("None"),
+						    ro ? busAudioName((int)obs_data_get_int(ro->settings, "audio_bus"))
+						       : QStringLiteral("Master"));
+			x.chop(1);
+			x += call;
+		}
 		x += esc(in->title);
 		for (int l = 0; l < kMaxLayers; l++) {
 			const InputLayer &L = in->layers[l];
@@ -426,6 +579,17 @@ QString ApiServer::stateXml()
 		if (obs_data_has_user_value(s, "text"))
 			x += QStringLiteral("<text index=\"0\" name=\"Text\">%1</text>")
 				     .arg(esc(QString::fromUtf8(obs_data_get_string(s, "text"))));
+		x += "</input>";
+	}
+	{
+		/* OpenMix status, as the text fields of a title input (never on air, not in TALLY) */
+		const int n = e->inputCount() + 1;
+		x += QStringLiteral("<input key=\"openmix-status\" number=\"%1\" type=\"GT\" title=\"OMStatus\" "
+				    "shortTitle=\"OMStatus\" state=\"Paused\" position=\"0\" duration=\"0\" loop=\"False\">OMStatus")
+			     .arg(n);
+		int idx = 0;
+		for (auto &fv : statusFields())
+			x += QStringLiteral("<text index=\"%1\" name=\"%2\">%3</text>").arg(idx++).arg(fv.first, esc(fv.second));
 		x += "</input>";
 	}
 	x += "</inputs><overlays>";
@@ -451,15 +615,32 @@ QString ApiServer::stateXml()
 		TransitionSlot &t = e->transitionSlot(i);
 		x += QStringLiteral("<transition number=\"%1\" effect=\"%2\" duration=\"%3\"/>")
 			     .arg(i + 1)
-			     .arg(esc(OpenMixEngine::transitionDisplayName(t.type)))
+			     .arg(esc(vmixEffectName(t.type)))
 			     .arg(t.durationMs);
 	}
 	x += "</transitions>";
-	x += QStringLiteral("<recording>%1</recording><external>%2</external><streaming>%3</streaming>")
-		     .arg(boolStr(obs_frontend_recording_active()))
-		     .arg(boolStr(OUTPUTS->anyActive()))
-		     .arg(boolStr(obs_frontend_streaming_active()));
+	{
+		QStringList ch;
+		bool anyStream = obs_frontend_streaming_active();
+		ch << QStringLiteral(" channel1=\"%1\"").arg(boolStr(anyStream));
+		int c = 2;
+		for (int i = 0; i < OUTPUTS->count() && c <= 5; i++) {
+			ExternalOutput *o = OUTPUTS->at(i);
+			if (o->kind != "stream")
+				continue;
+			bool on = OUTPUTS->isActive(o->id);
+			anyStream = anyStream || on;
+			ch << QStringLiteral(" channel%1=\"%2\"").arg(c++).arg(boolStr(on));
+		}
+		x += QStringLiteral("<recording duration=\"%1\">%2</recording><external>%3</external><streaming%4>%5</streaming>")
+			     .arg(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0)
+			     .arg(boolStr(obs_frontend_recording_active()))
+			     .arg(boolStr(OUTPUTS->anyActive()))
+			     .arg(ch.join(QString()))
+			     .arg(boolStr(anyStream));
+	}
 	x += "<outputs>";
+	bool fullscreenOn = false;
 	for (int i = 0; i < OUTPUTS->count(); i++) {
 		ExternalOutput *o = OUTPUTS->at(i);
 		QStringList ov;
@@ -467,11 +648,31 @@ QString ApiServer::stateXml()
 		for (int ch = 0; ch < e->overlayChannelCount(); ch++)
 			if (mask & (1u << ch))
 				ov << QString::number(ch + 1);
-		x += QStringLiteral("<output number=\"%1\" name=\"%2\" type=\"%3\" feed=\"%4\" overlays=\"%5\" "
-				    "active=\"%6\" kbps=\"%7\" status=\"%8\" audio=\"%9\" recording=\"%10\" recordingStatus=\"%11\"/>")
-			     .arg(i + 1)
+		const bool active = OUTPUTS->isActive(o->id);
+		if (o->kind == "display" && active)
+			fullscreenOn = true;
+		/* vMix fields (type/number/source/inputNumber/ndi/srt) first, OpenMix extras after */
+		QString source = "Output", inputNumber;
+		if (o->feed == "preview")
+			source = "Preview";
+		else if (o->feed == "multiview")
+			source = "MultiView";
+		else if (o->feed.startsWith("input:")) {
+			source = "Input";
+			inputNumber = QString::number(e->indexOf(o->feed.mid(6)) + 1);
+		}
+		const bool srt = o->kind == "stream" &&
+				 QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).compare("srt", Qt::CaseInsensitive) == 0;
+		x += QStringLiteral("<output type=\"%1\" number=\"%2\" source=\"%3\"%4 ndi=\"%5\" srt=\"%6\" index=\"%7\" ")
+			     .arg(vmixOutputType(o))
+			     .arg(vmixOutputNumber(i))
+			     .arg(source, inputNumber.isEmpty() ? QString() : QStringLiteral(" inputNumber=\"%1\"").arg(inputNumber),
+				  boolStr(o->kind == "ndi"), boolStr(srt))
+			     .arg(i + 1);
+		x += QStringLiteral("name=\"%1\" kind=\"%2\" feed=\"%3\" overlays=\"%4\" "
+				    "active=\"%5\" state=\"%12\" kbps=\"%6\" status=\"%7\" audio=\"%8\" recording=\"%9\" recordingStatus=\"%10\" id=\"%11\"/>")
 			     .arg(esc(o->name), esc(o->kind), esc(ExternalOutputManager::feedLabel(o->feed)),
-				  ov.join('+'), boolStr(OUTPUTS->isActive(o->id)))
+				  ov.join('+'), boolStr(active))
 			     .arg(qRound(o->kbps))
 			     .arg(esc(OUTPUTS->statusText(o->id)))
 			     .arg(ExternalOutputManager::supportsAudio(o->kind)
@@ -481,11 +682,11 @@ QString ApiServer::stateXml()
 							    : 1u << obs_data_get_int(o->settings, "audio_bus"))
 					  : QString())
 			     .arg(boolStr(OUTPUTS->isRecording(o->id)))
-			     .arg(esc(OUTPUTS->recordingStatusText(o->id)));
+			     .arg(esc(OUTPUTS->recordingStatusText(o->id)), esc(o->id), outputState(o));
 	}
 	x += "</outputs>";
-	x += QStringLiteral("<playList>False</playList><multiCorder>%1</multiCorder><fullscreen>False</fullscreen>")
-		     .arg(boolStr(OUTPUTS->multiCorderActive()));
+	x += QStringLiteral("<playList>False</playList><multiCorder>%1</multiCorder><fullscreen>%2</fullscreen>")
+		     .arg(boolStr(OUTPUTS->multiCorderActive()), boolStr(fullscreenOn));
 	x += "<audio>";
 	for (int b = 0; b < kAudioBuses; b++) {
 		auto lv = ENGINE->busLevels(b);
@@ -567,6 +768,70 @@ void ApiServer::onTally()
 		}
 	}
 	m_lastOverlays = ovs;
+
+	/* everything else the vMix ACTS feed carries: send what changed */
+	QMap<QString, QString> acts = actsSnapshot();
+	for (auto it = acts.constBegin(); it != acts.constEnd(); ++it) {
+		auto old = m_lastActs.constFind(it.key());
+		if (old == m_lastActs.constEnd() || old.value() != it.value())
+			pushAct(it.key() + " " + it.value());
+	}
+	m_lastActs = acts;
+}
+
+QMap<QString, QString> ApiServer::actsSnapshot()
+{
+	updateRecordingClock();
+	auto *e = ENGINE;
+	QMap<QString, QString> a;
+	auto b = [](bool v) { return v ? QStringLiteral("1") : QStringLiteral("0"); };
+	for (int i = 0; i < e->inputCount(); i++) {
+		Input *in = e->inputAt(i);
+		const QString n = QString::number(i + 1);
+		a["InputPlaying " + n] = b(obs_source_media_get_state(in->source) == OBS_MEDIA_STATE_PLAYING);
+		a["InputVolume " + n] = QString::number(e->volumePercent(in->key) / 100.0, 'f', 2);
+		a["InputAudio " + n] = b(!e->isMuted(in->key));
+		a["InputAudioAuto " + n] = b(!in->audioAlwaysOn);
+		a["InputSolo " + n] = b(AUDIOMON->isListening("input:" + in->key));
+		for (int bus = 0; bus < kAudioBuses; bus++)
+			a[(bus == 0 ? QStringLiteral("InputMasterAudio ")
+				    : QStringLiteral("InputBus%1Audio ").arg(OpenMixEngine::busName(bus))) +
+			  n] = b(in->audioBuses & (1u << bus));
+		if (Calls::isCall(in)) {
+			Calls::Info ci = Calls::info(in);
+			ExternalOutput *ro = ci.returnOutput.isEmpty() ? nullptr : OUTPUTS->byId(ci.returnOutput);
+			if (ro) {
+				a["VideoCallAudioSource" + busAudioName((int)obs_data_get_int(ro->settings, "audio_bus")) + " " + n] = "1";
+				QString v = callVideoSourceName(ro->feed);
+				if (v != "None")
+					a["VideoCallSource" + v + " " + n] = "1";
+			}
+		}
+	}
+	a["MasterVolume"] = "1";
+	a["MasterAudio"] = "1";
+	a["MasterHeadphones"] = QString::number(AUDIOMON->volume(), 'f', 2);
+	for (int bus = 1; bus < kAudioBuses; bus++) {
+		const QString name = "Bus" + OpenMixEngine::busName(bus);
+		a[name + "Volume"] = "1";
+		a[name + "Audio"] = "1";
+		a[name + "Solo"] = b(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(bus)));
+	}
+	bool fullscreen = false;
+	bool streaming = obs_frontend_streaming_active();
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		bool on = OUTPUTS->isActive(o->id);
+		fullscreen = fullscreen || (o->kind == "display" && on);
+		streaming = streaming || (o->kind == "stream" && on);
+	}
+	a["FadeToBlack"] = b(e->isFadedToBlack());
+	a["Recording"] = b(obs_frontend_recording_active());
+	a["Streaming"] = b(streaming);
+	a["External"] = b(OUTPUTS->anyActive());
+	a["MultiCorder"] = b(OUTPUTS->multiCorderActive());
+	a["Fullscreen"] = b(fullscreen);
+	return a;
 }
 
 void ApiServer::pushTally()
@@ -735,6 +1000,26 @@ std::string ApiServer::handleTcpLine(Client &client, const std::string &lineIn, 
 			return cmd.toStdString() + " OK ACTS\r\n";
 		}
 		return cmd.toStdString() + " ER Unknown subscription\r\n";
+	}
+	if (cmd == "ACTS") {
+		/* "ACTS BusASolo" or "ACTS InputVolume 3": the current value(s), as vMix answers */
+		QString name = rest.section(' ', 0, 0);
+		QString input = rest.section(' ', 1, 1);
+		std::string out = runOnMain([name, input]() {
+			std::string r;
+			QMap<QString, QString> a = ApiServer::actsSnapshot();
+			for (auto it = a.constBegin(); it != a.constEnd(); ++it) {
+				if (it.key().section(' ', 0, 0).compare(name, Qt::CaseInsensitive) != 0)
+					continue;
+				if (!input.isEmpty() && it.key().section(' ', 1, 1) != input)
+					continue;
+				r += ("ACTS OK " + it.key() + " " + it.value() + "\r\n").toStdString();
+			}
+			return r;
+		});
+		if (out.empty())
+			return "ACTS ER Unknown or unsupported activator\r\n";
+		return out;
 	}
 	if (cmd == "FUNCTION") {
 		QString name = rest.section(' ', 0, 0);

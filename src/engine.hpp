@@ -84,6 +84,7 @@ struct OverlayChannel {
 	obs_sceneitem_t *item = nullptr;
 	obs_sceneitem_t *ovItem = nullptr; /* in overlays-only scene */
 	QString inputKey; /* currently shown input, empty if none */
+	QString lastInputKey; /* the last input shown (for OverlayInputNLast) */
 	/* where the channel sits on the canvas: fullscreen, or a picture-in-picture box
 	 * (normalized, top-left origin; the input is fitted inside keeping its aspect) */
 	bool pip = false;
@@ -149,7 +150,8 @@ public:
 	void cut();                      /* preview -> program, instantly */
 	void cutDirect(const QString &key); /* key straight to program */
 	void transition(int button);     /* 0..3, uses that button's effect */
-	void transitionWith(const QString &type, int durationMs);
+	/* settings (e.g. a slide direction) apply to the ad-hoc transition used for this one */
+	void transitionWith(const QString &type, int durationMs, obs_data_t *settings = nullptr);
 	void quickPlay(const QString &key);
 	bool isTransitioning() const;
 	void setTBar(double position); /* 0..1 manual transition */

@@ -61,7 +61,7 @@ function render(d){
  const pv=txt(d,'preview'),pg=txt(d,'active');
  const ovs=[...d.querySelectorAll('overlays > overlay')].map(o=>o.textContent);
  const box=document.getElementById('inputs');box.innerHTML='';
- d.querySelectorAll('inputs > input').forEach(i=>{const n=i.getAttribute('number');
+ d.querySelectorAll('inputs > input').forEach(i=>{if(i.getAttribute('key')==='openmix-status')return;const n=i.getAttribute('number');
   const el=document.createElement('div');el.className='inp'+(n===pg?' pgm':n===pv?' pvw':'');
   el.innerHTML='<div class="n">'+n+' · '+i.getAttribute('type')+'</div><div class="t"></div><div class="ov"></div>';
   el.querySelector('.t').textContent=i.getAttribute('title');

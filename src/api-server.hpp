@@ -32,6 +32,8 @@
 #include <string>
 #include <obs.hpp>
 #include <QStringList>
+#include <QMap>
+#include <QTimer>
 #include <functional>
 
 class ApiServer : public QObject {
@@ -86,6 +88,7 @@ private:
 	void onTally();
 	void pushTally();
 	void pushAct(const QString &act);
+	static QMap<QString, QString> actsSnapshot();
 	std::string runOnMain(const std::function<std::string()> &fn);
 	static intptr_t openListener(int port, bool localhostOnly, QString &err);
 
@@ -106,6 +109,8 @@ private:
 	QString m_lastTally;
 	QString m_lastProgram, m_lastPreview;
 	QStringList m_lastOverlays;
+	QMap<QString, QString> m_lastActs; /* "InputVolume 3" -> "0.85" */
+	QTimer m_stateTimer; /* polls for state that has no signal (volumes, outputs...) */
 };
 
 #define API_SERVER (ApiServer::instance())

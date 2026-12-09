@@ -169,9 +169,73 @@ http://localhost:8088/functions                     list of every function
 ```
 
 TCP (port 8099): `FUNCTION Cut Input=2`, `XML`, `TALLY`, `SUBSCRIBE TALLY`,
-`SUBSCRIBE ACTS`, `QUIT`.
+`SUBSCRIBE ACTS`, `ACTS <name> [input]` (current value), `QUIT`.
 
 In Bitfocus Companion, add the **vMix** module and point it at this computer.
+
+### Companion feedbacks (tally on every button)
+
+The XML and the `SUBSCRIBE ACTS` feed use vMix's names, so the vMix module's own
+feedbacks work without setup:
+
+| Feedback in the vMix module | Lights when |
+|---|---|
+| Input Preview / Program (tally) | that input is on preview / program, incl. overlays |
+| Overlay - Input on overlay N (1–8) | that input is on overlay channel N |
+| Audio: Input mute, Input on Master / Bus A–E, Audio Follow Video, Solo, Volume level | the input's audio state |
+| Headphones volume, Bus A–E solo | the monitor state |
+| Transition effect / duration (Transition 1–4) | that button's effect and time (Fade, Cut, Slide, Wipe, Merge, Stinger1, FadeToColour) |
+| Fade To Black, Recording, Streaming (+ channels 1–5), External, MultiCorder, Fullscreen | the state is on |
+| Output Status (Fullscreen 1–2, Output 1–4) | that output's picture: Output, Preview, MultiView or Input N |
+| Video Call audio / video source, call connected | the call's return feed |
+| Input playing / loop / position | media inputs |
+
+Streaming channel 1 is OBS's own stream; channels 2–5 are the first four
+OpenMix stream outputs. Fullscreen = any display output running, External = any
+output running. Display outputs are numbered Fullscreen 1, 2…; every other kind
+is Output 1, 2… in list order.
+
+**Per-output, per-overlay and status tallies.** The vMix module has no feedback
+for "is output 5 live", so OpenMix adds a title input named **OMStatus** (last
+in the list, never on air, not in TALLY). Tick **Input Title Variables by name**
+in the vMix connection's options; each field then becomes a Companion variable
+`$(vmix:input_omstatus_layer_<field>_titletext)`. Use Companion's internal
+**Variable: Check value** feedback, e.g. `out3` = `LIVE` → red.
+
+| Field | Values |
+|---|---|
+| `out1`, `out2`… (list order) | `LIVE`, `RECONNECTING`, `ERROR`, `OFF` |
+| `out1rec` / `out1name` / `out1feed` / `out1status` | `ON`/`OFF`, name, feed, status text |
+| `ov1`…`ov8` | title on the channel, or `OFF` |
+| `ov1on` / `ov1pos` / `ov1last` | `ON`/`OFF`, `FULLSCREEN`/`PIP`, last input used |
+| `t1effect`…`t4effect`, `t1dur`… | transition button effect and ms |
+| `program`, `preview` | input titles |
+| `ftb`, `transitioning`, `rec`, `stream`, `vcam`, `multicorder`, `external` | `ON`/`OFF` |
+| `rectime` | seconds recorded |
+| `call1`, `call1return` | call input title, return-feed status |
+
+**Actions worth knowing**
+
+- Overlays 1–8: `OverlayInputNIn/Out/` (toggle), `OverlayInputNLast`,
+  `OverlayInputNZoom` (PIP ↔ fullscreen), `OverlayInputNOff`, `OverlayInputAllOff`.
+- Transitions: `Transition1`–`4`, `Cut`, `Fade`, `Merge`, `Wipe`, `WipeReverse`,
+  `VerticalWipe(Reverse)`, `Slide`, `SlideReverse`, `VerticalSlide(Reverse)`,
+  `BarnDoor`, `RollerDoor`, `Stinger1`, each with `Duration`. Zoom, CrossZoom,
+  Fly, FlyRotate, Cube, CubeZoom and AlphaFade have no OBS equivalent and play
+  as a fade.
+- Audio: `SetVolume`, `SetVolumeFade`, `AudioOn/Off/Audio`, `AudioBusOn/Off`
+  (Value = M, A…E), `AudioAuto` (toggle), `AudioAutoOn/Off`, `Solo`, `SetHeadphonesVolume`.
+- Outputs: `StartStopExternal` (all, or Value = one output), `StartExternal`,
+  `StopExternal`, `Fullscreen`/`FullscreenOn`/`FullscreenOff`,
+  `StartStopRecording`, `StartStopStreaming`, `StartStopMultiCorder`,
+  `StartOutputRecording` (Value = output).
+- Calls: `VideoCallVideoSource` (Output1 = program, Output2 = clean,
+  Output3 = preview, Output4 = multiview, None = stop), `VideoCallAudioSource`.
+
+**Not possible in OBS:** master and bus faders and bus mutes (OBS buses are
+audio tracks with no level of their own: `SetMasterVolume`, `SetBusXVolume`
+and `BusXAudio` return an error saying so, and the XML reports them at 100%),
+preview overlays, Stinger 2–8, Replay, PTZ, and the other vMix-only inputs.
 
 OBS Lua script:
 

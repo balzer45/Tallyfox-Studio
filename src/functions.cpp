@@ -17,6 +17,7 @@
 #include <QProcess>
 #include <QUrl>
 #include <QDateTime>
+#include <cstring>
 #include <QFile>
 #include <QStandardPaths>
 
@@ -204,6 +205,44 @@ void FunctionRegistry::registerAll()
 	add("Slide", T, "Slide preview (or Input) to program", true, "", effectFn("slide_transition"));
 	add("FadeToColour", T, "Dip through colour to program", true, "", effectFn("fade_to_color_transition"));
 	add("Stinger1", T, "Stinger transition to program", true, "", effectFn("obs_stinger_transition"));
+
+	/* the rest of vMix's effect names, on OBS's slide / swipe / luma-wipe transitions */
+	struct Variant {
+		const char *name, *type, *key, *value;
+		bool invert;
+		const char *desc;
+	};
+	static const Variant variants[] = {
+		{"WipeReverse", "wipe_transition", "luma_image", "linear-h.png", true, "Wipe right to left"},
+		{"VerticalWipe", "wipe_transition", "luma_image", "linear-v.png", false, "Wipe top to bottom"},
+		{"VerticalWipeReverse", "wipe_transition", "luma_image", "linear-v.png", true, "Wipe bottom to top"},
+		{"BarnDoor", "wipe_transition", "luma_image", "barndoor-h.png", false, "Barn-door wipe"},
+		{"RollerDoor", "wipe_transition", "luma_image", "barndoor-v.png", false, "Roller-door (vertical barn-door) wipe"},
+		{"SlideReverse", "slide_transition", "direction", "right", false, "Slide to the right"},
+		{"VerticalSlide", "slide_transition", "direction", "up", false, "Slide up"},
+		{"VerticalSlideReverse", "slide_transition", "direction", "down", false, "Slide down"},
+	};
+	for (const Variant &v : variants) {
+		add(v.name, T, QStringLiteral("%1 preview (or Input) to program").arg(v.desc), true, "",
+		    [v](const FunctionCall &c) {
+			    if (!c.input.isEmpty()) {
+				    Input *in = ENGINE->resolveInput(c.input);
+				    if (!in)
+					    return noInput(c);
+				    ENGINE->setPreview(in->key);
+			    }
+			    OBSDataAutoRelease s = obs_data_create();
+			    obs_data_set_string(s, v.key, v.value);
+			    if (strcmp(v.type, "wipe_transition") == 0)
+				    obs_data_set_bool(s, "luma_invert", v.invert);
+			    ENGINE->transitionWith(v.type, durationOr(c, ENGINE->transitionSlot(0).durationMs), s);
+			    return FunctionResult::success();
+		    });
+	}
+	/* 3D / zoom effects OBS has no transition for: a fade, so buttons still switch */
+	for (const char *n : {"Zoom", "CrossZoom", "Fly", "FlyRotate", "Cube", "CubeZoom", "AlphaFade"})
+		add(n, T, QStringLiteral("vMix %1 effect (OBS has no such transition: fades)").arg(n), true, "",
+		    effectFn("fade_transition"));
 	for (int i = 0; i < kTransitionButtons; i++) {
 		add(QStringLiteral("Transition%1").arg(i + 1), T,
 		    QStringLiteral("Run transition button %1 (effect & duration from the UI)").arg(i + 1), true, "",
@@ -430,6 +469,23 @@ void FunctionRegistry::registerAll()
 			    ENGINE->setOverlayEffect(ch, t, durationOr(c, ENGINE->overlay(ch).durationMs));
 			    return FunctionResult::success();
 		    });
+		add("OverlayInput" + n + "Last", O, "Toggle the last input used on overlay channel " + n, false, "",
+		    [ch](const FunctionCall &) {
+			    OverlayChannel &o = ENGINE->overlay(ch);
+			    if (!o.inputKey.isEmpty())
+				    ENGINE->overlayOut(ch);
+			    else if (ENGINE->inputByKey(o.lastInputKey))
+				    ENGINE->overlayIn(ch, o.lastInputKey);
+			    else
+				    return FunctionResult::fail("Overlay channel " + QString::number(ch + 1) + " has no last input");
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "Zoom", O, "Switch overlay channel " + n + " between PIP and fullscreen", false, "",
+		    [ch](const FunctionCall &) {
+			    OverlayChannel &o = ENGINE->overlay(ch);
+			    ENGINE->setOverlayPosition(ch, !o.pip, o.x, o.y, o.w, o.h);
+			    return FunctionResult::success();
+		    });
 		add("SetOverlayPosition" + n, O,
 		    "Place overlay channel " + n +
 			    ". Value = Fullscreen, PIP, a preset (TopRight, TopLeft, BottomRight, BottomLeft, Center, "
@@ -454,6 +510,30 @@ void FunctionRegistry::registerAll()
 		ENGINE->overlayAllOff();
 		return FunctionResult::success();
 	});
+
+	/* ---- vMix names that OBS's audio engine cannot do ----
+	 * OBS mixes every input into every bus (track) at the same level and has no master fader
+	 * (obs_set_master_volume is a no-op since OBS 30), so bus / master faders and mutes cannot
+	 * change what is heard. Answer clearly instead of pretending. */
+	for (QString n : {"SetMasterVolume", "SetMasterVolumeFade", "MasterAudio", "MasterAudioOn", "MasterAudioOff",
+			  "SetBusAVolume", "SetBusBVolume", "SetBusCVolume", "SetBusDVolume", "SetBusEVolume",
+			  "SetBusAVolumeFade", "SetBusBVolumeFade", "SetBusCVolumeFade", "SetBusDVolumeFade",
+			  "SetBusEVolumeFade", "BusXAudio", "BusXAudioOn", "BusXAudioOff", "BusAAudio", "BusAAudioOn",
+			  "BusAAudioOff", "BusBAudio", "BusBAudioOn", "BusBAudioOff", "BusXSendToMaster",
+			  "BusXSendToMasterOn", "BusXSendToMasterOff"})
+		add(n, A, "Not available: OBS has no bus or master faders (set levels on the inputs)", false, "",
+		    [n](const FunctionCall &) {
+			    return FunctionResult::fail(n + " is not available: OBS has no bus or master faders. "
+							    "Use the input volumes, or mute an input on a bus with AudioBusOff.");
+		    });
+	add("SoloPFL", A, "Toggle Input on the headphones (alias of Solo)", true, "",
+	    [](const FunctionCall &c) { return FUNCTIONS.execute(FunctionCall{"Solo", c.input, c.value, {}, {}, {}, {}}); });
+	add("SoloPFLOn", A, "Put Input on the headphones (alias of SoloOn)", true, "",
+	    [](const FunctionCall &c) { return FUNCTIONS.execute(FunctionCall{"SoloOn", c.input, c.value, {}, {}, {}, {}}); });
+	add("SoloPFLOff", A, "Take Input off the headphones (alias of SoloOff)", true, "",
+	    [](const FunctionCall &c) { return FUNCTIONS.execute(FunctionCall{"SoloOff", c.input, c.value, {}, {}, {}, {}}); });
+	add("LayerOnOff", L, "Toggle layer Value (1-10) of Input (alias of Layer)", true, "layer",
+	    [](const FunctionCall &c) { return FUNCTIONS.execute(FunctionCall{"Layer", c.input, c.value, {}, {}, {}, {}}); });
 
 	/* ---- calls (remote guests) ---- */
 	const QString C = "Video Call";
@@ -481,16 +561,21 @@ void FunctionRegistry::registerAll()
 		    return FunctionResult::success();
 	    });
 	add("VideoCallVideoSource", C,
-	    "Return video for the call Input. Value = Program (Output1), Clean, Preview, Multiview or an input", true,
+	    "Return video for the call Input. Value = Program (Output1), Clean (Output2), Preview (Output3), Multiview (Output4), an input, or None (stop)", true,
 	    "feed", [callInput](const FunctionCall &c) {
 		    Input *in = callInput(c);
 		    if (!in)
 			    return FunctionResult::fail("Input is not a call");
 		    QString v = c.value.trimmed().toLower();
+		    if (v == "none") {
+			    Calls::setReturnArmed(in->key, false);
+			    return FunctionResult::success();
+		    }
+		    /* Output1-4 = the vMix names Companion's call feedbacks use */
 		    QString feed = v.isEmpty() || v == "output1" || v == "program" ? "program"
-				   : v == "clean"                                   ? "clean"
-				   : v == "preview"                                 ? "preview"
-				   : v == "multiview"                               ? "multiview"
+				   : v == "clean" || v == "output2"                 ? "clean"
+				   : v == "preview" || v == "output3"               ? "preview"
+				   : v == "multiview" || v == "output4"             ? "multiview"
 										    : QString();
 		    if (feed.isEmpty()) {
 			    Input *src = ENGINE->resolveInput(c.value);
@@ -513,6 +598,10 @@ void FunctionRegistry::registerAll()
 		    Calls::reconnect(in->key);
 		    Calls::setReturnArmed(in->key, true);
 		    return FunctionResult::success();
+	    });
+	add("VideoCallReconnect", C, "Reconnect the guest on the call Input (alias of VideoCallConnect)", true, "",
+	    [](const FunctionCall &c) {
+		    return FUNCTIONS.execute(FunctionCall{"VideoCallConnect", c.input, c.value, {}, {}, {}, {}});
 	    });
 	add("VideoCallDisconnect", C, "Hang up the call Input (stop its return feed)", true, "",
 	    [callInput](const FunctionCall &c) {
@@ -609,7 +698,14 @@ void FunctionRegistry::registerAll()
 		ENGINE->setMuted(in->key, !ENGINE->isMuted(in->key));
 		return FunctionResult::success();
 	});
-	add("AudioAuto", A, "Audio follows video for Input", true, "", [](const FunctionCall &c) {
+	add("AudioAuto", A, "Toggle audio follows video for Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setAudioAlwaysOn(in->key, !in->audioAlwaysOn);
+		return FunctionResult::success();
+	});
+	add("AudioAutoOn", A, "Audio follows video for Input", true, "", [](const FunctionCall &c) {
 		Input *in = inputOrProgram(c);
 		if (!in)
 			return noInput(c);
@@ -820,6 +916,13 @@ void FunctionRegistry::registerAll()
 		ENGINE->mediaStop(in->key);
 		return FunctionResult::success();
 	});
+	add("Loop", M, "Toggle looping of Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaSetLoop(in->key, !in->loop);
+		return FunctionResult::success();
+	});
 	add("LoopOn", M, "Loop Input", true, "", [](const FunctionCall &c) {
 		Input *in = inputOrPreview(c);
 		if (!in)
@@ -985,10 +1088,44 @@ void FunctionRegistry::registerAll()
 		    OUTPUTS->stop(o->id);
 		    return FunctionResult::success();
 	    });
-	add("StartStopExternal", X, "Toggle all external outputs", false, "", [](const FunctionCall &) {
-		OUTPUTS->anyActive() ? OUTPUTS->stopAll() : OUTPUTS->startAll();
-		return FunctionResult::success();
-	});
+	add("StartStopExternal", X, "Toggle all external outputs, or the one named in Value", false, "output #/name",
+	    [](const FunctionCall &c) {
+		    if (c.value.isEmpty()) {
+			    OUTPUTS->anyActive() ? OUTPUTS->stopAll() : OUTPUTS->startAll();
+			    return FunctionResult::success();
+		    }
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    if (OUTPUTS->isActive(o->id)) {
+			    OUTPUTS->stop(o->id);
+			    return FunctionResult::success();
+		    }
+		    return OUTPUTS->start(o->id) ? FunctionResult::success() : FunctionResult::fail(o->lastError);
+	    });
+	/* vMix "Fullscreen" = the fullscreen output: here every HDMI / display output */
+	auto displays = [](int mode) {
+		return [mode](const FunctionCall &) {
+			bool any = false;
+			for (int i = 0; i < OUTPUTS->count(); i++)
+				if (OUTPUTS->at(i)->kind == "display" && OUTPUTS->isActive(OUTPUTS->at(i)->id))
+					any = true;
+			const bool on = mode == 1 || (mode == 2 && !any);
+			for (int i = 0; i < OUTPUTS->count(); i++) {
+				ExternalOutput *o = OUTPUTS->at(i);
+				if (o->kind != "display")
+					continue;
+				if (on && !OUTPUTS->isActive(o->id))
+					OUTPUTS->start(o->id);
+				else if (!on && OUTPUTS->isActive(o->id))
+					OUTPUTS->stop(o->id);
+			}
+			return FunctionResult::success();
+		};
+	};
+	add("FullscreenOn", X, "Start every HDMI / display output", false, "", displays(1));
+	add("FullscreenOff", X, "Stop every HDMI / display output", false, "", displays(0));
+	add("Fullscreen", X, "Toggle every HDMI / display output", false, "", displays(2));
 	add("SetOutputSource", X,
 	    "Route an external output. Value = 'output,feed' where feed is Program, Clean, Preview, "
 	    "Multiview, Overlays, an input number/name, or an OBS scene/source name prefixed with obs: "
