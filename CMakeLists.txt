@@ -68,6 +68,8 @@ target_sources(
     src/outputs.hpp
     src/audio-monitor.cpp
     src/audio-monitor.hpp
+    src/global-audio.cpp
+    src/global-audio.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp

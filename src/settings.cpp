@@ -31,6 +31,7 @@ void OpenMixSettings::load()
 	pauseHiddenPreviews = obs_data_get_bool(d, "pause_hidden_previews");
 	pauseCoveredPreviews = obs_data_get_bool(d, "pause_covered_previews");
 	pauseAllWhileFullscreen = obs_data_get_bool(d, "pause_all_while_fullscreen");
+	obsGlobalAudio = (int)obs_data_get_int(d, "obs_global_audio");
 }
 
 void OpenMixSettings::save() const
@@ -52,6 +53,7 @@ void OpenMixSettings::save() const
 	obs_data_set_bool(d, "pause_hidden_previews", pauseHiddenPreviews);
 	obs_data_set_bool(d, "pause_covered_previews", pauseCoveredPreviews);
 	obs_data_set_bool(d, "pause_all_while_fullscreen", pauseAllWhileFullscreen);
+	obs_data_set_int(d, "obs_global_audio", obsGlobalAudio);
 	obs_data_save_json_safe(d, path, "tmp", "bak");
 	bfree(path);
 }

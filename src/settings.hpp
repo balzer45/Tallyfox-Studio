@@ -18,6 +18,9 @@ struct OpenMixSettings {
 	bool pauseCoveredPreviews = true;   /* screens covered by another app's fullscreen window (Windows) */
 	bool pauseAllWhileFullscreen = false; /* every preview while a fullscreen app/game is in front */
 
+	/* OBS's own audio devices (Desktop Audio, Mic/Aux): see GlobalAudio::Mode */
+	int obsGlobalAudio = 0;
+
 	static OpenMixSettings &get();
 	void load();
 	void save() const;

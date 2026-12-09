@@ -27,6 +27,7 @@
 #include "ui/main-window.hpp"
 #include "ui/dialogs.hpp"
 #include "ui/monitor-window.hpp"
+#include "global-audio.hpp"
 #include "audio-monitor.hpp"
 
 OBS_DECLARE_MODULE()
@@ -108,6 +109,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 static void afterCollectionLoaded()
 {
 	Calls::startWatchdog();
+	GlobalAudio::start();
 	if (!ENGINE->isInitialized()) {
 		/* brand-new scene collection: OBS did not call our load callback */
 		ENGINE->initialize();
@@ -263,6 +265,7 @@ void obs_module_unload(void)
 	g_autosave = nullptr;
 	releaseNdiBrowser();
 	MonitorManager::destroyInstance();
+	GlobalAudio::stop();
 	AudioMonitor::destroyInstance();
 	ApiServer::destroyInstance();
 	TriggerManager::destroyInstance();

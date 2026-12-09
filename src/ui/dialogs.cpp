@@ -1,6 +1,7 @@
 /*
  * OpenMix Studio - dialogs
  */
+#include "../global-audio.hpp"
 #include "displays-covered.hpp"
 #include "dialogs.hpp"
 #include "obs-display.hpp"
@@ -2993,6 +2994,31 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 			      gen));
 	tabs->addTab(gen, "General");
 
+	/* audio: OBS's own devices (Desktop Audio, Mic/Aux) */
+	auto *aud = new QWidget(tabs);
+	auto *audf = new QFormLayout(aud);
+	m_obsGlobalAudio = new QComboBox(aud);
+	m_obsGlobalAudio->addItem("Master only (default)", (int)GlobalAudio::MasterOnly);
+	m_obsGlobalAudio->addItem("Master and buses A-E (OBS's own setting)", (int)GlobalAudio::AllBuses);
+	m_obsGlobalAudio->addItem("Off: not in OpenMix mixes", (int)GlobalAudio::Off);
+	m_obsGlobalAudio->setCurrentIndex(std::max(0, m_obsGlobalAudio->findData(st.obsGlobalAudio)));
+	audf->addRow("OBS Desktop Audio", m_obsGlobalAudio);
+	auto *audNote = new QLabel(
+		"OBS's own Desktop Audio devices (OBS Settings → Audio) are not OpenMix inputs, but OBS "
+		"mixes them into every track, and OpenMix's buses are those tracks. \"Master only\" "
+		"keeps them out of buses A-E, so a caller's mix-minus carries only the inputs you send "
+		"to it. OBS's Mic/Aux devices are left as they are (your own mic usually belongs in "
+		"the callers' mix).\n\n"
+		"If Desktop Audio records the same device your headphones play on (OBS Settings → Audio "
+		"→ Advanced → Monitoring Device), everything you listen to is recorded again into the "
+		"show. Choose a different monitoring device, disable Desktop Audio, or choose \"Off\" "
+		"here and add the program audio you need as OpenMix inputs.",
+		aud);
+	audNote->setWordWrap(true);
+	audNote->setStyleSheet("color:#9aa1ab;");
+	audf->addRow(audNote);
+	tabs->addTab(aud, "Audio");
+
 	/* performance: previews only */
 	auto *perf = new QWidget(tabs);
 	auto *pf = new QFormLayout(perf);
@@ -3095,7 +3121,10 @@ void SettingsDialog::accept()
 	st.pauseHiddenPreviews = m_pauseHidden->isChecked();
 	st.pauseCoveredPreviews = m_pauseCovered->isChecked();
 	st.pauseAllWhileFullscreen = m_pauseAllFullscreen->isChecked();
+	const int globalAudioWas = st.obsGlobalAudio;
+	st.obsGlobalAudio = m_obsGlobalAudio->currentData().toInt();
 	st.save();
+	GlobalAudio::apply(globalAudioWas != st.obsGlobalAudio);
 	OMDisplay::applyPerformanceSettings();
 	if (st.takeOverProgram)
 		ENGINE->takeOverProgram();

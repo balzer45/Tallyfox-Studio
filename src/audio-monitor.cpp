@@ -3,6 +3,7 @@
  */
 #include "audio-monitor.hpp"
 #include "engine.hpp"
+#include "global-audio.hpp"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -201,7 +202,20 @@ bool AudioMonitor::start(Listener *l)
 			return false;
 		}
 		obs_source_set_audio_mixers(src, 0); /* never in a mix, only on the monitoring device */
+		/* deprecated in newer OBS (which still honours it); kept for OBS 31 */
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_ONLY);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 		obs_source_set_volume(src, m_volume);
 		obs_source_inc_active(src); /* the monitor only plays sources that are active */
 		l->meter = obs_volmeter_create(OBS_FADER_LOG);
@@ -255,6 +269,7 @@ void AudioMonitor::setListening(const QString &target, bool on)
 		nl->levels = std::make_shared<AudioLevels>();
 		start(nl.get());
 		m_listeners.push_back(std::move(nl));
+		GlobalAudio::warnIfLoop();
 	} else if (!on && l) {
 		stop(l);
 		for (size_t i = 0; i < m_listeners.size(); i++)

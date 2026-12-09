@@ -1,0 +1,41 @@
+/*
+ * OpenMix Studio - OBS's global audio devices (Settings → Audio: Desktop Audio, Mic/Aux)
+ *
+ * OBS mixes these into every track by default, and OpenMix's buses M and A-E are OBS's
+ * tracks 1-6, so without care Desktop Audio lands in every mix-minus bus. When Desktop
+ * Audio records the same device the headphones play on, whatever you listen to is
+ * recorded again and sent to callers. This keeps OBS's Desktop Audio devices to the buses
+ * chosen in OpenMix Settings → Audio (Mic/Aux is left alone) and finds that loop.
+ */
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <cstdint>
+
+namespace GlobalAudio {
+
+enum Mode { MasterOnly = 0, AllBuses = 1, Off = 2 };
+
+/* start the 2 s check that keeps OBS's global devices on the chosen buses */
+void start();
+void stop();
+/* apply the setting now; restore = the user just changed it, so put back what it allows */
+void apply(bool restore = false);
+
+/* a source in an OpenMix mix that records the headphone (monitoring) device, or "" */
+struct Loop {
+	QString sourceName;
+	QString deviceName;
+	uint32_t buses = 0;
+	bool found() const { return !sourceName.isEmpty(); }
+};
+Loop findLoop();
+
+/* once per session, when headphone listening starts and there is a loop: explain it */
+void warnIfLoop();
+
+/* lines for the debug report */
+QStringList describe();
+
+} // namespace GlobalAudio

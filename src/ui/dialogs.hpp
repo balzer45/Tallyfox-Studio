@@ -310,6 +310,7 @@ private:
 	QCheckBox *m_pauseHidden;
 	QCheckBox *m_pauseCovered;
 	QCheckBox *m_pauseAllFullscreen;
+	QComboBox *m_obsGlobalAudio;
 	QCheckBox *m_httpEnabled;
 	QSpinBox *m_httpPort;
 	QCheckBox *m_tcpEnabled;

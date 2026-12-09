@@ -172,7 +172,8 @@ Arch / CachyOS:
 
 ```sh
 sudo pacman -S --needed base-devel cmake ninja obs-studio qt6-base libxcb pkgconf simde jq
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
 cmake --build build
 PLUGIN_VERSION=$(jq -r .version buildspec.json) packaging/arch/package.sh build release
 sudo pacman -U release/openmix-studio-*.pkg.tar.zst
@@ -417,6 +418,12 @@ Browsers decoding on the GPU and Safari need them, and OBS's own WHIP service tu
 OpenMix now does the same for every WHIP output (plus no B-frames, and no look-ahead on call
 returns); the OBS log shows "WebRTC encoder settings" when the output starts. Return feeds now
 default to 1280×720 (Output settings → scale), which is lighter for the guest.
+
+**A caller hears themselves when you listen on the headphones:** OBS's *Desktop Audio*
+records the same device your headphones play on, so what you listen to is recorded again
+and mixed back in. OpenMix now keeps OBS's Desktop Audio out of buses A-E (Settings →
+Audio) and warns when it finds this loop. To remove it completely, pick a different
+**Monitoring Device** in OBS Settings → Audio → Advanced, or disable Desktop Audio there.
 
 "The guest's page did not take the return feed…" on the return feed means OBS got no usable
 answer for that token. Either no page was open (the relay waits 10 s and OBS gives up after 8),

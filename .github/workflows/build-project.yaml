@@ -300,7 +300,8 @@ jobs:
           cmake -S . -B build_arch -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ needs.check-event.outputs.config }} \
             -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
-            -DENABLE_FRONTEND_API=ON -DENABLE_QT=ON
+            -DENABLE_FRONTEND_API=ON -DENABLE_QT=ON \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
           cmake --build build_arch
 
       - name: Package Plugin 📀

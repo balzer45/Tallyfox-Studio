@@ -6,6 +6,7 @@
 #include "outputs.hpp"
 #include "calls.hpp"
 #include "api-server.hpp"
+#include "global-audio.hpp"
 #include "plugin-support.h"
 
 #include <obs-module.h>
@@ -148,6 +149,8 @@ static QString stateSection()
 		     .arg(obs_frontend_streaming_active() ? "on" : "off")
 		     .arg(obs_frontend_recording_active() ? "on" : "off")
 		     .arg(obs_frontend_virtualcam_active() ? "on" : "off"));
+	for (const QString &l : GlobalAudio::describe())
+		line(l);
 	line(QString());
 
 	if (!e->isInitialized()) {
