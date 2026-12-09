@@ -17,6 +17,8 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <deque>
+#include <util/platform.h>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QFileInfo>
@@ -368,24 +370,82 @@ void AddInputDialog::onCategory(int row)
 	}
 }
 
+/* NDI source discovery through DistroAV.
+ *
+ * DistroAV's ndi_source get_properties starts a background network scan. When the
+ * scan finishes, its callback adds the names to the property list it returned and
+ * calls obs_source_update_properties(s->obs_source) on the source it was asked for.
+ * So asking without a source (obs_get_source_properties) crashes OBS (null source),
+ * and so does destroying the property list before the scan ends (freed list).
+ * Ask a hidden NDI source that is never connected (empty source name), and keep each
+ * property list alive long after any scan could still be running. */
+namespace {
+struct NdiBrowser {
+	obs_source_t *source = nullptr;
+	std::deque<std::pair<uint64_t, obs_properties_t *>> lists;
+};
+NdiBrowser &ndiBrowser()
+{
+	static NdiBrowser b;
+	return b;
+}
+constexpr uint64_t kNdiListLifetimeNs = 300ULL * 1000000000ULL; /* 5 min */
+} // namespace
+
+QStringList ndiSourceNames()
+{
+	QStringList names;
+	if (!obs_source_get_display_name("ndi_source"))
+		return names;
+	NdiBrowser &b = ndiBrowser();
+	if (!b.source) {
+		OBSDataAutoRelease settings = obs_data_create();
+		obs_data_set_string(settings, "ndi_source_name", "");
+		b.source = obs_source_create_private("ndi_source", "OpenMix NDI browser", settings);
+		if (!b.source)
+			return names;
+	}
+	uint64_t now = os_gettime_ns();
+	while (b.lists.size() > 1 && now - b.lists.front().first > kNdiListLifetimeNs) {
+		obs_properties_destroy(b.lists.front().second);
+		b.lists.pop_front();
+	}
+	obs_properties_t *props = obs_source_properties(b.source);
+	if (!props)
+		return names;
+	b.lists.emplace_back(now, props);
+	if (obs_property_t *p = obs_properties_get(props, "ndi_source_name")) {
+		for (size_t i = 0; i < obs_property_list_item_count(p); i++) {
+			const char *val = obs_property_list_item_string(p, i);
+			if (val && *val && !names.contains(QString::fromUtf8(val)))
+				names << QString::fromUtf8(val);
+		}
+	}
+	return names;
+}
+
+void releaseNdiBrowser()
+{
+	NdiBrowser &b = ndiBrowser();
+	if (!b.source)
+		return;
+	/* if a scan may still be running, leave everything in place (OBS is exiting anyway) */
+	if (!b.lists.empty() && os_gettime_ns() - b.lists.back().first < 60ULL * 1000000000ULL)
+		return;
+	for (auto &l : b.lists)
+		obs_properties_destroy(l.second);
+	b.lists.clear();
+	obs_source_release(b.source);
+	b.source = nullptr;
+}
+
 void AddInputDialog::refreshNdi()
 {
 	if (!typeAvailable("ndi_source"))
 		return;
 	QString cur = m_ndiSource->currentText();
 	m_ndiSource->clear();
-	obs_properties_t *props = obs_get_source_properties("ndi_source");
-	if (!props)
-		return;
-	obs_property_t *p = obs_properties_get(props, "ndi_source_name");
-	if (p) {
-		for (size_t i = 0; i < obs_property_list_item_count(p); i++) {
-			const char *val = obs_property_list_item_string(p, i);
-			if (val && *val)
-				m_ndiSource->addItem(QString::fromUtf8(val));
-		}
-	}
-	obs_properties_destroy(props);
+	m_ndiSource->addItems(ndiSourceNames());
 	if (!cur.isEmpty())
 		m_ndiSource->setCurrentText(cur);
 	/* discovery is asynchronous: look again shortly */

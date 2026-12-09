@@ -11,6 +11,11 @@
 #include <vector>
 
 struct ExternalOutput;
+/* NDI source names seen on the network (via DistroAV); safe to call repeatedly */
+QStringList ndiSourceNames();
+/* call once at plugin unload */
+void releaseNdiBrowser();
+
 class QListWidget;
 class QStackedWidget;
 class QLineEdit;

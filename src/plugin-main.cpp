@@ -24,6 +24,7 @@
 #include "api-server.hpp"
 #include "settings.hpp"
 #include "ui/main-window.hpp"
+#include "ui/dialogs.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -244,6 +245,7 @@ void obs_module_unload(void)
 		delete g_window;
 	delete g_autosave;
 	g_autosave = nullptr;
+	releaseNdiBrowser();
 	ApiServer::destroyInstance();
 	TriggerManager::destroyInstance();
 	ExternalOutputManager::destroyInstance();
