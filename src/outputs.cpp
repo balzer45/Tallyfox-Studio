@@ -16,12 +16,18 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
 
 static ExternalOutputManager *g_outputs = nullptr;
+
+/* how long one wait of an SRT listener for its receiver lasts (microseconds) */
+static constexpr qint64 kSrtListenRoundUs = 1000000;
+/* a wait that ends sooner than this failed for another reason (bad address, port in use) */
+static constexpr qint64 kSrtMinRoundMs = 700;
 
 ExternalOutputManager *ExternalOutputManager::instance()
 {
@@ -450,6 +456,11 @@ QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
 	QString mode = QString::fromUtf8(obs_data_get_string(s, "srt_mode"));
 	if (!mode.isEmpty() && mode != "caller")
 		params << "mode=" + mode;
+	/* OBS's SRT listener cannot be interrupted while it waits for a receiver: stopping or
+	 * removing it then blocks OBS until someone connects. Wait in short rounds instead
+	 * (microseconds); the output re-arms itself after each one (see outputStopped). */
+	if (mode == "listener")
+		params << QStringLiteral("listen_timeout=%1").arg(kSrtListenRoundUs);
 	int64_t latency = obs_data_get_int(s, "srt_latency_ms");
 	if (latency > 0)
 		params << QStringLiteral("latency=%1").arg(latency * 1000); /* libsrt via FFmpeg: microseconds */
@@ -466,6 +477,36 @@ QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
 	if (params.isEmpty())
 		return server;
 	return server + (server.contains('?') ? "&" : "?") + params.join('&');
+}
+
+/* start the next wait of an SRT listener. OBS may still be finishing the last one when it
+ * reports the stop, so start a moment later and retry a few times before giving up. */
+void ExternalOutputManager::rearmSrtListener(const QString &id, OBSWeakOutput which, int attempt)
+{
+	QTimer::singleShot(attempt == 0 ? 100 : 500, this, [this, id, which, attempt]() {
+		ExternalOutput *o = byId(id);
+		/* stopped, removed or restarted by the user meanwhile: leave it */
+		if (!o || !o->output || !obs_weak_output_references_output(which, o->output))
+			return;
+		o->srtRoundStartMs = QDateTime::currentMSecsSinceEpoch();
+		if (obs_output_start(o->output)) {
+			emit outputStateChanged(id);
+			return;
+		}
+		if (attempt < 5) {
+			rearmSrtListener(id, which, attempt + 1);
+			return;
+		}
+		const char *e = obs_output_get_last_error(o->output);
+		fail(o, e && *e ? QString::fromUtf8(e) : QStringLiteral("Could not keep listening for an SRT receiver"));
+	});
+}
+
+bool ExternalOutputManager::isSrtListener(const ExternalOutput *o)
+{
+	return o && o->kind == "stream" &&
+	       QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).toLower() == "srt" &&
+	       QString::fromUtf8(obs_data_get_string(o->settings, "srt_mode")) == "listener";
 }
 
 /* ------------------------------------------------------------------ */
@@ -987,6 +1028,17 @@ void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
 				QString proto = isMain && o->kind == "stream"
 							? QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).toLower()
 							: QString();
+				/* An SRT listener whose wait ran out, or whose receiver left: wait again.
+				 * OBS reports the timeout with a different code per system, so tell it
+				 * apart from real failures by how long the round lasted. */
+				const qint64 now = QDateTime::currentMSecsSinceEpoch();
+				if (isMain && isSrtListener(o.get()) && code != OBS_OUTPUT_SUCCESS &&
+				    code != OBS_OUTPUT_BAD_PATH && code != OBS_OUTPUT_ENCODE_ERROR &&
+				    now - o->srtRoundStartMs >= kSrtMinRoundMs) {
+					o->srtRoundStartMs = now;
+					self->rearmSrtListener(o->id, keep, 0);
+					return;
+				}
 				QString msg = err.isEmpty() ? stopCodeText(code, proto, obs_data_get_bool(o->settings, "call_return"))
 							    : err;
 				if (isMain)
@@ -1127,7 +1179,9 @@ bool ExternalOutputManager::start(const QString &id)
 		}
 		o->service = svc.Get();
 		obs_output_set_service(o->output, o->service);
-		bool reconnect = obs_data_get_bool(o->settings, "reconnect");
+		/* an SRT listener re-arms itself as soon as its receiver leaves (outputStopped):
+		 * OBS's own reconnect would wait longer and longer between short listens */
+		bool reconnect = obs_data_get_bool(o->settings, "reconnect") && !isSrtListener(o);
 		obs_output_set_reconnect_settings(o->output,
 						  reconnect ? (int)obs_data_get_int(o->settings, "max_retries") : 0,
 						  (int)std::max<int64_t>(1, obs_data_get_int(o->settings, "retry_delay")));
@@ -1137,6 +1191,7 @@ bool ExternalOutputManager::start(const QString &id)
 			safe.toUtf8().constData());
 	}
 
+	o->srtRoundStartMs = QDateTime::currentMSecsSinceEpoch();
 	if (!obs_output_start(o->output)) {
 		const char *e = obs_output_get_last_error(o->output);
 		QString msg = e && *e ? QString::fromUtf8(e)
@@ -1425,10 +1480,16 @@ QString ExternalOutputManager::statusText(const QString &id)
 		return o->window ? QStringLiteral("● Live") : (o->lastError.isEmpty() ? "Stopped" : o->lastError);
 	if (!isActive(id))
 		return o->lastError.isEmpty() ? "Stopped" : o->lastError;
-	if (obs_output_reconnecting(o->output))
+	if (obs_output_reconnecting(o->output) && !isSrtListener(o))
 		return "↻ Reconnecting…";
-	if (!obs_output_active(o->output))
+	if (!obs_output_active(o->output) || (isSrtListener(o) && obs_output_reconnecting(o->output))) {
+		if (isSrtListener(o)) {
+			QUrl u(QString::fromUtf8(obs_data_get_string(o->settings, "server")).trimmed());
+			return u.port() > 0 ? QStringLiteral("… Waiting for a receiver on port %1").arg(u.port())
+					    : QStringLiteral("… Waiting for a receiver");
+		}
 		return o->kind == "stream" ? "… Connecting" : "… Starting";
+	}
 	QString s = "● Live";
 	if (o->kind == "stream" || o->kind == "record") {
 		s += QStringLiteral("  %1 kbps").arg(qRound(o->kbps));

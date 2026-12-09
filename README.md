@@ -454,9 +454,21 @@ firewall blocks direct connections).
 Click **🐞 Copy Debug Log** (top right of the Tallyfox window, or Help → Copy Debug Log,
 Ctrl+Shift+D) and paste the result into the bug report. It holds Tallyfox's state
 (inputs, outputs with their last errors, calls with their links and return-feed status,
-transitions, overlays, Web API) and the current OBS log (startup header plus the last
-2500 lines). Stream keys, bearer tokens, passwords, call ids and your home folder path are
-masked. Help → Save Debug Log… writes the same text to a file.
+transitions, overlays, Web API, OBS audio devices), this OBS session's log, the
+**previous** session's log and, on Windows, OBS's newest crash report if it belongs to
+that previous session. So **after a crash, just restart OBS and click the button**: the
+report then covers what led up to the crash. Stream keys, bearer tokens, passwords, call
+ids and your home folder path are masked. Help → Save Debug Log… writes the same text to
+a file.
+
+Where OBS keeps these files, if you want them yourself (OBS menu **Help → Crash Reports**
+and **Help → Log Files** open them too):
+
+| System | Logs | Crash reports |
+|---|---|---|
+| Windows | `%APPDATA%\obs-studio\logs` | `%APPDATA%\obs-studio\crashes` |
+| macOS | `~/Library/Application Support/obs-studio/logs` | Console app → Crash Reports (`~/Library/Logs/DiagnosticReports`) |
+| Linux | `~/.config/obs-studio/logs` | none; the previous session's log ends where it crashed |
 
 ## License
 

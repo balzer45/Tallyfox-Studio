@@ -31,38 +31,71 @@ namespace DebugLog {
  * settings) and the most recent part (what just went wrong) */
 static constexpr int kHeadLines = 250;
 static constexpr int kTailLines = 2500;
+/* the previous session: its end is what led up to a crash */
+static constexpr int kPrevHeadLines = 120;
+static constexpr int kPrevTailLines = 1500;
+/* a crash report starts with the crashed thread's stack, which is what matters */
+static constexpr int kCrashLines = 400;
 
-/* OBS writes its log next to plugin_config: <obs config>/logs, newest file = this session */
-static QString currentObsLogPath()
+/* a folder of OBS's own config (logs, crashes): two levels above plugin_config/<module> */
+static QDir obsConfigSubdir(const char *name, bool *ok)
 {
 	char *cfg = obs_module_config_path("");
 	QString dir = cfg ? QString::fromUtf8(cfg) : QString();
 	bfree(cfg);
-	QDir d(dir);
-	/* .../obs-studio/plugin_config/tallyfox-studio/ -> .../obs-studio/logs */
-	for (int up = 0; up < 2 && !dir.isEmpty(); up++)
-		d.cdUp();
-	if (!d.cd("logs"))
-		return QString();
-	QFileInfoList files = d.entryInfoList({"*.txt"}, QDir::Files, QDir::Time);
-	return files.isEmpty() ? QString() : files.first().absoluteFilePath();
+	QDir d(QDir::cleanPath(dir + "/../.."));
+	*ok = !dir.isEmpty() && d.cd(QString::fromUtf8(name));
+	return d;
 }
 
-static QString obsLogExcerpt(QString &pathOut)
+/* newest first */
+static QFileInfoList newestFiles(const char *subdir, int count)
 {
-	pathOut = currentObsLogPath();
-	if (pathOut.isEmpty())
-		return "(OBS log file not found)\n";
-	QFile f(pathOut);
+	bool ok = false;
+	QDir d = obsConfigSubdir(subdir, &ok);
+	if (!ok)
+		return {};
+	QFileInfoList files = d.entryInfoList({"*.txt"}, QDir::Files, QDir::Time);
+	return files.mid(0, count);
+}
+
+/* the start (versions, plugins, settings) and the end (what went wrong) of a text file */
+static QString excerpt(const QString &path, int headLines, int tailLines)
+{
+	QFile f(path);
 	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-		return "(could not read " + pathOut + ")\n";
+		return "(could not read " + QFileInfo(path).fileName() + ")\n";
 	QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
-	if (lines.size() <= kHeadLines + kTailLines)
+	if (lines.size() <= headLines + tailLines)
 		return lines.join('\n');
-	QStringList out = lines.mid(0, kHeadLines);
-	out << QStringLiteral("... (%1 lines skipped) ...").arg(lines.size() - kHeadLines - kTailLines);
-	out << lines.mid(lines.size() - kTailLines);
+	QStringList out = lines.mid(0, headLines);
+	out << QStringLiteral("... (%1 lines skipped) ...").arg(lines.size() - headLines - tailLines);
+	out << lines.mid(lines.size() - tailLines);
 	return out.join('\n');
+}
+
+/* this session's log, the one before it (which ends where a crash happened), and the
+ * newest crash report if OBS wrote one since that earlier session began (Windows) */
+static QString obsLogs()
+{
+	QString r;
+	QFileInfoList logs = newestFiles("logs", 2);
+	if (logs.isEmpty())
+		return "\n===== OBS log =====\n(OBS log file not found)\n";
+	if (logs.size() > 1) {
+		r += "\n===== previous OBS session (" + logs[1].fileName() + ") =====\n";
+		r += excerpt(logs[1].absoluteFilePath(), kPrevHeadLines, kPrevTailLines);
+	}
+	QFileInfoList crashes = newestFiles("crashes", 1);
+	/* a crash ends the previous session: its report is written as that log stops growing */
+	const QFileInfo &prev = logs.size() > 1 ? logs[1] : logs[0];
+	if (!crashes.isEmpty() && crashes.first().lastModified() >= prev.lastModified().addSecs(-120)) {
+		r += "\n===== OBS crash report (" + crashes.first().fileName() + ") =====\n";
+		r += excerpt(crashes.first().absoluteFilePath(), kCrashLines, 0);
+	}
+	r += "\n===== OBS log, this session (" + logs[0].fileName() + ") =====\n";
+	r += excerpt(logs[0].absoluteFilePath(), kHeadLines, kTailLines);
+	return r;
 }
 
 /* every secret Tallyfox knows about, so it can be masked wherever it appears */
@@ -222,12 +255,9 @@ static QString stateSection()
 
 QString buildReport()
 {
-	QString logPath;
-	QString log = obsLogExcerpt(logPath);
 	QString r = "===== Tallyfox Studio debug report =====\n";
 	r += stateSection();
-	r += "\n===== OBS log (" + QFileInfo(logPath).fileName() + ") =====\n";
-	r += log;
+	r += obsLogs();
 	r += "\n===== end =====\n";
 	return redact(r);
 }

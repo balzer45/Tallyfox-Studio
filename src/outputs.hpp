@@ -62,6 +62,7 @@ struct ExternalOutput {
 	QString lastError;
 	uint64_t lastBytes = 0;
 	qint64 lastStatsMs = 0;
+	qint64 srtRoundStartMs = 0; /* SRT listener: when its current wait for a receiver began */
 	double kbps = 0.0;
 	/* runtime: this output's recorder */
 	OBSOutput recOutput;
@@ -132,6 +133,8 @@ public:
 	static bool feedSupportsOverlays(const QString &feed);
 
 	QString statusText(const QString &id);
+	static bool isSrtListener(const ExternalOutput *o);
+	void rearmSrtListener(const QString &id, OBSWeakOutput which, int attempt);
 	static QString kindLabel(const QString &kind);
 	static QString describe(const ExternalOutput *o);
 
