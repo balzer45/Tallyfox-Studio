@@ -13,6 +13,7 @@
 #include "../api-server.hpp"
 #include "../settings.hpp"
 #include "../updater.hpp"
+#include "../media-files.hpp"
 #include "../calls.hpp"
 
 #include <obs-frontend-api.h>
@@ -560,10 +561,8 @@ void AddInputDialog::accept()
 		obs_data_set_bool(s, "close_when_inactive", false);
 		obs_data_set_int(s, "reconnect_delay_sec", 2);
 	} else if (type == "ffmpeg_source") {
-		obs_data_set_bool(s, "is_local_file", true);
-		obs_data_set_string(s, "local_file", m_file->text().toUtf8().constData());
-		obs_data_set_bool(s, "restart_on_activate", true);
-		obs_data_set_bool(s, "close_when_inactive", false);
+		const QString file = m_file->text().trimmed();
+		MediaFiles::applyMediaFileSettings(s, file, MediaFiles::kindOf(file) != MediaFiles::Kind::Audio);
 	} else if (type == "image_source") {
 		obs_data_set_string(s, "file", m_file->text().toUtf8().constData());
 	} else if (type == "browser_source") {

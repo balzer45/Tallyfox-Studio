@@ -34,6 +34,7 @@ public:
 
 signals:
 	void clicked();
+	void dragRequested(); /* pressed and moved: the caller may start a drag */
 	void doubleClicked();
 	void rightClicked(const QPoint &globalPos);
 
@@ -44,9 +45,12 @@ protected:
 	void hideEvent(QHideEvent *) override;
 	void mousePressEvent(QMouseEvent *) override;
 	void mouseDoubleClickEvent(QMouseEvent *) override;
+	void mouseMoveEvent(QMouseEvent *) override;
 	bool event(QEvent *) override;
 
 private:
+	QPoint m_pressPos;
+	bool m_dragArmed = false;
 	void createDisplay();
 	void destroyDisplay();
 	static void draw(void *data, uint32_t cx, uint32_t cy);

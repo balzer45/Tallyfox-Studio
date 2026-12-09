@@ -57,6 +57,7 @@ public:
 	QString currentVersion() const;
 	QString latestVersion() const { return m_latest; }
 	QString pageUrl() const { return m_page; }
+	QString releaseNotes() const { return m_notes; } /* the new version's patch notes (Markdown) */
 	QString message() const { return m_message; }
 	int progress() const { return m_progress; } /* 0-100 while downloading */
 
@@ -93,7 +94,7 @@ private:
 	State m_state = State::Idle;
 	Kind m_kind = Kind::Unsupported;
 	QString m_kindWhy;
-	QString m_latest, m_page, m_message;
+	QString m_latest, m_page, m_message, m_notes;
 	QString m_assetUrl, m_assetSha256, m_assetName;
 	qint64 m_assetSize = 0;
 	int m_progress = 0;

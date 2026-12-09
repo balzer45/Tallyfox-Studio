@@ -11,6 +11,7 @@
 #include <QWindow>
 #include <QScreen>
 #include <QMouseEvent>
+#include <QApplication>
 #include <QPlatformSurfaceEvent>
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
@@ -461,10 +462,22 @@ bool OMDisplay::event(QEvent *e)
 
 void OMDisplay::mousePressEvent(QMouseEvent *e)
 {
-	if (e->button() == Qt::LeftButton)
+	if (e->button() == Qt::LeftButton) {
+		m_pressPos = e->position().toPoint();
+		m_dragArmed = true;
 		emit clicked();
-	else if (e->button() == Qt::RightButton)
+	} else if (e->button() == Qt::RightButton)
 		emit rightClicked(e->globalPosition().toPoint());
+}
+
+void OMDisplay::mouseMoveEvent(QMouseEvent *e)
+{
+	if (!m_dragArmed || !(e->buttons() & Qt::LeftButton))
+		return;
+	if ((e->position().toPoint() - m_pressPos).manhattanLength() < QApplication::startDragDistance())
+		return;
+	m_dragArmed = false;
+	emit dragRequested();
 }
 
 void OMDisplay::mouseDoubleClickEvent(QMouseEvent *e)

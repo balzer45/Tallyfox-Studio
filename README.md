@@ -10,6 +10,9 @@ audio mixer on the right. OBS handles the parts it already does well: capture,
 the GPU compositor, encoding, streaming and recording, NDI (through DistroAV) and
 Blackmagic SDI.
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md) (also shown on each release
+and in Tallyfox's update window).
+
 ```
 ┌──────────── PREVIEW ────────────┐ Quick Play ┌──────────── OUTPUT ─────────────┐
 │                                 │    CUT     │                                 │
@@ -30,10 +33,11 @@ Blackmagic SDI.
 
 | vMix concept | Tallyfox |
 |---|---|
-| Inputs with live thumbnails and tally (green = preview, red = live, orange = overlay) | ✅ Click = preview, double-click = settings, right-click = full menu |
+| Inputs with live thumbnails and tally (green = preview, red = live, orange = overlay) | ✅ Click = preview, double-click = settings, right-click = full menu. **Drag a thumbnail or an input's name to reorder the inputs**: a blue line shows where it lands, and the bar scrolls when you drag near its edge (or right-click → Move Left / Right, or `MoveInput`) |
 | **NDI inputs** | ✅ Via the DistroAV plugin. The Add Input dialog lists NDI sources on the network |
 | SDI/HDMI capture | ✅ Blackmagic DeckLink, UVC/USB cameras, capture cards |
 | Video, image, slideshow, playlist, browser, colour, title/text, SRT/RTMP/RTSP stream inputs, desktop/window/audio capture | ✅ Plus any other OBS source type through "Other…" |
+| **Drag and drop files to add inputs** | ✅ Drop files or folders from Finder / Explorer / your file manager anywhere on the window, and each becomes the right kind of input: pictures (PNG, JPEG, GIF, WebP, BMP, TGA, PSD) → **Image**, videos (MP4, MOV, MKV, WebM, AVI, MXF, MPEG-TS…) → **Video**, music (MP3, WAV, AAC, M4A, FLAC, OGG, AIFF…) → **Audio**, a folder of pictures → **Image slideshow**, a folder of videos or music → **VLC playlist** (one input per file without the VLC plugin), web pages → **Browser**, text files → a **text** input that shows the file, a `.tallyfox` project → opens it. Odd extensions are recognised by their content. Drop on the input bar to insert them at that spot. Also `AddInput` with `Video\|<file>`, `Image\|<file>`, `Audio\|<file>`, `Photos\|<folder>` or `File\|<path>` |
 | **Multi-view layers per input** | ✅ 10 layers per input, edited **visually**: drag each layer's box on a canvas to move it, drag edges or corners to resize (Shift keeps the shape, snapping to edges, centre, thirds and other layers; Alt turns snapping off; arrow keys nudge), with a live result preview, 16 quick positions (PiP corners, side by side, quarters, lower third, logo…), exact % fields, crop and raise / lower. Right-click a tile → **Layers…**. Changes apply live |
 | **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart. **Whatever is on air gets the same controls under the Output display**: one row for each media input in the output (the program input, media in its layers, media on the overlay channels), with its name, so a clip can be paused, seeked or restarted without finding its tile |
 | Preview / Program, Quick Play, Cut, 4 transition buttons, T-bar | ✅ Effects: Fade, Swipe (Merge), Slide, Luma Wipe, Stinger, Fade-to-colour, Cut, plus any installed OBS transition, each with its own duration |
@@ -134,6 +138,35 @@ system allows: outputs pick the hardware encoder that is there (VideoToolbox on 
 Mac, NVIDIA NVENC, Intel Quick Sync or AMD on Windows/Linux, otherwise x264); "pause previews on a covered screen"
 is unavailable on Wayland; NDI and Blackmagic need their vendors' drivers on each system.
 
+### On a Mac with Apple Silicon (M1–M4, Pro / Max)
+
+The macOS download is a **universal** plugin: it runs natively on Apple Silicon (no
+Rosetta) as well as on Intel Macs, and works with the Apple Silicon build of OBS (OBS's
+own download picks it automatically). On an M-series Mac Tallyfox uses the chip's media
+engines:
+
+* **Encoding:** new outputs and recorders default to **Apple VideoToolbox (hardware
+  H.264)** and Core Audio AAC, so streams and recordings cost almost no CPU. Several
+  outputs showing the same picture share one encoder (see
+  [Many outputs and recordings at once](#many-outputs-and-recordings-at-once)). For the
+  smallest load, keep every output on VideoToolbox and record outputs with "use the
+  stream's encoding".
+* **Decoding:** video files added with Add Input or by drag and drop use **hardware
+  decoding** (VideoToolbox), so several clips can play at once. For inputs made with an
+  older version: Source Properties → "Use hardware decoding when available".
+* **Retina:** previews, the monitor wall and display outputs render at the screen's full
+  resolution.
+* **Previews:** Settings → Performance pauses previews on a screen covered by a
+  fullscreen app and in hidden windows, and lowers the thumbnails' frame rate; outputs are
+  never affected.
+* **Install:** use the `.pkg` (right-click → Open the first time, since it isn't signed by
+  Apple). It installs into your user's OBS plugin folder, and the built-in updater keeps
+  it current from then on.
+* **Display outputs:** an HDMI / USB-C / Thunderbolt screen works as a Tallyfox display
+  output; set it to *Extend* (not Mirror) in System Settings → Displays.
+
+Menu shortcuts written here with Ctrl use ⌘ on a Mac (for example ⌘S saves the project).
+
 > **Video format:** resolution and frame rate come from **OBS Settings → Video**.
 > Blackmagic outputs start only when the device mode's frame rate matches it (for example,
 > 1080p29.97 in OBS → "1080p29.97" mode on the card). For HDMI / display outputs, set
@@ -145,7 +178,9 @@ is unavailable on Wayland; NDI and Blackmagic need their vendors' drivers on eac
 ### Releasing (builds for every system, kept on GitHub)
 
 1. Raise `"version"` in `buildspec.json` (for example `0.1.0` → `0.2.0`; use
-   `0.2.0-beta1` for a test release), commit and push.
+   `0.2.0-beta1` for a test release), add a `## <version>` section with the changes
+   to [CHANGELOG.md](CHANGELOG.md), commit and push. That section becomes the release's
+   patch notes on GitHub and in the in-app update window.
 2. On GitHub open **Actions → Release → Run workflow** (branch `main`) and press the
    green button. Tick *pre-release* for a beta.
 3. About 15 minutes later the release appears under **Releases** with the Windows
@@ -434,8 +469,11 @@ Not yet tested here, because the build machine has no hardware or Mac:
 * the Apple VideoToolbox hardware encoder (the settings are mapped to its own
   names: CBR / ABR / CRF, B-frames on/off, max bitrate), and a physical second
   display on a Mac;
-* the macOS build itself. CI builds it, but the first run on a Mac should be
-  checked.
+* the macOS build itself. CI builds it and its contents were checked (a universal
+  arm64 + x86_64 bundle, signed ad hoc, macOS 12 or newer), but it hasn't been run on a
+  Mac by the author;
+* dragging files in from Finder and Explorer (tested with X11 drag and drop on Linux,
+  which goes through the same Qt code).
 
 Notes: a display (HDMI / DisplayPort) output carries video only; for sound on that
 screen, route the Mac's audio output to it (for example, a macOS Multi-Output

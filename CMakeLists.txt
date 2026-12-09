@@ -78,6 +78,8 @@ target_sources(
     src/zip-store.hpp
     src/updater.cpp
     src/updater.hpp
+    src/media-files.cpp
+    src/media-files.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp

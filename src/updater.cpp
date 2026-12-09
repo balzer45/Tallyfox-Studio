@@ -403,6 +403,7 @@ void UpdateManager::loadStaged()
 	const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
 	m_latest = o.value("version").toString();
 	m_page = o.value("page").toString();
+	m_notes = o.value("notes").toString();
 	m_readyFile = o.value("file").toString();
 	m_readyPayload = o.value("payload").toString();
 	const bool ok = (!m_readyFile.isEmpty() && QFileInfo::exists(m_readyFile)) ||
@@ -486,6 +487,8 @@ void UpdateManager::gotManifest(const QByteArray &json, bool userAsked)
 		return;
 	}
 	m_page = o.value("page").toString();
+	if (!(m_state == State::Ready && m_latest == version))
+		m_notes = o.value("notes").toString();
 	if (compareVersions(version, currentVersion()) <= 0) {
 		m_latest = version;
 		obs_log(LOG_INFO, "Update check: %s is the newest version", currentVersion().toUtf8().constData());
@@ -730,6 +733,7 @@ void UpdateManager::writeReady(const QString &payload)
 	QJsonObject o;
 	o["version"] = m_latest;
 	o["page"] = m_page;
+	o["notes"] = m_notes;
 	o["kind"] = (int)m_kind;
 	o["file"] = m_readyFile;
 	o["payload"] = payload;

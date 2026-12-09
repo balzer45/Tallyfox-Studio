@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include "engine.hpp"
+#include "media-files.hpp"
 #include "outputs.hpp"
 #include "triggers.hpp"
 #include "calls.hpp"
@@ -356,9 +357,22 @@ void FunctionRegistry::registerAll()
 		ENGINE->moveInput(in->key, c.value.toInt() - 1);
 		return FunctionResult::success();
 	});
-	add("AddInput", I, "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1", false,
-	    "type|title", [](const FunctionCall &c) {
+	add("AddInput", I,
+	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>' or 'File|<file or folder>' "
+	    "(the kind is recognised from the file)",
+	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
+		    static const QStringList fileKinds = {"file", "video", "image", "audio", "photos", "folder",
+							  "playlist", "browser", "text"};
+		    if (p.size() >= 2 && fileKinds.contains(p[0].trimmed().toLower())) {
+			    const QString path = p.mid(1).join('|').trimmed();
+			    MediaFiles::Result r = MediaFiles::addPaths({path});
+			    if (r.keys.isEmpty())
+				    return FunctionResult::fail(r.skipped.isEmpty() ? QStringLiteral("Could not create input")
+										    : r.skipped.first());
+			    return FunctionResult::success(r.keys.first());
+		    }
 		    QString key = ENGINE->createInput(p.value(0), p.value(1, p.value(0)));
 		    return key.isEmpty() ? FunctionResult::fail("Could not create input")
 					 : FunctionResult::success(key);

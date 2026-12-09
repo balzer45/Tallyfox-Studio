@@ -2,6 +2,14 @@
  * Tallyfox Studio - main switcher window
  */
 #include "main-window.hpp"
+#include "../media-files.hpp"
+#include <QDrag>
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QScrollBar>
+#include <QStatusBar>
+#include <QApplication>
 #include "monitor-window.hpp"
 #include "../audio-monitor.hpp"
 #include "obs-display.hpp"
@@ -420,6 +428,7 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	connect(m_display, &OMDisplay::clicked, this, [this]() { ENGINE->setPreview(m_key); });
 	connect(m_display, &OMDisplay::doubleClicked, this, [this]() { emit settingsRequested(m_key); });
 	connect(m_display, &OMDisplay::rightClicked, this, [this](const QPoint &p) { contextMenu(p); });
+	connect(m_display, &OMDisplay::dragRequested, this, &InputTile::startDrag);
 
 	auto *row = new QHBoxLayout();
 	row->setSpacing(2);
@@ -534,6 +543,63 @@ void InputTile::refreshMedia()
 	m_transport->tick();
 	if (m_media->text() != m_transport->remaining())
 		m_media->setText(m_transport->remaining());
+}
+
+static const char *kInputMime = "application/x-tallyfox-input";
+
+void InputTile::mousePressEvent(QMouseEvent *e)
+{
+	if (e->button() == Qt::LeftButton) {
+		m_pressPos = e->position().toPoint();
+		m_dragArmed = true;
+	}
+	QFrame::mousePressEvent(e);
+}
+
+void InputTile::mouseMoveEvent(QMouseEvent *e)
+{
+	if (m_dragArmed && (e->buttons() & Qt::LeftButton) &&
+	    (e->position().toPoint() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+		m_dragArmed = false;
+		startDrag();
+		return;
+	}
+	QFrame::mouseMoveEvent(e);
+}
+
+void InputTile::startDrag()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	/* a small card with the input's number and name (the live picture can't be grabbed) */
+	const qreal dpr = devicePixelRatioF();
+	QPixmap pm(QSize(180, 34) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	{
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setPen(QColor(59, 130, 246));
+		p.setBrush(QColor(42, 45, 51, 235));
+		p.drawRoundedRect(QRectF(0.5, 0.5, 179, 33), 5, 5);
+		p.setPen(QColor(230, 232, 236));
+		QFont f = font();
+		f.setBold(true);
+		p.setFont(f);
+		const QString text = QStringLiteral("%1  %2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title);
+		p.drawText(QRect(10, 0, 162, 34), Qt::AlignVCenter | Qt::AlignLeft,
+			   p.fontMetrics().elidedText(text, Qt::ElideRight, 162));
+	}
+	auto *mime = new QMimeData;
+	mime->setData(kInputMime, m_key.toUtf8());
+	auto *drag = new QDrag(this);
+	drag->setMimeData(mime);
+	drag->setPixmap(pm);
+	drag->setHotSpot(QPoint(20, 17));
+	/* the drop is applied after exec() returns (see OpenMixWindow::dropEvent), since moving the
+	 * input rebuilds the input bar and deletes this tile */
+	drag->exec(Qt::MoveAction);
 }
 
 void InputTile::contextMenu(const QPoint &pos)
@@ -811,6 +877,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	auto *root = new QWidget(this);
 	root->setObjectName("omRoot");
 	setCentralWidget(root);
+	setAcceptDrops(true);
 	auto *rootLayout = new QVBoxLayout(root);
 	rootLayout->setContentsMargins(6, 6, 6, 6);
 	rootLayout->setSpacing(6);
@@ -1267,6 +1334,12 @@ void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
 			notes = box.addButton("What's New…", QMessageBox::HelpRole);
 		box.setText(text);
 		box.setInformativeText(u->kindText());
+		if (!u->releaseNotes().isEmpty() && u->state() != UpdateManager::State::UpToDate) {
+			/* the release's patch notes, as plain text under "Show Details…" */
+			QString notesText = u->releaseNotes();
+			notesText.remove("**").remove('`');
+			box.setDetailedText(QStringLiteral("What's new in %1\n\n%2").arg(v, notesText.trimmed()));
+		}
 		box.exec();
 		QAbstractButton *b = box.clickedButton();
 		if (b && b == notes) {
@@ -1473,14 +1546,39 @@ QWidget *OpenMixWindow::buildBottomBar()
 
 void OpenMixWindow::rebuildInputs()
 {
-	for (auto *t : m_tiles)
+	/* out of the layouts and hidden now; deleted later (a tile may be mid-drag, or a dialog's
+	 * event loop may be running, which holds the deletion back) */
+	auto *flow = static_cast<FlowLayout *>(m_inputContainer->layout());
+	/* keep the input bar where it was scrolled to (moving or adding inputs rebuilds it) */
+	QScrollBar *sb = m_inputScroll->verticalScrollBar();
+	const int scrollPos = sb->value();
+	if (scrollPos > 0) {
+		/* the bar shrinks while the tiles are replaced; put it back once it's long enough */
+		auto conn = std::make_shared<QMetaObject::Connection>();
+		*conn = connect(sb, &QScrollBar::rangeChanged, this, [sb, scrollPos, conn](int, int max) {
+			if (max >= scrollPos) {
+				sb->setValue(scrollPos);
+				QObject::disconnect(*conn);
+			}
+		});
+		QTimer::singleShot(250, this, [sb, scrollPos, conn]() {
+			if (QObject::disconnect(*conn))
+				sb->setValue(scrollPos);
+		});
+	}
+	for (auto *t : m_tiles) {
+		flow->removeWidget(t);
+		t->hide();
 		t->deleteLater();
+	}
 	m_tiles.clear();
-	for (auto *s : m_strips)
+	for (auto *s : m_strips) {
+		m_mixerLayout->removeWidget(s);
+		s->hide();
 		s->deleteLater();
+	}
 	m_strips.clear();
 
-	auto *flow = static_cast<FlowLayout *>(m_inputContainer->layout());
 	for (int i = 0; i < ENGINE->inputCount(); i++) {
 		Input *in = ENGINE->inputAt(i);
 		auto *tile = new InputTile(in->key, m_inputContainer);
@@ -1566,6 +1664,157 @@ void OpenMixWindow::refreshListen()
 			m_busHp[b]->setChecked(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)));
 	for (auto *s : m_strips)
 		s->refreshListen();
+}
+
+/* ------------------------------------------------------------------ */
+/* drag and drop: move inputs in the input bar, drop files to add them */
+
+static QStringList localFiles(const QMimeData *m)
+{
+	QStringList out;
+	if (!m || !m->hasUrls())
+		return out;
+	for (const QUrl &u : m->urls())
+		if (u.isLocalFile() && !u.toLocalFile().isEmpty())
+			out << u.toLocalFile();
+	return out;
+}
+
+int OpenMixWindow::dropIndexAt(const QPoint &windowPos, QRect *marker) const
+{
+	QWidget *vp = m_inputScroll->viewport();
+	if (!vp->rect().contains(vp->mapFrom(this, windowPos)))
+		return -1;
+	const QPoint p = m_inputContainer->mapFrom(this, windowPos);
+	const int n = (int)m_tiles.size();
+	/* tiles flow left to right, top to bottom: the first tile this point is before */
+	int idx = n;
+	for (int i = 0; i < n; i++) {
+		const QRect g = m_tiles[i]->geometry();
+		if (p.y() < g.top() || (p.y() <= g.bottom() + 3 && p.x() < g.center().x())) {
+			idx = i;
+			break;
+		}
+	}
+	if (marker) {
+		if (n == 0) {
+			*marker = QRect(6, 6, 4, 120);
+		} else if (idx > 0 && (idx == n || p.y() <= m_tiles[idx - 1]->geometry().bottom() + 3)) {
+			const QRect g = m_tiles[idx - 1]->geometry(); /* after the previous tile, same row */
+			*marker = QRect(g.right() + 1, g.top(), 4, g.height());
+		} else {
+			const QRect g = m_tiles[idx]->geometry();
+			*marker = QRect(g.left() - 5, g.top(), 4, g.height());
+		}
+	}
+	return idx;
+}
+
+void OpenMixWindow::dragEnterEvent(QDragEnterEvent *e)
+{
+	if (e->mimeData()->hasFormat(kInputMime) || !localFiles(e->mimeData()).isEmpty())
+		e->acceptProposedAction();
+	else
+		e->ignore();
+}
+
+void OpenMixWindow::dragMoveEvent(QDragMoveEvent *e)
+{
+	const QPoint pos = e->position().toPoint();
+	const bool internal = e->mimeData()->hasFormat(kInputMime);
+	QRect marker;
+	const int idx = dropIndexAt(pos, &marker);
+	if (!m_dropMarker) {
+		m_dropMarker = new QWidget(m_inputContainer);
+		m_dropMarker->setAttribute(Qt::WA_TransparentForMouseEvents);
+		m_dropMarker->setStyleSheet("background:#3b82f6;border-radius:2px;");
+	}
+	if (m_dropMarker->parentWidget() != m_inputContainer)
+		m_dropMarker->setParent(m_inputContainer);
+	if (idx >= 0) {
+		m_dropMarker->setGeometry(marker);
+		m_dropMarker->show();
+		m_dropMarker->raise();
+		/* scroll the input bar when dragging near its top or bottom edge */
+		QWidget *vp = m_inputScroll->viewport();
+		const int y = vp->mapFrom(this, pos).y();
+		QScrollBar *sb = m_inputScroll->verticalScrollBar();
+		if (y < 30)
+			sb->setValue(sb->value() - 20);
+		else if (y > vp->height() - 30)
+			sb->setValue(sb->value() + 20);
+	} else {
+		m_dropMarker->hide();
+	}
+	/* an input can only go somewhere in the input bar; files can be dropped anywhere */
+	if (internal && idx < 0)
+		e->ignore();
+	else
+		e->acceptProposedAction();
+}
+
+void OpenMixWindow::dragLeaveEvent(QDragLeaveEvent *e)
+{
+	if (m_dropMarker)
+		m_dropMarker->hide();
+	e->accept();
+}
+
+void OpenMixWindow::dropEvent(QDropEvent *e)
+{
+	if (m_dropMarker)
+		m_dropMarker->hide();
+	const int idx = dropIndexAt(e->position().toPoint());
+	if (e->mimeData()->hasFormat(kInputMime)) {
+		if (idx < 0) {
+			e->ignore();
+			return;
+		}
+		const QString key = QString::fromUtf8(e->mimeData()->data(kInputMime));
+		e->acceptProposedAction();
+		/* after the drag has finished: moving rebuilds the tiles, the dragged one included */
+		QTimer::singleShot(0, this, [key, idx]() {
+			const int from = ENGINE->indexOf(key);
+			if (from < 0)
+				return;
+			ENGINE->moveInput(key, idx > from ? idx - 1 : idx);
+		});
+		return;
+	}
+	const QStringList files = localFiles(e->mimeData());
+	if (files.isEmpty()) {
+		e->ignore();
+		return;
+	}
+	e->acceptProposedAction();
+	QTimer::singleShot(0, this, [this, files, idx]() { addInputsFromFiles(files, idx); });
+}
+
+void OpenMixWindow::addInputsFromFiles(const QStringList &paths, int insertAt)
+{
+	if (paths.size() > 20 &&
+	    QMessageBox::question(this, "Add Inputs",
+				  QStringLiteral("Add %1 files as %1 inputs?").arg(paths.size())) != QMessageBox::Yes)
+		return;
+	const MediaFiles::Result r = MediaFiles::addPaths(paths, insertAt);
+	if (!r.keys.isEmpty()) {
+		statusBar()->showMessage(r.keys.size() == 1 ? QStringLiteral("Added 1 input")
+							    : QStringLiteral("Added %1 inputs").arg(r.keys.size()),
+					 5000);
+	}
+	if (!r.skipped.isEmpty()) {
+		QMessageBox box(QMessageBox::Information, "Add Inputs",
+				r.keys.isEmpty() ? "Nothing could be added." : "Some files weren't added.",
+				QMessageBox::Ok, this);
+		box.setInformativeText(
+			"Inputs are made from pictures (PNG, JPEG, GIF, WebP, BMP, TGA, PSD), videos (MP4, MOV, "
+			"MKV, WebM, AVI, MXF…), music (MP3, WAV, AAC, M4A, FLAC…), web pages (HTML), text files "
+			"and folders (pictures become a slideshow).");
+		box.setDetailedText(r.skipped.join('\n'));
+		box.exec();
+	}
+	if (!r.projects.isEmpty())
+		Projects::openProject(this, r.projects.first());
 }
 
 /* Media controls under the Output display, one row for each media input that is on

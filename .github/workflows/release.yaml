@@ -51,6 +51,13 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [check-version, build-project]
     steps:
+      - name: Get the Changelog 📝
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          path: repo
+
       - name: Download Build Artifacts 📥
         uses: actions/download-artifact@v4
         with:
@@ -65,8 +72,15 @@ jobs:
             cp "$f" upload/
           done
           ls -l upload
-          # update.json: what Tallyfox's updater reads (releases/latest/download/update.json)
           version="${{ needs.check-version.outputs.version }}"
+          # this version's patch notes: its "## <version>" section of CHANGELOG.md
+          awk -v v="$version" '
+            /^## / { on = ($2 == v); next }
+            on' repo/CHANGELOG.md 2>/dev/null | sed -e '/./,$!d' > changes.md || true
+          if [[ ! -s changes.md ]]; then
+            echo "::warning::CHANGELOG.md has no '## ${version}' section; the release has no patch notes"
+          fi
+          # update.json: what Tallyfox's updater reads (releases/latest/download/update.json)
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${version}"
           assets='{}'
           for f in upload/*; do
@@ -77,10 +91,16 @@ jobs:
           done
           jq -n --arg v "$version" --arg page "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${version}" \
             --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson pre ${{ inputs.prerelease }} \
-            --argjson assets "$assets" \
-            '{version: $v, prerelease: $pre, released: $date, page: $page, assets: $assets}' > upload/update.json
+            --argjson assets "$assets" --rawfile notes changes.md \
+            '{version: $v, prerelease: $pre, released: $date, page: $page, notes: $notes, assets: $assets}' > upload/update.json
           cat upload/update.json
           {
+            if [[ -s changes.md ]]; then
+              echo "## What's new"
+              echo
+              cat changes.md
+              echo
+            fi
             echo "## Downloads"
             echo
             echo "| System | File |"

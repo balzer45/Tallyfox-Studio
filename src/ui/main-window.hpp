@@ -87,8 +87,15 @@ public:
 signals:
 	void settingsRequested(const QString &key, int page = 0);
 
+protected:
+	void mousePressEvent(class QMouseEvent *) override;
+	void mouseMoveEvent(class QMouseEvent *) override;
+
 private:
 	void contextMenu(const QPoint &pos);
+	void startDrag();
+	QPoint m_pressPos;
+	bool m_dragArmed = false;
 	QString m_key;
 	QLabel *m_title;
 	QLabel *m_media;
@@ -169,10 +176,21 @@ public slots:
 	static void showUpdateDialog(QWidget *parent, bool fromMenu);
 	void showFunctionReference();
 
+	/* files dropped on the window or a path list: inputs of the matching kind */
+	void addInputsFromFiles(const QStringList &paths, int insertAt = -1);
+
 protected:
 	void closeEvent(QCloseEvent *) override;
+	void dragEnterEvent(class QDragEnterEvent *) override;
+	void dragMoveEvent(class QDragMoveEvent *) override;
+	void dragLeaveEvent(class QDragLeaveEvent *) override;
+	void dropEvent(class QDropEvent *) override;
 
 private:
+	/* where a drop at `windowPos` goes in the input bar: an index, or -1 when it's
+	 * not over the input bar; `marker` gets the insertion line (container coordinates) */
+	int dropIndexAt(const QPoint &windowPos, QRect *marker = nullptr) const;
+	QWidget *m_dropMarker = nullptr;
 	QWidget *buildTransitionPanel();
 	QWidget *buildBottomBar();
 	void buildMenus();

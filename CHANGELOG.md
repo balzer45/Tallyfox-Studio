@@ -1,0 +1,66 @@
+# Tallyfox Studio changes
+
+Each release's section below is also its patch notes on GitHub and in the in-app update
+window (Help → Check for Updates… → Show Details…).
+
+## 0.5.0
+
+### New
+- **Drag inputs to reorder them.** Grab an input's picture or name in the input bar and drop it
+  where it should go; a blue line shows where it will land, and the bar scrolls when you drag
+  near its edge. Input numbers follow the new order, so the vMix API, Companion and shortcuts
+  use it straight away.
+- **Drop files on the window to add inputs.** Tallyfox recognises each file and makes the right
+  kind of input:
+  - pictures (PNG, JPEG, GIF, WebP, BMP, TGA, PSD) → Image
+  - videos (MP4, MOV, MKV, WebM, AVI, MXF, MPEG-TS…) → Video
+  - music (MP3, WAV, AAC, M4A, FLAC, OGG, AIFF…) → Audio
+  - a folder of pictures → Image slideshow; a folder of videos or music → VLC playlist
+    (or one input per file without the VLC plugin)
+  - web pages (HTML) → Browser; text files → a text input that shows the file
+  - a `.tallyfox` project → opens it
+
+  Files with an unusual extension are recognised by their content. Drop them on the input bar
+  to put them at that spot, or anywhere else to add them at the end. Anything that can't be
+  added is listed with the reason.
+- `AddInput` takes vMix-style files too: `Video|<file>`, `Image|<file>`, `Audio|<file>`,
+  `Photos|<folder>` or `File|<file or folder>`.
+- The update window shows the new version's patch notes (Show Details…).
+
+### Better
+- **Hardware video decoding** for video files (Apple VideoToolbox on a Mac, NVIDIA / Intel / AMD
+  on Windows and Linux), for new video inputs from Add Input and drag and drop. Playing several
+  clips at once takes much less CPU, especially on Apple Silicon. When a file can't be decoded
+  in hardware, it falls back to software by itself. Existing inputs: Source Properties →
+  "Use hardware decoding when available".
+- The input bar keeps its scroll position when inputs are added, removed or moved.
+
+## 0.4.1
+
+- Installs into OBS 33's new plugin folders as well as the old ones, so it works on OBS 31, 32,
+  33 and later without being marked "Legacy". Installs from older versions move over by
+  themselves on OBS 33, and the updater keeps both copies current.
+
+## 0.4.0
+
+- **Automatic updates:** checks GitHub at startup and every 6 hours, downloads in the
+  background, checks the SHA-256, and installs when OBS closes (or Restart OBS Now).
+- **Many outputs at once:** outputs showing the same picture share one render and one encoder
+  (two recorders and a third recording: 298% → 234% OBS CPU). New per-output **Own render**
+  option to switch an output's feed live without a restart.
+- **Media controls under the Output display** for every clip on air (program, its layers,
+  overlay channels).
+- Recordings never overwrite an earlier file: a name that's taken gets " (2)".
+
+## 0.3.0
+
+- **Projects:** File menu with Open, Save, Save As, **Save Bundle** (project plus every media
+  file in one `.zip`, ZIP64 for big files), Open Recent and **Import Inputs from Project**.
+
+## 0.2.2
+
+- Overlay channels remember their input.
+- Per-output audio can be a single input's audio.
+- SRT listener outputs restart cleanly.
+
+Older releases: see the Releases page on GitHub.
