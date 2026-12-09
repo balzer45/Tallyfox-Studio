@@ -32,6 +32,18 @@ void OpenMixSettings::load()
 	pauseCoveredPreviews = obs_data_get_bool(d, "pause_covered_previews");
 	pauseAllWhileFullscreen = obs_data_get_bool(d, "pause_all_while_fullscreen");
 	obsGlobalAudio = (int)obs_data_get_int(d, "obs_global_audio");
+	recentProjects.clear();
+	OBSDataArrayAutoRelease recent = obs_data_get_array(d, "recent_projects");
+	for (size_t i = 0; i < obs_data_array_count(recent); i++) {
+		OBSDataAutoRelease o = obs_data_array_item(recent, i);
+		recentProjects << QString::fromUtf8(obs_data_get_string(o, "path"));
+	}
+	projectFiles.clear();
+	OBSDataAutoRelease files = obs_data_get_obj(d, "project_files");
+	for (obs_data_item_t *item = obs_data_first(files); item; obs_data_item_next(&item))
+		projectFiles.insert(QString::fromUtf8(obs_data_item_get_name(item)),
+				    QString::fromUtf8(obs_data_item_get_string(item)));
+	lastProjectDir = QString::fromUtf8(obs_data_get_string(d, "last_project_dir"));
 }
 
 void OpenMixSettings::save() const
@@ -54,6 +66,18 @@ void OpenMixSettings::save() const
 	obs_data_set_bool(d, "pause_covered_previews", pauseCoveredPreviews);
 	obs_data_set_bool(d, "pause_all_while_fullscreen", pauseAllWhileFullscreen);
 	obs_data_set_int(d, "obs_global_audio", obsGlobalAudio);
+	OBSDataArrayAutoRelease recent = obs_data_array_create();
+	for (const QString &r : recentProjects) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "path", r.toUtf8().constData());
+		obs_data_array_push_back(recent, o);
+	}
+	obs_data_set_array(d, "recent_projects", recent);
+	OBSDataAutoRelease files = obs_data_create();
+	for (auto it = projectFiles.begin(); it != projectFiles.end(); ++it)
+		obs_data_set_string(files, it.key().toUtf8().constData(), it.value().toUtf8().constData());
+	obs_data_set_obj(d, "project_files", files);
+	obs_data_set_string(d, "last_project_dir", lastProjectDir.toUtf8().constData());
 	obs_data_save_json_safe(d, path, "tmp", "bak");
 	bfree(path);
 }

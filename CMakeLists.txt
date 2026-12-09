@@ -72,6 +72,10 @@ target_sources(
     src/global-audio.hpp
     src/input-audio-tap.cpp
     src/input-audio-tap.hpp
+    src/projects.cpp
+    src/projects.hpp
+    src/zip-store.cpp
+    src/zip-store.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp

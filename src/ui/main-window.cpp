@@ -35,6 +35,7 @@
 #include <QPushButton>
 #include <QToolButton>
 #include "../debug-log.hpp"
+#include "../projects.hpp"
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
@@ -722,6 +723,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 {
 	setWindowTitle("Tallyfox Studio");
 	setObjectName("OpenMixWindow");
+	/* the project (OBS scene collection) in the title, like vMix */
+	auto showProject = [this]() {
+		const QString name = Projects::currentName();
+		setWindowTitle(name.isEmpty() ? QStringLiteral("Tallyfox Studio")
+					      : QStringLiteral("%1 - Tallyfox Studio").arg(name));
+	};
+	connect(ENGINE, &OpenMixEngine::stateLoaded, this, showProject);
+	showProject();
 	setStyleSheet(kStyle);
 	resize(1600, 960);
 
@@ -1000,6 +1009,8 @@ void OpenMixWindow::closeEvent(QCloseEvent *e)
 
 void OpenMixWindow::buildMenus()
 {
+	Projects::buildFileMenu(menuBar()->addMenu("&File"), this);
+
 	QMenu *file = menuBar()->addMenu("&Inputs");
 	file->addAction("Add Input…", QKeySequence("Ctrl+I"), this, &OpenMixWindow::showAddInput);
 	file->addAction("Input Settings (preview)…", this, [this]() {

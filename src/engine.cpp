@@ -1853,6 +1853,100 @@ void OpenMixEngine::save(obs_data_t *data) const
 	obs_data_set_obj(data, "variables", vars);
 }
 
+/* Inputs from saved data. With asNew (importing from another project) each input gets a new
+ * key and fresh source uuids, and layers point at the new keys of inputs imported alongside;
+ * a layer showing an input that was not imported is left empty. onlyKeys limits which saved
+ * inputs are restored (empty = all). Returns the keys of the restored inputs. */
+QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, const QSet<QString> &onlyKeys)
+{
+	QStringList added;
+	QHash<QString, QString> keyMap; /* saved key -> key in this project */
+	const size_t count = obs_data_array_count(inputs);
+	for (size_t i = 0; i < count; i++) {
+		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
+		const QString savedKey = QString::fromUtf8(obs_data_get_string(o, "key"));
+		if (!onlyKeys.isEmpty() && !onlyKeys.contains(savedKey))
+			continue;
+		OBSDataAutoRelease srcData = obs_data_get_obj(o, "source");
+		if (asNew && srcData) {
+			/* a copy without uuids, so it can't collide with sources already loaded */
+			OBSDataAutoRelease copy = obs_data_create_from_json(obs_data_get_json(srcData));
+			obs_data_unset_user_value(copy, "uuid");
+			OBSDataArrayAutoRelease filters = obs_data_get_array(copy, "filters");
+			for (size_t f = 0; f < obs_data_array_count(filters); f++) {
+				OBSDataAutoRelease fo = obs_data_array_item(filters, f);
+				obs_data_unset_user_value(fo, "uuid");
+			}
+			srcData = std::move(copy);
+		}
+		OBSSourceAutoRelease src = obs_load_private_source(srcData);
+		if (!src) {
+			obs_log(LOG_WARNING, "Could not restore input '%s'", obs_data_get_string(o, "title"));
+			continue;
+		}
+		obs_source_load2(src);
+		QString key = addInput(src, QString::fromUtf8(obs_data_get_string(o, "title")),
+				       asNew ? QString() : savedKey);
+		Input *in = inputByKey(key);
+		if (!in)
+			continue;
+		keyMap.insert(savedKey, key);
+		added << key;
+		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
+		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
+					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
+					 : 1u;
+		obs_source_set_audio_mixers(in->source, in->audioBuses);
+		in->loop = obs_data_get_bool(o, "loop");
+		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
+		in->panX = obs_data_get_double(o, "pan_x");
+		in->panY = obs_data_get_double(o, "pan_y");
+		applyMainTransform(in);
+	}
+	/* layers second pass (they reference other inputs) */
+	for (size_t i = 0; i < count; i++) {
+		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
+		Input *in = inputByKey(keyMap.value(QString::fromUtf8(obs_data_get_string(o, "key"))));
+		if (!in)
+			continue;
+		OBSDataArrayAutoRelease layers = obs_data_get_array(o, "layers");
+		for (int l = 0; l < kMaxLayers && l < (int)obs_data_array_count(layers); l++) {
+			OBSDataAutoRelease lo = obs_data_array_item(layers, l);
+			InputLayer &L = in->layers[l];
+			const QString layerKey = QString::fromUtf8(obs_data_get_string(lo, "input"));
+			L.inputKey = asNew ? keyMap.value(layerKey) : layerKey;
+			L.enabled = obs_data_get_bool(lo, "enabled");
+			L.x = obs_data_get_double(lo, "x");
+			L.y = obs_data_get_double(lo, "y");
+			L.w = obs_data_get_double(lo, "w");
+			L.h = obs_data_get_double(lo, "h");
+			L.cropL = obs_data_get_double(lo, "crop_l");
+			L.cropT = obs_data_get_double(lo, "crop_t");
+			L.cropR = obs_data_get_double(lo, "crop_r");
+			L.cropB = obs_data_get_double(lo, "crop_b");
+			if (L.w <= 0)
+				L.w = 1;
+			if (L.h <= 0)
+				L.h = 1;
+			applyLayer(in, l);
+		}
+	}
+	return added;
+}
+
+QStringList OpenMixEngine::importInputs(obs_data_array_t *inputs, const QSet<QString> &onlyKeys)
+{
+	if (!m_initialized)
+		return {};
+	QStringList added = restoreInputs(inputs, true, onlyKeys);
+	if (!added.isEmpty()) {
+		refreshAudioBus();
+		emit inputsChanged();
+		emit tallyChanged();
+	}
+	return added;
+}
+
 void OpenMixEngine::load(obs_data_t *data)
 {
 	if (!m_initialized)
@@ -1901,60 +1995,7 @@ void OpenMixEngine::load(obs_data_t *data)
 		m_ftbDurationMs = (int)obs_data_get_int(data, "ftb_duration");
 
 	OBSDataArrayAutoRelease inputs = obs_data_get_array(data, "inputs");
-	size_t count = obs_data_array_count(inputs);
-	std::vector<OBSDataAutoRelease> pendingLayers;
-	for (size_t i = 0; i < count; i++) {
-		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
-		OBSDataAutoRelease srcData = obs_data_get_obj(o, "source");
-		OBSSourceAutoRelease src = obs_load_private_source(srcData);
-		if (!src) {
-			obs_log(LOG_WARNING, "Could not restore input '%s'", obs_data_get_string(o, "title"));
-			continue;
-		}
-		obs_source_load2(src);
-		QString key = addInput(src, QString::fromUtf8(obs_data_get_string(o, "title")),
-				       QString::fromUtf8(obs_data_get_string(o, "key")));
-		Input *in = inputByKey(key);
-		if (!in)
-			continue;
-		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
-		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
-					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
-					 : 1u;
-		obs_source_set_audio_mixers(in->source, in->audioBuses);
-		in->loop = obs_data_get_bool(o, "loop");
-		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
-		in->panX = obs_data_get_double(o, "pan_x");
-		in->panY = obs_data_get_double(o, "pan_y");
-		applyMainTransform(in);
-	}
-	/* layers second pass (they reference other inputs) */
-	for (size_t i = 0; i < count; i++) {
-		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
-		Input *in = inputByKey(QString::fromUtf8(obs_data_get_string(o, "key")));
-		if (!in)
-			continue;
-		OBSDataArrayAutoRelease layers = obs_data_get_array(o, "layers");
-		for (int l = 0; l < kMaxLayers && l < (int)obs_data_array_count(layers); l++) {
-			OBSDataAutoRelease lo = obs_data_array_item(layers, l);
-			InputLayer &L = in->layers[l];
-			L.inputKey = QString::fromUtf8(obs_data_get_string(lo, "input"));
-			L.enabled = obs_data_get_bool(lo, "enabled");
-			L.x = obs_data_get_double(lo, "x");
-			L.y = obs_data_get_double(lo, "y");
-			L.w = obs_data_get_double(lo, "w");
-			L.h = obs_data_get_double(lo, "h");
-			L.cropL = obs_data_get_double(lo, "crop_l");
-			L.cropT = obs_data_get_double(lo, "crop_t");
-			L.cropR = obs_data_get_double(lo, "crop_r");
-			L.cropB = obs_data_get_double(lo, "crop_b");
-			if (L.w <= 0)
-				L.w = 1;
-			if (L.h <= 0)
-				L.h = 1;
-			applyLayer(in, l);
-		}
-	}
+	restoreInputs(inputs, false, {});
 
 	OBSDataAutoRelease vars = obs_data_get_obj(data, "variables");
 	for (obs_data_item_t *item = obs_data_first(vars); item; obs_data_item_next(&item))

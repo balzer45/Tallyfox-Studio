@@ -15,6 +15,7 @@
 #include <QStringList>
 #include <QVector>
 #include <QHash>
+#include <QSet>
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
@@ -135,6 +136,8 @@ public:
 	void moveInput(const QString &key, int newIndex);
 	void renameInput(const QString &key, const QString &title);
 	QString duplicateInput(const QString &key);
+	/* inputs saved in another project ("inputs" of its Tallyfox data), with new keys */
+	QStringList importInputs(obs_data_array_t *inputs, const QSet<QString> &onlyKeys = {});
 
 	/* layers */
 	void setLayer(const QString &inputKey, int layer, const QString &layerInputKey);
@@ -267,6 +270,7 @@ private:
 	void showTransitionSlot(int i);
 	void startTransition(int slot, const QString &type, int durationMs, obs_source_t *dest);
 	void applyLayer(Input *in, int layer);
+	QStringList restoreInputs(obs_data_array_t *inputs, bool asNew, const QSet<QString> &onlyKeys);
 	void applyMainTransform(Input *in);
 	void refreshAudioBus();
 	void attachInputRuntime(Input *in);

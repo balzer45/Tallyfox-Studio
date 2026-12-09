@@ -5,6 +5,8 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
+#include <QHash>
 
 struct OpenMixSettings {
 	bool openOnStartup = true;    /* show the switcher when OBS starts */
@@ -20,6 +22,12 @@ struct OpenMixSettings {
 
 	/* OBS's own audio devices (Desktop Audio, Mic/Aux): see GlobalAudio::Mode */
 	int obsGlobalAudio = 0;
+
+	/* projects: File > Open Recent, and the .tallyfox file each scene collection was opened
+	 * from or last saved to (File > Save writes back there) */
+	QStringList recentProjects;
+	QHash<QString, QString> projectFiles;
+	QString lastProjectDir;
 
 	static OpenMixSettings &get();
 	void load();
