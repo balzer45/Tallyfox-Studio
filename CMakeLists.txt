@@ -29,6 +29,8 @@ set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUT
 
 if(WIN32)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
+  # keep <windows.h> from defining min/max macros (they break std::min / std::max)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX)
 endif()
 
 if(OS_LINUX)
