@@ -49,6 +49,31 @@ private:
 	int m_holdTicks = 0;
 };
 
+/* play / pause / seek bar for one media input (video and music files, playlists,
+ * slideshows). Under an input tile it is two rows; under the Output display it is one
+ * row headed by the input's name. */
+class MediaTransport : public QWidget {
+	Q_OBJECT
+public:
+	MediaTransport(const QString &key, bool wide, QWidget *parent = nullptr);
+	QString key() const { return m_key; }
+	void setKey(const QString &key);
+	void refresh(); /* the input's type, name and loop setting */
+	void tick();    /* position and play state */
+	QString remaining() const { return m_remaining; }
+
+private:
+	QString m_key;
+	bool m_wide;
+	QLabel *m_title = nullptr;
+	QLabel *m_left = nullptr;
+	QPushButton *m_play, *m_prev, *m_next, *m_loop;
+	QSlider *m_seek;
+	QLabel *m_elapsed;
+	QString m_remaining;
+	bool m_seeking = false;
+};
+
 /* one input in the input bar */
 class InputTile : public QFrame {
 	Q_OBJECT
@@ -70,14 +95,7 @@ private:
 	OMDisplay *m_display;
 	QPushButton *m_ov[kMaxOverlayChannels];
 	QPushButton *m_audio;
-	QPushButton *m_loop;
-	/* media transport */
-	QWidget *m_transport;
-	QPushButton *m_play;
-	QPushButton *m_prev, *m_next;
-	class QSlider *m_seek;
-	QLabel *m_elapsed;
-	bool m_seeking = false;
+	MediaTransport *m_transport;
 	bool m_isMedia = false;
 
 public:
@@ -148,6 +166,7 @@ public slots:
 	void showTriggers();
 	void showShortcuts();
 	void showSettings();
+	static void showUpdateDialog(QWidget *parent, bool fromMenu);
 	void showFunctionReference();
 
 protected:
@@ -162,6 +181,10 @@ private:
 
 	OMDisplay *m_preview;
 	OMDisplay *m_program;
+	/* media controls for what is on air, under the Output display */
+	QWidget *m_pgMedia = nullptr;
+	QVector<MediaTransport *> m_pgTransports;
+	void refreshOutputMedia();
 	QLabel *m_previewLabel;
 	QLabel *m_programLabel;
 

@@ -35,7 +35,7 @@ Blackmagic SDI.
 | SDI/HDMI capture | ✅ Blackmagic DeckLink, UVC/USB cameras, capture cards |
 | Video, image, slideshow, playlist, browser, colour, title/text, SRT/RTMP/RTSP stream inputs, desktop/window/audio capture | ✅ Plus any other OBS source type through "Other…" |
 | **Multi-view layers per input** | ✅ 10 layers per input, edited **visually**: drag each layer's box on a canvas to move it, drag edges or corners to resize (Shift keeps the shape, snapping to edges, centre, thirds and other layers; Alt turns snapping off; arrow keys nudge), with a live result preview, 16 quick positions (PiP corners, side by side, quarters, lower third, logo…), exact % fields, crop and raise / lower. Right-click a tile → **Layers…**. Changes apply live |
-| **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart |
+| **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart. **Whatever is on air gets the same controls under the Output display**: one row for each media input in the output (the program input, media in its layers, media on the overlay channels), with its name, so a clip can be paused, seeked or restarted without finding its tile |
 | Preview / Program, Quick Play, Cut, 4 transition buttons, T-bar | ✅ Effects: Fade, Swipe (Merge), Slide, Luma Wipe, Stinger, Fade-to-colour, Cut, plus any installed OBS transition, each with its own duration |
 | **Overlay channels** with their own fade or cut transitions | ✅ **8 channels**, each with its own effect and duration, and its own **position: Fullscreen or picture-in-picture** (10 PIP presets or a custom box you drag on a canvas). **Each channel remembers its input**: the overlay buttons, F1–F8, hotkeys and `OverlayInputN` without an input bring back the input last used on that channel (preview only the first time); an input tile's OV button puts a new input on it. Right-click an overlay button → Position, or put the preview input on it. Functions `SetOverlayPosition1…8` (Value = `Fullscreen`, `TopRight`… or `x,y,w,h` %), `OverlayInputNFullscreen`, `OverlayInputNPIP`. Keys F1–F8 |
 | **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary Tallyfox output, and plays **in the same browser tab** (one link: their camera goes out, the show comes back full size with their own camera small in the corner). The return feed connects by itself once the guest's page is open and reconnects if they reload. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
@@ -60,6 +60,7 @@ Blackmagic SDI.
 | Scripting | ✅ OBS Lua/Python scripts can call any function through `proc_handler` `openmix_function` |
 | Streaming / Recording / Virtual camera | ✅ Uses OBS's own outputs, which carry the Tallyfox program |
 | Autosave | ✅ Every change is saved into the OBS scene collection |
+| **Automatic updates** | ✅ Tallyfox checks GitHub for a new release when OBS starts and every 6 hours, downloads it in the background, checks its SHA-256, and **installs it the next time OBS closes**. A button by the menu bar shows "Update X available / ready"; **Restart OBS Now** installs it and reopens OBS straight away (refused while streaming or recording). Help → **Check for Updates…**; Settings → **Updates** turns checking or automatic installing off. See [Updates](#updates) |
 | **Projects: Open / Save / Save As / Save Bundle / Import** | ✅ A **File** menu like vMix's. A project is the OBS scene collection Tallyfox lives in (inputs, layers, overlays, outputs, triggers, shortcuts), and the window title shows its name. **Save Project** (Ctrl+S) / **Save As** (Ctrl+Shift+S) write it to a `.tallyfox` file; media stays where it is on disk. **Save Bundle** writes a `.zip` with the project plus a copy of every file it uses (videos, images, audio, slideshow folders, LUTs…), so the show can move to another computer, ZIP64 included for files over 4 GB. **Open Project** (Ctrl+O, or Open Recent) takes a `.tallyfox`, a bundle (its media is unpacked into a folder you choose) or a plain OBS scene collection `.json`. It adds the project to OBS as a **new scene collection** and switches to it; the one you were on stays in OBS's Scene Collection menu, untouched. Opening a file that is already open offers to just switch to it. If the project was made at another canvas size or frame rate, Tallyfox says so. **Import Inputs from Project** copies the inputs you tick (with the layers between them) from a project, bundle or scene collection into the current one. Note that projects and bundles include your outputs' settings, stream keys included |
 
 ### Triggers: "just about anything"
@@ -333,6 +334,49 @@ External output = obs_view (own GPU mix of the feed) ─► decklink_output / nd
 | `src/shortcuts.*` | Keyboard shortcut table + global OBS hotkeys |
 | `src/api-server.*` | HTTP + TCP API server (background thread, commands run on the UI thread) |
 | `src/ui/*` | Switcher window, input tiles, mixer, projector, dialogs |
+
+## Updates
+
+Once installed, Tallyfox keeps itself up to date. It checks this repository's latest
+release when OBS starts (after 20 s) and every 6 hours. A new version is downloaded in
+the background, its SHA-256 checked against the release's `update.json`, and unpacked
+next to your settings; it is **installed when OBS closes**, so a show is never
+interrupted. The button by the menu bar offers **Restart OBS Now** (refused while
+streaming, recording or the virtual camera is on), **Install When OBS Closes**,
+**Don't Install**, or for one not downloaded yet, **Skip This Version**.
+
+| How it was installed | What the updater does |
+|---|---|
+| Windows zip in `C:\ProgramData\obs-studio\plugins\` | Replaces the files; asks for administrator rights only if that folder is not writable |
+| macOS `.pkg` | Replaces `tallyfox-studio.plugin` in `~/Library/Application Support/obs-studio/plugins/` |
+| Ubuntu / Debian `.deb` | Installs the new `.deb` with `pkexec dpkg -i` (asks for your password) |
+| Arch / CachyOS package | `pkexec pacman -U` (asks for your password) |
+| Arch `install.sh` (no root) | Replaces the files in `~/.config/obs-studio/plugins/` |
+| Flatpak, self-built or anything else | Says a new version is out and links to it |
+
+Updating from 0.3.0 or older: install 0.4.0 by hand once; from then on it updates itself.
+
+## Many outputs and recordings at once
+
+Outputs that show the **same picture share one render and one encoder**. Five recorders
+and a stream all on Program (same overlay channels, same encoder settings) cost one
+Program render, one colour conversion and one x264 / NVENC encode, not six; the OBS log
+says "shares the render of…" and "shares the video encoder…". Audio encoders are
+shared the same way (same bus, same bitrate). Nothing is lost in quality: the shared
+encode is exactly the one each output would have made.
+
+Measured with two Program recorders and a recording of a third output (x264, 25 Mb/s,
+software rendering): **298% → 234% OBS CPU**, the outputs' own share falling from 174%
+to 110%.
+
+When an output sharing a render is switched to a different feed, Tallyfox restarts just
+that output (about a second; a recording carries on in a new file, "name (2).mkv" when the name is fixed) on a
+render of its own. To switch an output's feed live without that restart, tick
+**Own render** in its settings: it then always has its own render, at the cost of
+rendering that picture again. For the most outputs on one computer: use a hardware
+encoder (NVENC, Quick Sync, AMF, VideoToolbox), give outputs that show the same feed
+the same encoder settings so they share, and record with "use the stream's encoding"
+where possible.
 
 ## Performance (gaming on the same PC)
 

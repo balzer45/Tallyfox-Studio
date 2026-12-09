@@ -32,6 +32,7 @@
 #include "ui/monitor-window.hpp"
 #include "global-audio.hpp"
 #include "audio-monitor.hpp"
+#include "updater.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -138,6 +139,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		afterCollectionLoaded();
+		UPDATER->startup();
 		TRIGGERS->onStartup();
 		if (OpenMixSettings::get().openOnStartup)
 			QTimer::singleShot(0, []() { showWindow(); });
@@ -156,6 +158,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
 		g_exiting = true;
+		UPDATER->onObsExit(); /* installs a downloaded update */
 		if (g_autosave)
 			g_autosave->stop();
 		MONITORS->closeAll();

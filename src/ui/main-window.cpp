@@ -36,6 +36,7 @@
 #include <QToolButton>
 #include "../debug-log.hpp"
 #include "../projects.hpp"
+#include "../updater.hpp"
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
@@ -44,6 +45,9 @@
 #include <QTime>
 #include <QKeyEvent>
 #include <QStatusBar>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QTimer>
 #include <cmath>
 
 static const char *kStyle = R"CSS(
@@ -95,6 +99,7 @@ QSlider#seek::groove:horizontal { background: #15171a; height: 4px; border-radiu
 QSlider#seek::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }
 QSlider#seek::handle:horizontal { background: #c9ced6; width: 8px; margin: -4px 0; border-radius: 3px; }
 QFrame#strip { background: #25282e; border-radius: 4px; }
+QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
 QPushButton#busBtn { padding: 1px 0px; min-width: 18px; font-size: 10px; }
@@ -241,6 +246,155 @@ void LevelMeter::paintEvent(QPaintEvent *)
 }
 
 /* ------------------------------------------------------------------ */
+/* MediaTransport                                                     */
+
+MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
+	: QWidget(parent),
+	  m_key(key),
+	  m_wide(wide)
+{
+	m_elapsed = new QLabel("00:00", this);
+	m_elapsed->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
+	m_seek = new QSlider(Qt::Horizontal, this);
+	m_seek->setObjectName("seek");
+	m_seek->setRange(0, 1000);
+	m_seek->setFocusPolicy(Qt::NoFocus);
+	m_seek->setToolTip("Drag to seek");
+	m_seek->setMinimumWidth(60);
+
+	auto *btns = new QHBoxLayout();
+	btns->setSpacing(2);
+	auto mkm = [this, btns](const QString &txt, const QString &tip) {
+		auto *b = new QPushButton(txt, this);
+		b->setObjectName("mediaBtn");
+		b->setToolTip(tip);
+		b->setFocusPolicy(Qt::NoFocus);
+		btns->addWidget(b);
+		return b;
+	};
+	m_prev = mkm("", "Previous item (playlists, slideshows)");
+	m_prev->setIcon(mediaIcon(MediaIcon::Prev));
+	m_play = mkm("", "Play / pause");
+	setPlayIcon(m_play, false);
+	QPushButton *stop = mkm("", "Stop");
+	stop->setIcon(mediaIcon(MediaIcon::Stop));
+	QPushButton *restart = mkm("⟲", "Restart from the beginning");
+	m_next = mkm("", "Next item (playlists, slideshows)");
+	m_next->setIcon(mediaIcon(MediaIcon::Next));
+	m_loop = mkm("Loop", "Loop");
+	m_loop->setCheckable(true);
+
+	if (m_wide) {
+		/* [name] [buttons] 00:12 [------seek------] -01:48 */
+		auto *h = new QHBoxLayout(this);
+		h->setContentsMargins(0, 0, 0, 0);
+		h->setSpacing(6);
+		m_title = new QLabel(this);
+		m_title->setStyleSheet("color:#e6e8ec;font-size:11px;font-weight:600;");
+		m_title->setMinimumWidth(40);
+		m_title->setMaximumWidth(180);
+		m_left = new QLabel(this);
+		m_left->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
+		for (QPushButton *b : findChildren<QPushButton *>())
+			if (b->text() == "Loop")
+				b->setMinimumWidth(48);
+			else
+				b->setFixedWidth(26);
+		h->addWidget(m_title);
+		h->addLayout(btns);
+		h->addWidget(m_elapsed);
+		h->addWidget(m_seek, 1);
+		h->addWidget(m_left);
+	} else {
+		auto *tv = new QVBoxLayout(this);
+		tv->setContentsMargins(0, 0, 0, 0);
+		tv->setSpacing(1);
+		auto *seekRow = new QHBoxLayout();
+		seekRow->setSpacing(4);
+		seekRow->addWidget(m_elapsed);
+		seekRow->addWidget(m_seek, 1);
+		tv->addLayout(seekRow);
+		tv->addLayout(btns);
+	}
+
+	connect(m_prev, &QPushButton::clicked, this, [this]() { ENGINE->mediaPrevious(m_key); });
+	connect(m_play, &QPushButton::clicked, this, [this]() {
+		ENGINE->mediaPlayPause(m_key);
+		QTimer::singleShot(80, this, &MediaTransport::tick);
+	});
+	connect(stop, &QPushButton::clicked, this, [this]() { ENGINE->mediaStop(m_key); });
+	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
+	connect(m_next, &QPushButton::clicked, this, [this]() { ENGINE->mediaNext(m_key); });
+	connect(m_loop, &QPushButton::clicked, this, [this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
+	connect(m_seek, &QSlider::sliderPressed, this, [this]() { m_seeking = true; });
+	connect(m_seek, &QSlider::sliderMoved, this, [this](int v) {
+		if (Input *in = ENGINE->inputByKey(m_key)) {
+			int64_t dur = obs_source_media_get_duration(in->source);
+			m_elapsed->setText(fmtTime(dur * v / 1000));
+		}
+	});
+	connect(m_seek, &QSlider::sliderReleased, this, [this]() {
+		m_seeking = false;
+		if (Input *in = ENGINE->inputByKey(m_key)) {
+			int64_t dur = obs_source_media_get_duration(in->source);
+			if (dur > 0)
+				ENGINE->mediaSeek(m_key, dur * m_seek->value() / 1000);
+		}
+	});
+	refresh();
+}
+
+void MediaTransport::setKey(const QString &key)
+{
+	if (key == m_key)
+		return;
+	m_key = key;
+	m_seeking = false;
+	refresh();
+}
+
+void MediaTransport::refresh()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	QString t = in->typeId();
+	bool playlist = t == "vlc_source" || t.startsWith("slideshow");
+	m_prev->setVisible(playlist);
+	m_next->setVisible(playlist);
+	m_loop->setChecked(in->loop);
+	if (m_title) {
+		QString name = QStringLiteral("%1  %2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title);
+		m_title->setText(m_title->fontMetrics().elidedText(name, Qt::ElideRight, m_title->maximumWidth()));
+		m_title->setToolTip(in->title);
+	}
+	tick();
+}
+
+void MediaTransport::tick()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	obs_media_state st = obs_source_media_get_state(in->source);
+	setPlayIcon(m_play, st == OBS_MEDIA_STATE_PLAYING);
+	int64_t dur = obs_source_media_get_duration(in->source);
+	int64_t pos = obs_source_media_get_time(in->source);
+	m_remaining = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
+	if (m_left && m_left->text() != m_remaining)
+		m_left->setText(m_remaining);
+	if (!m_seeking) {
+		m_seek->setEnabled(dur > 0);
+		int v = dur > 0 ? (int)std::clamp<int64_t>(pos * 1000 / dur, 0, 1000) : 0;
+		if (m_seek->value() != v)
+			m_seek->setValue(v);
+		QString el = fmtTime(pos);
+		if (m_elapsed->text() != el)
+			m_elapsed->setText(el);
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* InputTile                                                          */
 
 InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
@@ -299,68 +453,7 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 		[this]() { ENGINE->setMuted(m_key, !ENGINE->isMuted(m_key)); });
 
 	/* media transport: video and music files, playlists, slideshows */
-	m_transport = new QWidget(this);
-	auto *tv = new QVBoxLayout(m_transport);
-	tv->setContentsMargins(0, 0, 0, 0);
-	tv->setSpacing(1);
-	auto *seekRow = new QHBoxLayout();
-	seekRow->setSpacing(4);
-	m_elapsed = new QLabel("00:00", m_transport);
-	m_elapsed->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
-	m_seek = new QSlider(Qt::Horizontal, m_transport);
-	m_seek->setObjectName("seek");
-	m_seek->setRange(0, 1000);
-	m_seek->setFocusPolicy(Qt::NoFocus);
-	m_seek->setToolTip("Drag to seek");
-	seekRow->addWidget(m_elapsed);
-	seekRow->addWidget(m_seek, 1);
-	tv->addLayout(seekRow);
-	auto *btns = new QHBoxLayout();
-	btns->setSpacing(2);
-	auto mkm = [this, btns](const QString &txt, const QString &tip) {
-		auto *b = new QPushButton(txt, m_transport);
-		b->setObjectName("mediaBtn");
-		b->setToolTip(tip);
-		b->setFocusPolicy(Qt::NoFocus);
-		btns->addWidget(b);
-		return b;
-	};
-	m_prev = mkm("", "Previous item (playlists, slideshows)");
-	m_prev->setIcon(mediaIcon(MediaIcon::Prev));
-	m_play = mkm("", "Play / pause");
-	setPlayIcon(m_play, false);
-	QPushButton *stop = mkm("", "Stop");
-	stop->setIcon(mediaIcon(MediaIcon::Stop));
-	QPushButton *restart = mkm("⟲", "Restart from the beginning");
-	m_next = mkm("", "Next item (playlists, slideshows)");
-	m_next->setIcon(mediaIcon(MediaIcon::Next));
-	m_loop = mkm("Loop", "Loop");
-	m_loop->setCheckable(true);
-	tv->addLayout(btns);
-	connect(m_prev, &QPushButton::clicked, this, [this]() { ENGINE->mediaPrevious(m_key); });
-	connect(m_play, &QPushButton::clicked, this, [this]() {
-		ENGINE->mediaPlayPause(m_key);
-		QTimer::singleShot(80, this, &InputTile::refreshMedia);
-	});
-	connect(stop, &QPushButton::clicked, this, [this]() { ENGINE->mediaStop(m_key); });
-	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
-	connect(m_next, &QPushButton::clicked, this, [this]() { ENGINE->mediaNext(m_key); });
-	connect(m_loop, &QPushButton::clicked, this, [this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
-	connect(m_seek, &QSlider::sliderPressed, this, [this]() { m_seeking = true; });
-	connect(m_seek, &QSlider::sliderMoved, this, [this](int v) {
-		if (Input *in = ENGINE->inputByKey(m_key)) {
-			int64_t dur = obs_source_media_get_duration(in->source);
-			m_elapsed->setText(fmtTime(dur * v / 1000));
-		}
-	});
-	connect(m_seek, &QSlider::sliderReleased, this, [this]() {
-		m_seeking = false;
-		if (Input *in = ENGINE->inputByKey(m_key)) {
-			int64_t dur = obs_source_media_get_duration(in->source);
-			if (dur > 0)
-				ENGINE->mediaSeek(m_key, dur * m_seek->value() / 1000);
-		}
-	});
+	m_transport = new MediaTransport(key, false, this);
 	auto *ovLabel = new QLabel("OV", this);
 	ovLabel->setToolTip("Overlay channels");
 	ovLabel->setStyleSheet("color:#9aa1ab;font-size:10px;");
@@ -393,11 +486,8 @@ void InputTile::refresh()
 	refreshAudio();
 	m_isMedia = isMediaInput(in);
 	m_transport->setVisible(m_isMedia);
-	QString t = in->typeId();
-	bool playlist = t == "vlc_source" || t.startsWith("slideshow");
-	m_prev->setVisible(playlist);
-	m_next->setVisible(playlist);
-	m_loop->setChecked(in->loop);
+	if (m_isMedia)
+		m_transport->refresh();
 	m_media->setVisible(m_isMedia);
 	/* input-specific triggers */
 	int trig = 0;
@@ -441,25 +531,9 @@ void InputTile::refreshMedia()
 {
 	if (!m_isMedia)
 		return;
-	Input *in = ENGINE->inputByKey(m_key);
-	if (!in)
-		return;
-	obs_media_state st = obs_source_media_get_state(in->source);
-	setPlayIcon(m_play, st == OBS_MEDIA_STATE_PLAYING);
-	int64_t dur = obs_source_media_get_duration(in->source);
-	int64_t pos = obs_source_media_get_time(in->source);
-	QString left = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
-	if (m_media->text() != left)
-		m_media->setText(left);
-	if (!m_seeking) {
-		m_seek->setEnabled(dur > 0);
-		int v = dur > 0 ? (int)std::clamp<int64_t>(pos * 1000 / dur, 0, 1000) : 0;
-		if (m_seek->value() != v)
-			m_seek->setValue(v);
-		QString el = fmtTime(pos);
-		if (m_elapsed->text() != el)
-			m_elapsed->setText(el);
-	}
+	m_transport->tick();
+	if (m_media->text() != m_transport->remaining())
+		m_media->setText(m_transport->remaining());
 }
 
 void InputTile::contextMenu(const QPoint &pos)
@@ -765,6 +839,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	QWidget *pgPane = paneWith("OUTPUT", m_program, m_programLabel);
 	setProp(m_previewLabel, "tally", "pvw");
 	setProp(m_programLabel, "tally", "pgm");
+	m_pgMedia = new QWidget(pgPane);
+	m_pgMedia->setObjectName("pgMedia");
+	m_pgMedia->setAttribute(Qt::WA_StyledBackground, true);
+	auto *pgm = new QVBoxLayout(m_pgMedia);
+	pgm->setContentsMargins(4, 3, 4, 2);
+	pgm->setSpacing(2);
+	m_pgMedia->setVisible(false);
+	static_cast<QVBoxLayout *>(pgPane->layout())->addWidget(m_pgMedia, 0);
 	connect(m_program, &OMDisplay::rightClicked, this, [this](const QPoint &p) {
 		QMenu m;
 		m.addAction("Snapshot", []() { FUNCTIONS.execute("Snapshot"); });
@@ -1071,6 +1153,11 @@ void OpenMixWindow::buildMenus()
 	help->addAction("Copy Debug Log to Clipboard", QKeySequence("Ctrl+Shift+D"), this,
 			[this]() { DebugLog::copyToClipboard(this); });
 	help->addAction("Save Debug Log…", this, [this]() { DebugLog::saveToFile(this); });
+	help->addSeparator();
+	help->addAction("Check for Updates…", this, [this]() {
+		UPDATER->checkNow(true);
+		showUpdateDialog(this, true);
+	});
 
 	/* always visible, so a problem can be reported the moment it happens */
 	auto *debug = new QToolButton(this);
@@ -1079,7 +1166,137 @@ void OpenMixWindow::buildMenus()
 	debug->setToolTip("Copy Tallyfox's state and the OBS log to the clipboard (keys and passwords masked), "
 			  "ready to paste into a bug report. Ctrl+Shift+D");
 	connect(debug, &QToolButton::clicked, this, [this]() { DebugLog::copyToClipboard(this); });
-	menuBar()->setCornerWidget(debug, Qt::TopRightCorner);
+
+	/* shown only when there is an update to see or install */
+	auto *update = new QToolButton(this);
+	update->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	update->setVisible(false);
+	connect(update, &QToolButton::clicked, this, [this]() { showUpdateDialog(this, false); });
+	QMenuBar *mb = menuBar();
+	auto refreshUpdate = [update, mb]() {
+		const auto st = UPDATER->state();
+		const QString v = UPDATER->latestVersion();
+		QString text, style;
+		switch (st) {
+		case UpdateManager::State::Available:
+			text = QStringLiteral("⬆ Update %1 available").arg(v);
+			style = "QToolButton { background:#1d4ed8; color:white; }";
+			break;
+		case UpdateManager::State::Downloading:
+			text = QStringLiteral("⬇ Downloading %1… %2%").arg(v).arg(UPDATER->progress());
+			break;
+		case UpdateManager::State::Ready:
+			text = QStringLiteral("✔ Update %1 ready").arg(v);
+			style = "QToolButton { background:#15803d; color:white; }";
+			break;
+		default:
+			break;
+		}
+		update->setText(text);
+		update->setStyleSheet(style);
+		update->setToolTip("Tallyfox update: click for options (restart now, skip, release notes)");
+		update->setVisible(!text.isEmpty());
+		/* the menu bar sizes its corner area only when it lays itself out */
+		if (QWidget *c = update->parentWidget())
+			c->adjustSize();
+		QResizeEvent ev(mb->size(), mb->size());
+		QCoreApplication::sendEvent(mb, &ev);
+	};
+	auto *corner = new QWidget(this);
+	auto *ch = new QHBoxLayout(corner);
+	ch->setContentsMargins(0, 0, 0, 0);
+	ch->setSpacing(6);
+	ch->addWidget(update);
+	ch->addWidget(debug);
+	menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
+	connect(UPDATER, &UpdateManager::changed, update, refreshUpdate);
+	refreshUpdate();
+}
+
+/* the update's options; fromMenu = "Check for Updates…" (result shown when the check ends) */
+void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
+{
+	auto present = [parent]() {
+		auto *u = UPDATER;
+		const QString cur = u->currentVersion(), v = u->latestVersion();
+		QMessageBox box(parent);
+		box.setWindowTitle("Tallyfox Updates");
+		QPushButton *restart = nullptr, *onClose = nullptr, *download = nullptr, *skip = nullptr,
+			    *notes = nullptr, *discard = nullptr;
+		QString text;
+		switch (u->state()) {
+		case UpdateManager::State::Ready:
+			text = QStringLiteral("Tallyfox %1 is downloaded and verified (you have %2).\n\n"
+					      "It installs when OBS closes and is used from the next start, so "
+					      "nothing changes during your show.")
+				       .arg(v, cur);
+			restart = box.addButton("Restart OBS Now", QMessageBox::AcceptRole);
+			onClose = box.addButton("Install When OBS Closes", QMessageBox::RejectRole);
+			discard = box.addButton("Don't Install", QMessageBox::DestructiveRole);
+			break;
+		case UpdateManager::State::Available:
+			text = QStringLiteral("Tallyfox %1 is available (you have %2).").arg(v, cur);
+			if (u->canInstall()) {
+				download = box.addButton("Download and Install When OBS Closes", QMessageBox::AcceptRole);
+			} else {
+				text += "\n\n" + u->kindText();
+			}
+			skip = box.addButton("Skip This Version", QMessageBox::DestructiveRole);
+			box.addButton("Later", QMessageBox::RejectRole);
+			break;
+		case UpdateManager::State::Downloading:
+			text = QStringLiteral("Downloading Tallyfox %1… %2%").arg(v).arg(u->progress());
+			box.addButton(QMessageBox::Ok);
+			break;
+		case UpdateManager::State::UpToDate:
+			text = QStringLiteral("Tallyfox %1 is the newest version.").arg(cur);
+			if (!u->message().isEmpty())
+				text += "\n" + u->message();
+			box.addButton(QMessageBox::Ok);
+			break;
+		case UpdateManager::State::Failed:
+			text = QStringLiteral("Checking for updates didn't work.\n\n%1").arg(u->message());
+			box.addButton(QMessageBox::Ok);
+			break;
+		default:
+			text = "Checking for updates…";
+			box.addButton(QMessageBox::Ok);
+			break;
+		}
+		if (!u->pageUrl().isEmpty() && u->state() != UpdateManager::State::UpToDate)
+			notes = box.addButton("What's New…", QMessageBox::HelpRole);
+		box.setText(text);
+		box.setInformativeText(u->kindText());
+		box.exec();
+		QAbstractButton *b = box.clickedButton();
+		if (b && b == notes) {
+			QDesktopServices::openUrl(QUrl(u->pageUrl()));
+		} else if (b && b == restart) {
+			QString why;
+			if (!u->restartNow(&why))
+				QMessageBox::information(parent, "Tallyfox Updates", why);
+		} else if (b && b == download) {
+			u->download();
+		} else if (b && b == skip) {
+			u->skipThisVersion();
+		} else if (b && b == discard) {
+			u->dontInstall();
+		}
+		Q_UNUSED(onClose);
+	};
+	if (!fromMenu || UPDATER->state() != UpdateManager::State::Checking) {
+		present();
+		return;
+	}
+	/* wait for the check to finish, then show what it found */
+	auto *conn = new QMetaObject::Connection;
+	*conn = connect(UPDATER, &UpdateManager::changed, parent, [conn, present]() {
+		if (UPDATER->state() == UpdateManager::State::Checking)
+			return;
+		QObject::disconnect(*conn);
+		delete conn;
+		QTimer::singleShot(0, present);
+	});
 }
 
 QWidget *OpenMixWindow::buildTransitionPanel()
@@ -1291,6 +1508,7 @@ void OpenMixWindow::refreshTally()
 				   : QStringLiteral("OUTPUT"));
 	for (auto *t : m_tiles)
 		t->refreshTally();
+	refreshOutputMedia();
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
 		bool visible = ch < ENGINE->overlayChannelCount();
 		m_ovBtn[ch]->setVisible(visible);
@@ -1350,6 +1568,49 @@ void OpenMixWindow::refreshListen()
 		s->refreshListen();
 }
 
+/* Media controls under the Output display, one row for each media input that is on
+ * air: the program input, media in its layers, then media on the overlay channels. */
+void OpenMixWindow::refreshOutputMedia()
+{
+	if (!m_pgMedia)
+		return;
+	QStringList keys;
+	auto add = [&keys](const QString &key) {
+		if (key.isEmpty() || keys.contains(key) || keys.size() >= 4)
+			return;
+		if (isMediaInput(ENGINE->inputByKey(key)))
+			keys << key;
+	};
+	if (ENGINE->isInitialized()) {
+		if (Input *pg = ENGINE->inputByKey(ENGINE->programKey())) {
+			add(pg->key);
+			for (const InputLayer &l : pg->layers)
+				if (l.enabled)
+					add(l.inputKey);
+		}
+		for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++)
+			add(ENGINE->overlay(ch).inputKey);
+	}
+	auto *lay = static_cast<QVBoxLayout *>(m_pgMedia->layout());
+	while (m_pgTransports.size() < keys.size()) {
+		auto *t = new MediaTransport(keys[m_pgTransports.size()], true, m_pgMedia);
+		lay->addWidget(t);
+		m_pgTransports.append(t);
+	}
+	for (int i = 0; i < m_pgTransports.size(); i++) {
+		MediaTransport *t = m_pgTransports[i];
+		bool used = i < keys.size();
+		if (used) {
+			if (t->key() == keys[i])
+				t->refresh(); /* name, loop or playlist may have changed */
+			else
+				t->setKey(keys[i]);
+		}
+		t->setVisible(used);
+	}
+	m_pgMedia->setVisible(!keys.isEmpty());
+}
+
 void OpenMixWindow::tick()
 {
 	for (auto *m : m_busMeters)
@@ -1363,6 +1624,9 @@ void OpenMixWindow::tick()
 			t->refreshMedia();
 		for (auto *s : m_strips)
 			s->refreshMedia();
+		for (auto *t : m_pgTransports)
+			if (t->isVisible())
+				t->tick();
 	}
 	if (m_tickCount % 10 == 0) {
 		refreshStatus();

@@ -44,6 +44,11 @@ void OpenMixSettings::load()
 		projectFiles.insert(QString::fromUtf8(obs_data_item_get_name(item)),
 				    QString::fromUtf8(obs_data_item_get_string(item)));
 	lastProjectDir = QString::fromUtf8(obs_data_get_string(d, "last_project_dir"));
+	obs_data_set_default_bool(d, "update_check", true);
+	obs_data_set_default_bool(d, "update_auto_install", true);
+	updateCheck = obs_data_get_bool(d, "update_check");
+	updateAutoInstall = obs_data_get_bool(d, "update_auto_install");
+	updateSkipVersion = QString::fromUtf8(obs_data_get_string(d, "update_skip_version"));
 }
 
 void OpenMixSettings::save() const
@@ -78,6 +83,9 @@ void OpenMixSettings::save() const
 		obs_data_set_string(files, it.key().toUtf8().constData(), it.value().toUtf8().constData());
 	obs_data_set_obj(d, "project_files", files);
 	obs_data_set_string(d, "last_project_dir", lastProjectDir.toUtf8().constData());
+	obs_data_set_bool(d, "update_check", updateCheck);
+	obs_data_set_bool(d, "update_auto_install", updateAutoInstall);
+	obs_data_set_string(d, "update_skip_version", updateSkipVersion.toUtf8().constData());
 	obs_data_save_json_safe(d, path, "tmp", "bak");
 	bfree(path);
 }

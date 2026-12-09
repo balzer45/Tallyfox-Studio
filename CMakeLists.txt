@@ -76,6 +76,8 @@ target_sources(
     src/projects.hpp
     src/zip-store.cpp
     src/zip-store.hpp
+    src/updater.cpp
+    src/updater.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp

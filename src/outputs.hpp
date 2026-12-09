@@ -18,6 +18,7 @@
 #pragma once
 
 #include <obs.hpp>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -30,7 +31,11 @@ class QWidget;
 /* the GPU mix an output (and its recorder) renders from; destroyed with the last user */
 class InputAudioTap;
 
+/* Outputs (and recorders) showing the same picture share one MixView: the picture is
+ * rendered, converted and read back once however many outputs use it. key = the picture
+ * ("program|255", "input:<key>|0", ... or "own:<output id>" for an output with its own). */
 struct MixView {
+	QString key;
 	obs_view_t *view = nullptr;
 	video_t *video = nullptr;
 	MixView() = default;
@@ -172,6 +177,12 @@ private:
 	OBSSource sourceFor(ExternalOutput *o);
 	bool startDisplay(ExternalOutput *o);
 	bool ensureMix(ExternalOutput *o, QString &error);
+	/* the picture an output shows, as a sharing key (see MixView) */
+	QString mixKey(const ExternalOutput *o);
+	void canonicalFeed(const QString &feedIn, int overlayMaskIn, QString &feed, uint32_t &mask);
+	bool mixShared(const ExternalOutput *o) const;
+	bool pictureInUse(const QString &key, const ExternalOutput *except);
+	void restartOnNewMix(const QString &id);
 	void releaseMixIfIdle(ExternalOutput *o);
 	OBSEncoder createVideoEncoder(ExternalOutput *o, obs_data_t *s, const QString &suffix, QString &error);
 	bool createAudioEncoders(ExternalOutput *o, obs_data_t *s, uint32_t buses, const QString &suffix,
@@ -200,6 +211,10 @@ private:
 	void finishRetiring(Retiring &r, bool force);
 
 	std::vector<std::unique_ptr<ExternalOutput>> m_outputs;
+	/* shared renders and encoders, alive while an output or recorder uses them */
+	QHash<QString, std::weak_ptr<MixView>> m_mixPool;
+	QHash<QString, OBSWeakEncoder> m_encoderPool;
+	OBSEncoder pooledEncoder(const QString &key);
 	std::vector<Retiring> m_retiring;
 	QTimer m_statsTimer;
 };

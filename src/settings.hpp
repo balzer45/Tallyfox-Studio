@@ -29,6 +29,11 @@ struct OpenMixSettings {
 	QHash<QString, QString> projectFiles;
 	QString lastProjectDir;
 
+	/* updates (see updater.hpp) */
+	bool updateCheck = true;       /* look for new versions at startup and every few hours */
+	bool updateAutoInstall = true; /* download them and install when OBS closes */
+	QString updateSkipVersion;     /* "Skip This Version" */
+
 	static OpenMixSettings &get();
 	void load();
 	void save() const;

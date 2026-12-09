@@ -65,6 +65,21 @@ jobs:
             cp "$f" upload/
           done
           ls -l upload
+          # update.json: what Tallyfox's updater reads (releases/latest/download/update.json)
+          version="${{ needs.check-version.outputs.version }}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${version}"
+          assets='{}'
+          for f in upload/*; do
+            n="${f##*/}"
+            assets="$(jq -c --arg n "$n" --arg url "${base}/${n}" \
+              --arg sha "$(sha256sum "$f" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$f")" \
+              '. + {($n): {url: $url, sha256: $sha, size: $size}}' <<< "$assets")"
+          done
+          jq -n --arg v "$version" --arg page "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${version}" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson pre ${{ inputs.prerelease }} \
+            --argjson assets "$assets" \
+            '{version: $v, prerelease: $pre, released: $date, page: $page, assets: $assets}' > upload/update.json
+          cat upload/update.json
           {
             echo "## Downloads"
             echo
@@ -73,9 +88,11 @@ jobs:
             for f in upload/*; do
               n="${f##*/}"
               case "$n" in
+                update.json) continue ;;
                 *windows*.exe) os="Windows 10/11 (installer)" ;;
                 *windows*.zip) os="Windows 10/11 (unzip into C:\\ProgramData\\obs-studio\\plugins)" ;;
                 *macos*.pkg) os="macOS 12+ Apple Silicon and Intel (installer)" ;;
+                *macos*.zip) os="macOS plugin bundle (used by the built-in updater)" ;;
                 *macos*) os="macOS (plugin bundle)" ;;
                 *.deb) os="Ubuntu 24.04 / Debian-based (sudo apt install ./file.deb)" ;;
                 *.pkg.tar.zst) os="Arch / CachyOS (sudo pacman -U file)" ;;

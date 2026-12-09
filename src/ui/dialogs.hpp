@@ -190,6 +190,7 @@ private:
 	QLineEdit *m_name;
 	QComboBox *m_feed;
 	QCheckBox *m_autoStart;
+	QCheckBox *m_ownMix;
 	std::vector<QCheckBox *> m_ovChecks;
 	QWidget *m_ovWidget = nullptr;
 	QLabel *m_ovRowLabel = nullptr;
@@ -318,6 +319,8 @@ private:
 	QSpinBox *m_tcpPort;
 	QCheckBox *m_localhostOnly;
 	QCheckBox *m_allowLocalOnly;
+	QCheckBox *m_updateCheck;
+	QCheckBox *m_updateAuto;
 };
 
 /* ---- Function reference ---- */

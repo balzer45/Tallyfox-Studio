@@ -12,6 +12,7 @@
 #include "../shortcuts.hpp"
 #include "../api-server.hpp"
 #include "../settings.hpp"
+#include "../updater.hpp"
 #include "../calls.hpp"
 
 #include <obs-frontend-api.h>
@@ -1757,6 +1758,14 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	m_autoStart = new QCheckBox("Start automatically when OBS loads", this);
 	m_autoStart->setChecked(o->autoStart);
 	form->addRow("", m_autoStart);
+	m_ownMix = new QCheckBox("Own render (switch this output's feed live without a restart)", this);
+	m_ownMix->setChecked(obs_data_get_bool(o->settings, "own_mix"));
+	m_ownMix->setToolTip("Outputs and recordings that show the same picture share one render and, with "
+			     "the same encoding, one encoder, which saves a lot of GPU and CPU. An output on a "
+			     "shared render restarts for a moment when you change its feed while it runs. Tick "
+			     "this for an output you re-route during a show; it then renders on its own.");
+	if (o->kind != "display")
+		form->addRow("", m_ownMix);
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &OutputEditDialog::accept);
@@ -2320,6 +2329,7 @@ void OutputEditDialog::accept()
 
 	o->name = m_name->text();
 	o->autoStart = m_autoStart->isChecked();
+	obs_data_set_bool(o->settings, "own_mix", m_ownMix->isChecked());
 	obs_data_t *s = o->settings;
 	if (m_device) {
 		obs_data_set_string(s, "device_hash", m_device->currentData().toString().toUtf8().constData());
@@ -3128,6 +3138,53 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	af->addRow(status);
 	tabs->addTab(api, "Web API");
 
+	/* updates */
+	auto *upd = new QWidget(tabs);
+	auto *uf = new QFormLayout(upd);
+	m_updateCheck = new QCheckBox("Check for updates when OBS starts and every 6 hours", upd);
+	m_updateCheck->setChecked(st.updateCheck);
+	m_updateAuto = new QCheckBox("Download updates by themselves and install them when OBS closes", upd);
+	m_updateAuto->setChecked(st.updateAutoInstall);
+	m_updateAuto->setEnabled(UPDATER->canInstall());
+	uf->addRow("Version", new QLabel(QStringLiteral("Tallyfox %1").arg(UPDATER->currentVersion()), upd));
+	uf->addRow("", m_updateCheck);
+	uf->addRow("", m_updateAuto);
+	auto *updStatus = new QLabel(upd);
+	updStatus->setWordWrap(true);
+	auto showStatus = [updStatus]() {
+		QString t;
+		switch (UPDATER->state()) {
+		case UpdateManager::State::Checking: t = "Checking…"; break;
+		case UpdateManager::State::UpToDate: t = "Up to date. " + UPDATER->message(); break;
+		case UpdateManager::State::Available: t = QStringLiteral("Version %1 is available.").arg(UPDATER->latestVersion()); break;
+		case UpdateManager::State::Downloading:
+			t = QStringLiteral("Downloading %1… %2%").arg(UPDATER->latestVersion()).arg(UPDATER->progress());
+			break;
+		case UpdateManager::State::Ready:
+			t = QStringLiteral("Version %1 is downloaded and installs when OBS closes.").arg(UPDATER->latestVersion());
+			break;
+		case UpdateManager::State::Failed: t = UPDATER->message(); break;
+		default: t = "Not checked yet."; break;
+		}
+		updStatus->setText(t);
+	};
+	connect(UPDATER, &UpdateManager::changed, updStatus, showStatus);
+	showStatus();
+	auto *checkBtn = new QPushButton("Check Now", upd);
+	connect(checkBtn, &QPushButton::clicked, this, []() { UPDATER->checkNow(true); });
+	uf->addRow("Status", updStatus);
+	uf->addRow("", checkBtn);
+	auto *updNote = new QLabel(UPDATER->kindText() +
+					   "\n\nUpdates come from this project's GitHub releases and are checked "
+					   "against their SHA-256 before installing. A running show is never "
+					   "interrupted: the new version is used the next time OBS starts. Use the "
+					   "update button at the top right to restart OBS right away instead.",
+				   upd);
+	updNote->setWordWrap(true);
+	updNote->setStyleSheet("color:#9aa1ab;");
+	uf->addRow(updNote);
+	tabs->addTab(upd, "Updates");
+
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -3146,6 +3203,8 @@ void SettingsDialog::accept()
 	st.pauseHiddenPreviews = m_pauseHidden->isChecked();
 	st.pauseCoveredPreviews = m_pauseCovered->isChecked();
 	st.pauseAllWhileFullscreen = m_pauseAllFullscreen->isChecked();
+	st.updateCheck = m_updateCheck->isChecked();
+	st.updateAutoInstall = m_updateAuto->isChecked();
 	const int globalAudioWas = st.obsGlobalAudio;
 	st.obsGlobalAudio = m_obsGlobalAudio->currentData().toInt();
 	st.save();

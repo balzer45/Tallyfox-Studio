@@ -153,6 +153,11 @@ package() {
       }
     }
     popd
+
+    # the plugin bundle on its own, for Tallyfox's updater (ditto keeps the code signature)
+    log_group "Zipping ${product_name}.plugin for the updater..."
+    /usr/bin/ditto -c -k --keepParent ${project_root}/release/${config}/${product_name}.plugin \
+      ${project_root}/release/${output_name}.zip
   } else {
     log_group "Archiving ${product_name}..."
     pushd ${project_root}/release/${config}

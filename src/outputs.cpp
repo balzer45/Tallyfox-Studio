@@ -615,14 +615,28 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 		obs_log(LOG_INFO, "Output '%s': WebRTC encoder settings (SPS/PPS on every keyframe, no B-frames%s)",
 			o->name.toUtf8().constData(), obs_data_get_bool(o->settings, "call_return") ? ", no look-ahead" : "");
 	}
+	uint32_t cx = (uint32_t)obs_data_get_int(s, "scale_cx");
+	uint32_t cy = (uint32_t)obs_data_get_int(s, "scale_cy");
+	/* outputs and recorders of the same picture with the same encoding share one encoder:
+	 * one hardware session (consumer NVIDIA cards allow only a few) and one encode */
+	const QString poolKey = QStringLiteral("v|%1|%2|%3|%4x%5")
+					.arg(QString::number((quintptr)o->video(), 16), vid,
+					     QString::fromUtf8(obs_data_get_json(vs)))
+					.arg(cx >= 16 && cy >= 16 ? cx & ~1u : 0)
+					.arg(cx >= 16 && cy >= 16 ? cy & ~1u : 0);
+	if (OBSEncoder shared = pooledEncoder(poolKey)) {
+		if (obs_encoder_video(shared) == o->video()) {
+			obs_log(LOG_INFO, "Output '%s': %sshares the video encoder '%s'", o->name.toUtf8().constData(),
+				suffix.toUtf8().constData(), obs_encoder_get_name(shared));
+			return shared;
+		}
+	}
 	OBSEncoderAutoRelease venc = obs_video_encoder_create(vidU.constData(), vname.constData(), vs, nullptr);
 	if (!venc) {
 		error = "Could not create the video encoder " + vid;
 		return nullptr;
 	}
 	obs_encoder_set_video(venc, o->video());
-	uint32_t cx = (uint32_t)obs_data_get_int(s, "scale_cx");
-	uint32_t cy = (uint32_t)obs_data_get_int(s, "scale_cy");
 	if (cx >= 16 && cy >= 16) {
 		obs_encoder_set_scaled_size(venc, cx & ~1u, cy & ~1u);
 		/* As OBS's own outputs do: without a GPU scale type, a texture encoder (NVENC, QSV,
@@ -632,6 +646,7 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 	}
 	obs_log(LOG_INFO, "Output '%s': %svideo encoder %s", o->name.toUtf8().constData(),
 		suffix.toUtf8().constData(), vidU.constData());
+	m_encoderPool.insert(poolKey, OBSGetWeakRef(venc.Get()));
 	return OBSEncoder(venc.Get());
 }
 
@@ -674,6 +689,12 @@ bool ExternalOutputManager::createAudioEncoders(ExternalOutput *o, obs_data_t *s
 			as = obs_data_create();
 		int64_t abitrate = obs_data_get_int(s, "abitrate");
 		obs_data_set_int(as, "bitrate", abitrate > 0 ? abitrate : 160);
+		/* one encoder per bus and encoding, shared by every output that sends it */
+		const QString poolKey = QStringLiteral("a|%1|%2|%3").arg(aid).arg(obs_data_get_int(as, "bitrate")).arg(b);
+		if (OBSEncoder shared = pooledEncoder(poolKey)) {
+			out.push_back(shared);
+			continue;
+		}
 		QByteArray aname =
 			QStringLiteral("Tallyfox %1 %2audio %3").arg(o->name, suffix, OpenMixEngine::busLongName(b)).toUtf8();
 		OBSEncoderAutoRelease aenc =
@@ -683,6 +704,7 @@ bool ExternalOutputManager::createAudioEncoders(ExternalOutput *o, obs_data_t *s
 			return false;
 		}
 		obs_encoder_set_audio(aenc, obs_get_audio());
+		m_encoderPool.insert(poolKey, OBSGetWeakRef(aenc.Get()));
 		out.push_back(OBSEncoder(aenc.Get()));
 	}
 	obs_log(LOG_INFO, "Output '%s': %saudio %s, buses %s", o->name.toUtf8().constData(),
@@ -765,9 +787,57 @@ void ExternalOutputManager::remove(const QString &id)
 	}
 }
 
+void ExternalOutputManager::canonicalFeed(const QString &feedIn, int overlayMaskIn, QString &feed, uint32_t &mask)
+{
+	feed = feedIn;
+	int overlayMask = overlayMaskIn;
+	if (feed.startsWith("output:")) {
+		ExternalOutput *t = byId(feed.mid(7));
+		if (t && !t->feed.startsWith("output:")) {
+			feed = t->feed;
+			overlayMask = t->overlayMask;
+		}
+	}
+	if (feed.startsWith("overlay:")) {
+		int ch = feed.mid(8).toInt();
+		feed = "overlays";
+		overlayMask = (ch >= 0 && ch < 31) ? (int)(1u << ch) : 0;
+	}
+	mask = overlayMask < 0 ? defaultOverlayMask(feed) : (uint32_t)overlayMask;
+	if (feed == "clean" && overlayMask < 0)
+		mask = 0;
+	if (ENGINE->isInitialized())
+		mask &= ENGINE->allOverlaysMask();
+	if (feed == "multiview")
+		mask = 0;
+}
+
+QString ExternalOutputManager::mixKey(const ExternalOutput *o)
+{
+	if (obs_data_get_bool(o->settings, "own_mix"))
+		return "own:" + o->id;
+	QString feed;
+	uint32_t mask = 0;
+	canonicalFeed(o->feed, o->overlayMask, feed, mask);
+	return feed + "|" + QString::number(mask);
+}
+
+/* another running output or recorder renders from this output's mix */
+bool ExternalOutputManager::mixShared(const ExternalOutput *o) const
+{
+	if (!o->mix)
+		return false;
+	for (const auto &x : m_outputs)
+		if (x.get() != o && x->mix == o->mix)
+			return true;
+	return false;
+}
+
 OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 {
-	return resolveFeed(o->id, o->feed, o->overlayMask);
+	/* outputs showing the same picture use the same private mix (if one is needed) */
+	const QString key = o->mix ? o->mix->key : mixKey(o);
+	return resolveFeed("mix:" + key, o->feed, o->overlayMask);
 }
 
 OBSSource ExternalOutputManager::resolveFeed(const QString &mixId, const QString &feedIn, int overlayMask)
@@ -867,7 +937,25 @@ void ExternalOutputManager::setOverlayMask(const QString &id, int mask)
 
 void ExternalOutputManager::refreshFeeds()
 {
+	QStringList restart;
 	for (auto &o : m_outputs) {
+		if (o->mix) {
+			const QString key = mixKey(o.get());
+			if (key != o->mix->key) {
+				if (mixShared(o.get())) {
+					restart << o->id;
+					continue;
+				}
+				/* alone on its render: it simply shows the new picture */
+				if (!pictureInUse(o->mix->key, o.get()))
+					ENGINE->releaseCustomMix("mix:" + o->mix->key);
+				if (m_mixPool.value(o->mix->key).lock() == o->mix)
+					m_mixPool.remove(o->mix->key);
+				o->mix->key = key;
+				if (m_mixPool.value(key).expired())
+					m_mixPool.insert(key, o->mix);
+			}
+		}
 		if (o->view()) {
 			OBSSource want = sourceFor(o.get());
 			OBSSourceAutoRelease cur = obs_view_get_source(o->view(), 0);
@@ -881,6 +969,20 @@ void ExternalOutputManager::refreshFeeds()
 				d->setSource(want);
 		}
 	}
+	for (const QString &id : restart)
+		QTimer::singleShot(0, this, [this, id]() { restartOnNewMix(id); });
+}
+
+/* something other than `except` shows this picture (a running output, recorder or display) */
+bool ExternalOutputManager::pictureInUse(const QString &key, const ExternalOutput *except)
+{
+	for (const auto &x : m_outputs) {
+		if (x.get() == except || !(x->output || x->recOutput || x->window))
+			continue;
+		if ((x->mix ? x->mix->key : mixKey(x.get())) == key)
+			return true;
+	}
+	return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -980,20 +1082,30 @@ bool ExternalOutputManager::ensureMix(ExternalOutput *o, QString &error)
 {
 	if (o->mix)
 		return true;
+	const QString key = mixKey(o);
+	if (std::shared_ptr<MixView> shared = m_mixPool.value(key).lock()) {
+		/* the same picture is already rendered for another output: use it */
+		o->mix = shared;
+		obs_log(LOG_INFO, "Output '%s' shares the render of '%s'", o->name.toUtf8().constData(),
+			key.toUtf8().constData());
+		return true;
+	}
 	obs_video_info ovi = {};
 	if (!obs_get_video_info(&ovi)) {
 		error = "Video not initialised";
 		return false;
 	}
 	auto mix = std::make_shared<MixView>();
+	mix->key = key;
 	mix->view = obs_view_create();
-	obs_view_set_source(mix->view, 0, sourceFor(o));
+	obs_view_set_source(mix->view, 0, resolveFeed("mix:" + key, o->feed, o->overlayMask));
 	mix->video = obs_view_add2(mix->view, &ovi);
 	if (!mix->video) {
 		error = "Could not create a video mix for this output";
 		return false; /* MixView destructor cleans up */
 	}
 	o->mix = mix;
+	m_mixPool.insert(key, mix);
 	return true;
 }
 
@@ -1001,8 +1113,46 @@ void ExternalOutputManager::releaseMixIfIdle(ExternalOutput *o)
 {
 	if (o->output || o->recOutput || o->window)
 		return;
+	const QString key = o->mix ? o->mix->key : mixKey(o);
 	o->mix.reset();
-	ENGINE->releaseCustomMix(o->id);
+	/* the private mix scene goes once nothing shows that picture any more */
+	if (pictureInUse(key, o))
+		return;
+	ENGINE->releaseCustomMix("mix:" + key);
+	for (auto it = m_mixPool.begin(); it != m_mixPool.end();)
+		it = it.value().expired() ? m_mixPool.erase(it) : std::next(it);
+}
+
+OBSEncoder ExternalOutputManager::pooledEncoder(const QString &key)
+{
+	auto it = m_encoderPool.find(key);
+	if (it == m_encoderPool.end())
+		return nullptr;
+	OBSEncoder e = OBSGetStrongRef(it.value());
+	if (!e)
+		m_encoderPool.erase(it);
+	return e;
+}
+
+/* An output on a shared render can't show another picture by itself: it restarts on a
+ * render of the new one (with its recorder). Outputs alone on their render switch live. */
+void ExternalOutputManager::restartOnNewMix(const QString &id)
+{
+	ExternalOutput *o = byId(id);
+	if (!o)
+		return;
+	const bool wasOut = o->output != nullptr;
+	const bool wasRec = o->kind != "record" && o->recOutput != nullptr;
+	obs_log(LOG_INFO, "Output '%s' changes to a picture another output doesn't share: restarting it on its own render",
+		o->name.toUtf8().constData());
+	if (wasRec)
+		stopRecording(id);
+	if (wasOut)
+		stop(id);
+	if (wasOut)
+		start(id);
+	if (wasRec)
+		startRecording(id);
 }
 
 static QString expandTarget(const QString &in, const QString &name)
@@ -1016,6 +1166,20 @@ static QString expandTarget(const QString &in, const QString &name)
 	target.replace("{time}", now.toString("HH-mm-ss"));
 	if (target.startsWith("~/"))
 		target = QDir::homePath() + target.mid(1);
+	/* never record over an earlier file (a fixed file name, two starts in the same second,
+	 * or an output restarted on a new feed): "name (2).mkv", "name (3).mkv"... */
+	if (!target.contains("://") && QFileInfo(target).isFile()) {
+		QFileInfo fi(target);
+		QString base = fi.absolutePath() + "/" + fi.completeBaseName();
+		QString ext = fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
+		for (int n = 2; n < 10000; n++) {
+			QString cand = QStringLiteral("%1 (%2)%3").arg(base).arg(n).arg(ext);
+			if (!QFileInfo::exists(cand)) {
+				target = cand;
+				break;
+			}
+		}
+	}
 	return target;
 }
 
@@ -1680,6 +1844,8 @@ void ExternalOutputManager::shutdown()
 		finishRetiring(r, true);
 	m_retiring.clear();
 	m_outputs.clear();
+	m_mixPool.clear();
+	m_encoderPool.clear();
 }
 
 /* ------------------------------------------------------------------ */
