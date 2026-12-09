@@ -7,6 +7,8 @@
 
 #include <obs.hpp>
 #include <QRandomGenerator>
+#include <QTimer>
+#include <cstring>
 #include <QUrl>
 
 namespace Calls {
@@ -65,7 +67,11 @@ QString hostViewUrl(const Info &c)
 
 QString guestInviteUrl(const Info &c)
 {
+	/* &whip: this same page also receives OpenMix's return feed and plays it full size;
+	 * &minipreview keeps the guest's own camera as a small picture in the corner */
 	QString u = "https://vdo.ninja/?push=" + enc(c.id) + "&webcam&proaudio&autostart";
+	if (!c.returnToken.isEmpty())
+		u += "&whip=" + enc(c.returnToken) + "&minipreview";
 	if (!c.guestName.isEmpty())
 		u += "&label=" + enc(c.guestName);
 	if (!c.password.isEmpty())
@@ -78,6 +84,12 @@ QString returnViewUrl(const Info &c)
 	if (c.returnToken.isEmpty())
 		return QString();
 	return "https://vdo.ninja/?whip=" + enc(c.returnToken);
+}
+
+QString returnPublishUrl(const Info &c)
+{
+	/* VDO.Ninja's relay routes by the token in the path (also sent as the bearer token) */
+	return "https://whip.vdo.ninja/" + enc(c.returnToken);
 }
 
 void applySourceSettings(obs_data_t *s, const Info &c)
@@ -119,7 +131,9 @@ QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, 
 	if (!o)
 		return QString();
 	obs_data_set_string(o->settings, "protocol", "whip");
-	obs_data_set_string(o->settings, "server", "https://whip.vdo.ninja");
+	obs_data_set_string(o->settings, "server", returnPublishUrl(c).toUtf8().constData());
+	obs_data_set_bool(o->settings, "call_return", true);
+	obs_data_set_bool(o->settings, "call_armed", start);
 	obs_data_set_string(o->settings, "key", c.returnToken.toUtf8().constData());
 	obs_data_set_int(o->settings, "audio_bus", std::clamp(bus, 0, kAudioBuses - 1));
 	obs_data_set_string(o->settings, "aenc", "ffmpeg_opus");
@@ -138,7 +152,7 @@ QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, 
 	obs_source_update(in->source, s);
 	om->applySettings(id);
 	if (start)
-		om->start(id);
+		om->start(id); /* fails until the guest's page is open; the watchdog retries */
 	return id;
 }
 
@@ -177,12 +191,92 @@ void hangUp(const QString &inputKey)
 	Input *in = ENGINE->inputByKey(inputKey);
 	if (!in)
 		return;
-	Info c = info(in);
-	if (!c.returnOutput.isEmpty())
-		ExternalOutputManager::instance()->stop(c.returnOutput);
+	setReturnArmed(inputKey, false);
 	OBSDataAutoRelease s = obs_source_get_settings(in->source);
 	obs_data_set_string(s, "url", "about:blank");
 	obs_source_update(in->source, s);
+}
+
+static ExternalOutput *returnOutput(const QString &inputKey)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	if (!in)
+		return nullptr;
+	const Info c = info(in);
+	return c.returnOutput.isEmpty() ? nullptr : ExternalOutputManager::instance()->byId(c.returnOutput);
+}
+
+void setReturnArmed(const QString &inputKey, bool armed)
+{
+	ExternalOutput *o = returnOutput(inputKey);
+	if (!o)
+		return;
+	obs_data_set_bool(o->settings, "call_armed", armed);
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	if (armed && !om->isActive(o->id))
+		om->start(o->id);
+	else if (!armed && om->isActive(o->id))
+		om->stop(o->id);
+}
+
+bool isReturnArmed(const QString &inputKey)
+{
+	ExternalOutput *o = returnOutput(inputKey);
+	return o && obs_data_get_bool(o->settings, "call_armed");
+}
+
+QString returnStatus(const QString &inputKey)
+{
+	ExternalOutput *o = returnOutput(inputKey);
+	if (!o)
+		return QStringLiteral("No return feed");
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	if (om->isActive(o->id)) {
+		const QString st = om->statusText(o->id);
+		return st.isEmpty() ? QStringLiteral("Connected") : st;
+	}
+	if (!obs_data_get_bool(o->settings, "call_armed"))
+		return QStringLiteral("Off");
+	QString s = QStringLiteral("Waiting for the guest to open the invite link (trying again every few seconds)");
+	if (!o->lastError.isEmpty())
+		s += QStringLiteral("\nLast attempt: ") + o->lastError;
+	return s;
+}
+
+static QTimer *g_watchdog = nullptr;
+
+void startWatchdog()
+{
+	if (g_watchdog)
+		return;
+	g_watchdog = new QTimer();
+	g_watchdog->setInterval(4000);
+	QObject::connect(g_watchdog, &QTimer::timeout, []() {
+		if (!ENGINE->isInitialized())
+			return;
+		ExternalOutputManager *om = ExternalOutputManager::instance();
+		for (int i = 0; i < ENGINE->inputCount(); i++) {
+			Input *in = ENGINE->inputAt(i);
+			if (!isCall(in))
+				continue;
+			const Info c = info(in);
+			ExternalOutput *o = c.returnOutput.isEmpty() ? nullptr : om->byId(c.returnOutput);
+			if (!o || !obs_data_get_bool(o->settings, "call_armed") || om->isActive(o->id))
+				continue;
+			/* calls made before this fix saved the bare relay URL */
+			const QByteArray want = returnPublishUrl(c).toUtf8();
+			if (strcmp(obs_data_get_string(o->settings, "server"), want.constData()) != 0)
+				obs_data_set_string(o->settings, "server", want.constData());
+			om->start(o->id);
+		}
+	});
+	g_watchdog->start();
+}
+
+void stopWatchdog()
+{
+	delete g_watchdog;
+	g_watchdog = nullptr;
 }
 
 } // namespace Calls

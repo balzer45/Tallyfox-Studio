@@ -38,7 +38,7 @@ Blackmagic SDI.
 | **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart |
 | Preview / Program, Quick Play, Cut, 4 transition buttons, T-bar | ✅ Effects: Fade, Swipe (Merge), Slide, Luma Wipe, Stinger, Fade-to-colour, Cut, plus any installed OBS transition, each with its own duration |
 | **Overlay channels** with their own fade or cut transitions | ✅ **8 channels**, each with its own effect and duration, and its own **position: Fullscreen or picture-in-picture** (10 PIP presets or a custom box you drag on a canvas). Right-click an overlay button → Position. Functions `SetOverlayPosition1…8` (Value = `Fullscreen`, `TopRight`… or `x,y,w,h` %), `OverlayInputNFullscreen`, `OverlayInputNPIP`. Keys F1–F8 |
-| **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary OpenMix output. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
+| **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary OpenMix output, and plays **in the same browser tab** (one link: their camera goes out, the show comes back full size with their own camera small in the corner). The return feed connects by itself once the guest's page is open and reconnects if they reload. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
 | Fade to Black | ✅ |
 | Audio mixer, mute, audio-follows-video / always-on, meters | ✅ The **Audio** button on each tile is **green when that input is heard** on the output (green outline = always-on but not live), grey when it is not, red when muted |
 | **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter. Audio-follows-video applies to every bus |
@@ -295,8 +295,9 @@ buses F and G, and saving overlay state across restarts.
 Calls: tested only up to the build here. This test machine's OBS has neither the
 browser source nor WHIP output, so a real guest was not connected. On Windows and
 macOS OBS both are built in. The return feed needs OBS 30 or newer (WHIP output);
-over the internet OBS 31 or newer works best. The guest opens the return link in a
-second browser tab, and presses GO before the return feed starts. The call itself
+over the internet OBS 31 or newer works best. VDO.Ninja's WHIP relay only accepts
+OBS while the guest's page is open, so OpenMix keeps retrying the return feed every
+4 s until it connects (the call window shows "Waiting for the guest…"). The call itself
 goes through VDO.Ninja's free public service (peer-to-peer, so the video does not
 pass through their servers except for signalling, and through a relay when a
 firewall blocks direct connections).

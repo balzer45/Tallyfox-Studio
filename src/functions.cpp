@@ -511,9 +511,7 @@ void FunctionRegistry::registerAll()
 		    if (!in)
 			    return FunctionResult::fail("Input is not a call");
 		    Calls::reconnect(in->key);
-		    Calls::Info ci = Calls::info(in);
-		    if (!ci.returnOutput.isEmpty() && OUTPUTS->byId(ci.returnOutput))
-			    OUTPUTS->start(ci.returnOutput);
+		    Calls::setReturnArmed(in->key, true);
 		    return FunctionResult::success();
 	    });
 	add("VideoCallDisconnect", C, "Hang up the call Input (stop its return feed)", true, "",

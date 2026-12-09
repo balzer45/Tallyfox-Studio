@@ -1054,23 +1054,24 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 		return row;
 	};
 
-	auto *guest = new QGroupBox("1. Send this invite link to the guest", this);
+	auto *guest = new QGroupBox("Send this one link to the guest", this);
 	auto *gl = new QVBoxLayout(guest);
 	gl->addLayout(linkRow(m_invite, Calls::guestInviteUrl(c),
 			      "The guest opens this in Chrome / Edge / Safari and allows camera + microphone."));
-	auto *gh = new QLabel("They appear on this input as soon as they press Start. Their audio comes in on "
-			      "this input's mixer strip (always on - mute it there when needed).",
+	auto *gh = new QLabel("One browser tab does everything: the guest's camera and microphone come in on this "
+			      "input (audio on its mixer strip, always on - mute it there when needed), and the return "
+			      "feed below plays full size in the same tab with their own camera small in the corner. "
+			      "If you change the link (New invite link), send it again.",
 			      guest);
 	gh->setWordWrap(true);
 	gl->addWidget(gh);
 	root->addWidget(guest);
 
-	auto *ret = new QGroupBox("2. Return feed - what the guest sees and hears", this);
+	auto *ret = new QGroupBox("Return feed - what the guest sees and hears", this);
 	auto *rl = new QVBoxLayout(ret);
-	rl->addLayout(linkRow(m_returnLink, Calls::returnViewUrl(c),
-			      "The guest opens this in a second tab to watch the show (programme + mix-minus)."));
-	auto *rh = new QLabel("The guest opens this second link in another tab and presses GO before the return "
-			      "feed starts. Sent over WHIP (OBS 30 or newer; over the internet OBS 31+ is best).",
+	auto *rh = new QLabel("Sent over WHIP (OBS 30 or newer; over the internet OBS 31+ is best). It connects by "
+			      "itself once the guest's page is open, and reconnects if they reload. Optional: the link "
+			      "below shows only the return feed (a second screen for the guest, or a producer).",
 			      ret);
 	rh->setWordWrap(true);
 	rl->addWidget(rh);
@@ -1095,7 +1096,9 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 	rrow->addStretch(1);
 	rrow->addWidget(m_returnBtn);
 	rl->addLayout(rrow);
+	m_returnStatus->setWordWrap(true);
 	rl->addWidget(m_returnStatus);
+	rl->addLayout(linkRow(m_returnLink, Calls::returnViewUrl(c), "Return feed only, without the guest's camera"));
 	root->addWidget(ret);
 
 	connect(mm, &QPushButton::clicked, this, [this]() { Calls::buildMixMinus(m_key, m_bus->currentData().toInt()); });
@@ -1117,10 +1120,8 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 		ExternalOutputManager *om = ExternalOutputManager::instance();
 		if (c.returnOutput.isEmpty() || !om->byId(c.returnOutput))
 			Calls::createReturnFeed(m_key, m_feed->currentData().toString(), m_bus->currentData().toInt(), true);
-		else if (om->isActive(c.returnOutput))
-			om->stop(c.returnOutput);
 		else
-			om->start(c.returnOutput);
+			Calls::setReturnArmed(m_key, !Calls::isReturnArmed(m_key));
 		refresh();
 	});
 
@@ -1186,9 +1187,8 @@ void CallDialog::refresh()
 		m_returnStatus->setText("No return feed yet.");
 		return;
 	}
-	const bool active = om->isActive(o->id);
-	m_returnBtn->setText(active ? "Stop return feed" : "Start return feed");
-	m_returnStatus->setText(QStringLiteral("Output \"%1\": %2").arg(o->name, om->statusText(o->id)));
+	m_returnBtn->setText(Calls::isReturnArmed(m_key) ? "Stop return feed" : "Start return feed");
+	m_returnStatus->setText(QStringLiteral("Output \"%1\": %2").arg(o->name, Calls::returnStatus(m_key)));
 	int fi = m_feed->findData(o->feed);
 	if (fi >= 0 && !m_feed->view()->isVisible())
 		m_feed->setCurrentIndex(fi);

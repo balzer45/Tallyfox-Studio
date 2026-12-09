@@ -2,9 +2,14 @@
  * OpenMix Studio - remote guests ("calls"), in the spirit of vMix Call
  *
  * A call is a browser input that shows one guest's camera and microphone through
- * VDO.Ninja (WebRTC, peer to peer). The guest opens an invite link in any browser,
- * no install. A return feed (programme picture plus a mix-minus audio bus, so the
- * guest never hears themselves) goes back over WHIP (OBS 30+) as an OpenMix output.
+ * VDO.Ninja (WebRTC, peer to peer). The guest opens ONE invite link in any
+ * browser, no install: that page sends their camera and microphone and, in the same
+ * tab, plays the return feed (programme picture plus a mix-minus audio bus, so the
+ * guest never hears themselves) that OpenMix sends over WHIP (OBS 30+) as an output.
+ *
+ * VDO.Ninja's WHIP relay only accepts OBS's connection while the guest's page is open
+ * and waiting, so a return feed is "armed": while armed and not connected, it is
+ * retried every few seconds (guest not there yet, guest reloaded, network drop).
  *
  * Everything about the call lives in the browser source's own settings
  * ("openmix_call_*"), so calls survive save / load and duplicate with the input.
@@ -34,8 +39,12 @@ Info info(const Input *in);
 QString newToken(int length = 12);
 
 QString hostViewUrl(const Info &c);
+/* the one link for the guest: camera out + return feed in, same tab */
 QString guestInviteUrl(const Info &c);
+/* return feed on its own (e.g. a second screen for the guest, or a producer) */
 QString returnViewUrl(const Info &c);
+/* where OBS publishes the return feed */
+QString returnPublishUrl(const Info &c);
 
 /* settings for a new call's browser source (url, size, audio rerouted to OBS) */
 void applySourceSettings(obs_data_t *s, const Info &c);
@@ -50,5 +59,14 @@ void buildMixMinus(const QString &inputKey, int bus);
 /* the guest's link changed (new id / password): reload the browser */
 void reconnect(const QString &inputKey);
 void hangUp(const QString &inputKey); /* stop the return feed and blank the browser */
+
+/* return feed: armed = keep it connected (retry until the guest's page answers) */
+void setReturnArmed(const QString &inputKey, bool armed);
+bool isReturnArmed(const QString &inputKey);
+/* "Connected", "Waiting for the guest to open the link...", "Off"... */
+QString returnStatus(const QString &inputKey);
+
+void startWatchdog();
+void stopWatchdog();
 
 } // namespace Calls

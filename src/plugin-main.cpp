@@ -19,6 +19,7 @@
 #include "engine.hpp"
 #include "functions.hpp"
 #include "outputs.hpp"
+#include "calls.hpp"
 #include "triggers.hpp"
 #include "shortcuts.hpp"
 #include "api-server.hpp"
@@ -106,6 +107,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 
 static void afterCollectionLoaded()
 {
+	Calls::startWatchdog();
 	if (!ENGINE->isInitialized()) {
 		/* brand-new scene collection: OBS did not call our load callback */
 		ENGINE->initialize();
@@ -142,6 +144,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		if (g_autosave)
 			g_autosave->stop();
 		MONITORS->collectionCleanup();
+		Calls::stopWatchdog();
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		ENGINE->shutdown();
@@ -157,6 +160,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 			delete g_window;
 		}
 		API_SERVER->stop();
+		Calls::stopWatchdog();
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		SHORTCUTS->unregisterObsHotkeys();
@@ -217,6 +221,7 @@ bool obs_module_load(void)
 	AUDIOMON;
 	(void)FUNCTIONS;
 	API_SERVER;
+	Calls::startWatchdog();
 
 	g_autosave = new QTimer();
 	g_autosave->setSingleShot(true);
