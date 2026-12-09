@@ -550,8 +550,13 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 	obs_encoder_set_video(venc, o->video());
 	uint32_t cx = (uint32_t)obs_data_get_int(s, "scale_cx");
 	uint32_t cy = (uint32_t)obs_data_get_int(s, "scale_cy");
-	if (cx >= 16 && cy >= 16)
+	if (cx >= 16 && cy >= 16) {
 		obs_encoder_set_scaled_size(venc, cx & ~1u, cy & ~1u);
+		/* As OBS's own outputs do: without a GPU scale type, a texture encoder (NVENC, QSV,
+		 * AMF...) is fed the full-size frame, and the picture came out in the top-left corner
+		 * with its edges smeared over the rest. Scaling on the GPU also costs the CPU nothing. */
+		obs_encoder_set_gpu_scale_type(venc, OBS_SCALE_BICUBIC);
+	}
 	obs_log(LOG_INFO, "Output '%s': %svideo encoder %s", o->name.toUtf8().constData(),
 		suffix.toUtf8().constData(), vidU.constData());
 	return OBSEncoder(venc.Get());
