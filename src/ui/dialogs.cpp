@@ -2560,7 +2560,7 @@ TriggersDialog::TriggersDialog(QWidget *parent, const QString &inputKey, bool em
 					n++;
 			t.name = QStringLiteral("%1 - trigger %2").arg(in->title).arg(n);
 			t.actions.first().function = "OverlayInput1In";
-			t.actions.first().input.clear();
+			t.actions.first().input = QStringLiteral("$trigger");
 		}
 		m_currentId = TRIGGERS->add(t);
 		reloadList();

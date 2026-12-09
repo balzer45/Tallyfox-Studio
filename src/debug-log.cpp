@@ -7,6 +7,7 @@
 #include "calls.hpp"
 #include "api-server.hpp"
 #include "global-audio.hpp"
+#include "triggers.hpp"
 #include "plugin-support.h"
 
 #include <obs-module.h>
@@ -205,6 +206,31 @@ static QString stateSection()
 	}
 	line(QString());
 
+	if (TRIGGERS->count()) {
+		line(QStringLiteral("Triggers (%1):").arg(TRIGGERS->count()));
+		for (int i = 0; i < TRIGGERS->count(); i++) {
+			Trigger *t = TRIGGERS->at(i);
+			QStringList steps;
+			for (const auto &a : t->actions) {
+				QString s = a.function;
+				QString args;
+				if (!a.input.isEmpty())
+					args += "input " + (a.input.startsWith('$') ? a.input : title(a.input));
+				if (!a.value.isEmpty())
+					args += (args.isEmpty() ? "" : ", ") + QStringLiteral("value ") + a.value;
+				if (a.delayMs > 0)
+					args += (args.isEmpty() ? "" : ", ") + QStringLiteral("after %1 ms").arg(a.delayMs);
+				steps << (args.isEmpty() ? s : s + " (" + args + ")");
+			}
+			line(QStringLiteral("  %1 [%2] on %3%4%5 -> %6")
+				     .arg(t->name, t->enabled ? "on" : "off", t->event,
+					  t->input.isEmpty() ? QString() : ", input " + title(t->input),
+					  t->conditions.isEmpty() ? QString()
+								  : QStringLiteral(", %1 condition(s)").arg(t->conditions.size()),
+					  steps.isEmpty() ? QStringLiteral("nothing") : steps.join(", ")));
+		}
+		line(QString());
+	}
 	line(QStringLiteral("Inputs (%1):").arg(e->inputCount()));
 	for (int i = 0; i < e->inputCount(); i++) {
 		Input *in = e->inputAt(i);

@@ -428,6 +428,7 @@ struct TriggerSequence {
 	QVector<TriggerAction> actions;
 	QString inputKey;
 	QString name;
+	bool ownedByInput = false; /* a trigger that belongs to one input */
 };
 
 static void execStep(const TriggerSequence &s, int i)
@@ -435,7 +436,10 @@ static void execStep(const TriggerSequence &s, int i)
 	const TriggerAction &a = s.actions[i];
 	FunctionCall c;
 	c.name = a.function;
-	c.input = expand(a.input, s.inputKey);
+	/* In an input's own trigger a blank input means that input (as in vMix),
+	 * not whatever happens to be in preview: after a cut, preview holds the
+	 * old program input, so "Overlay 1 In" would grab the wrong one. */
+	c.input = a.input.trimmed().isEmpty() && s.ownedByInput ? s.inputKey : expand(a.input, s.inputKey);
 	c.value = expand(a.value, s.inputKey);
 	c.duration = a.duration;
 	FunctionResult r = FUNCTIONS.execute(c, CallOrigin::Local);
@@ -471,6 +475,16 @@ void TriggerManager::run(Trigger *t, const QString &inputKey)
 	seq->actions = t->actions;
 	seq->inputKey = inputKey;
 	seq->name = t->name;
+	seq->ownedByInput = !t->input.isEmpty();
+	{
+		Input *in = ENGINE->inputByKey(inputKey);
+		QStringList steps;
+		for (const auto &a : t->actions)
+			steps << a.function;
+		obs_log(LOG_INFO, "Trigger '%s' fired (%s%s%s): %s", t->name.toUtf8().constData(),
+			t->event.toUtf8().constData(), in ? ", input " : "", in ? in->title.toUtf8().constData() : "",
+			steps.join(", ").toUtf8().constData());
+	}
 	runSequence(seq, 0, this);
 }
 
