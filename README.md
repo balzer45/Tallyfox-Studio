@@ -171,7 +171,7 @@ cp build/openmix-studio.so ~/.config/obs-studio/plugins/openmix-studio/bin/64bit
 Arch / CachyOS:
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja obs-studio qt6-base libxcb pkgconf
+sudo pacman -S --needed base-devel cmake ninja obs-studio qt6-base libxcb pkgconf simde jq
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build
 PLUGIN_VERSION=$(jq -r .version buildspec.json) packaging/arch/package.sh build release

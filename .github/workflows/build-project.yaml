@@ -273,7 +273,7 @@ jobs:
         run: |
           : Install Build Dependencies 📦
           pacman -Syu --noconfirm --needed base-devel cmake ninja git jq pkgconf \
-            obs-studio qt6-base libxcb
+            obs-studio qt6-base libxcb simde
 
       - uses: actions/checkout@v4
         with:
