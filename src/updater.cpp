@@ -47,6 +47,42 @@ QString moduleDataPath()
 	return p ? QDir::cleanPath(QString::fromUtf8(p)) : QString();
 }
 
+/* OBS 33 moved third-party plugins:
+ *   Windows  ...\plugins\<name>\<name>.dll               (was ...\plugins\<name>\bin\64bit\<name>.dll)
+ *   Linux    ~/.local/share/obs-studio/plugins/<name>/<name>.so
+ *                                                  (was ~/.config/obs-studio/plugins/<name>/bin/64bit/)
+ * OBS 33 loads the new place first and skips a copy in the old one; OBS 31 and 32 only know the
+ * old one. Releases ship both, and the updater keeps both up to date. */
+bool obsUsesNewPluginLayout()
+{
+	return (obs_get_version() >> 24) >= 33;
+}
+
+/* Windows: the plugin's own folder, plugins\<name>, whichever layout OBS loaded it from */
+QString windowsPluginRoot()
+{
+	QString dir = QFileInfo(moduleBinaryPath()).absolutePath();
+	if (dir.endsWith("/bin/64bit"))
+		dir = QDir::cleanPath(dir + "/../..");
+	return dir;
+}
+
+QString linuxNewUserRoot()
+{
+	QString base = qEnvironmentVariable("XDG_DATA_HOME");
+	if (base.isEmpty())
+		base = QDir::homePath() + "/.local/share";
+	return QDir::cleanPath(base + "/obs-studio/plugins/" + kPluginDirName);
+}
+
+QString linuxOldUserRoot()
+{
+	QString base = qEnvironmentVariable("XDG_CONFIG_HOME");
+	if (base.isEmpty())
+		base = QDir::homePath() + "/.config";
+	return QDir::cleanPath(base + "/obs-studio/plugins/" + kPluginDirName);
+}
+
 /* single-quoted for PowerShell or sh */
 QString psQuote(const QString &s)
 {
@@ -197,7 +233,10 @@ void UpdateManager::detectKind()
 	if (qEnvironmentVariableIsSet("FLATPAK_ID") || bin.startsWith("/app/")) {
 		m_kindWhy = "OBS runs as a Flatpak here.";
 	} else if (bin.startsWith(QDir::homePath() + "/")) {
-		if (QFileInfo::exists("/etc/arch-release"))
+		if (!bin.startsWith(linuxNewUserRoot() + "/") && !bin.startsWith(linuxOldUserRoot() + "/"))
+			m_kindWhy = "Tallyfox is loaded from a folder in your home that OBS doesn't install to "
+				    "(it may be self-built).";
+		else if (QFileInfo::exists("/etc/arch-release"))
 			m_kind = Kind::LinuxUserFolder;
 		else
 			m_kindWhy = "Tallyfox is installed in your home folder on a system without a matching "
@@ -231,7 +270,8 @@ QString UpdateManager::kindText() const
 	case Kind::LinuxPacman:
 		return "Installs the new package with pacman when OBS closes (asks for your password).";
 	case Kind::LinuxUserFolder:
-		return "Installs by replacing the files in ~/.config/obs-studio/plugins when OBS closes.";
+		return "Installs by replacing the files in ~/.local/share/obs-studio/plugins (OBS 33 and newer) "
+		       "and ~/.config/obs-studio/plugins (OBS 31 and 32) when OBS closes.";
 	case Kind::Unsupported:
 		break;
 	}
@@ -381,6 +421,7 @@ void UpdateManager::startup()
 	if (started)
 		return;
 	started = true;
+	moveToCurrentLayout();
 	cleanupAfterInstall();
 	loadStaged();
 	obs_log(LOG_INFO, "Updates: %s", kindText().toUtf8().constData());
@@ -612,15 +653,64 @@ QString UpdateManager::findPluginRoot(const QString &payload) const
 		}
 		return QString();
 	}
-	/* .../tallyfox-studio/bin/64bit/<binary> */
+	/* .../tallyfox-studio/<binary> (OBS 33+) and/or .../tallyfox-studio/bin/64bit/<binary> */
 	const QString binary = QFileInfo(moduleBinaryPath()).fileName();
 	QDirIterator it(payload, {kPluginDirName}, QDir::Dirs, QDirIterator::Subdirectories);
 	while (it.hasNext()) {
 		const QString d = it.next();
-		if (QFileInfo::exists(d + "/bin/64bit/" + binary))
+		if (QFileInfo::exists(d + "/" + binary) || QFileInfo::exists(d + "/bin/64bit/" + binary))
 			return d;
 	}
 	return QString();
+}
+
+void UpdateManager::moveToCurrentLayout()
+{
+	if (!obsUsesNewPluginLayout())
+		return;
+	const QString bin = moduleBinaryPath();
+	const QString binary = QFileInfo(bin).fileName();
+	if (!QFileInfo(bin).absolutePath().endsWith("/bin/64bit"))
+		return; /* already the current layout (or a package / bundle) */
+	QString err;
+	if (m_kind == Kind::WindowsFolder) {
+		const QString root = windowsPluginRoot();
+		const QString target = root + "/" + binary;
+		if (QFileInfo::exists(target))
+			return;
+		/* the data folder (root\data) is the same in both layouts */
+		const QString tmp = target + ".new";
+		QFile::remove(tmp);
+		if (QFile::copy(bin, tmp) && QFile::rename(tmp, target))
+			obs_log(LOG_INFO, "Copied the plugin to %s, where OBS 33 and newer look for it (used from the "
+					  "next start of OBS)",
+				QDir::toNativeSeparators(target).toUtf8().constData());
+		else
+			obs_log(LOG_WARNING, "Couldn't copy the plugin to %s (OBS 33's plugin folder); it keeps "
+					     "loading from the legacy folder",
+				QDir::toNativeSeparators(target).toUtf8().constData());
+	} else if (m_kind == Kind::LinuxUserFolder) {
+		const QString root = linuxNewUserRoot();
+		if (QFileInfo::exists(root + "/" + binary) || !bin.startsWith(linuxOldUserRoot() + "/"))
+			return;
+		const QString stage = QDir::cleanPath(root + "/../." + kPluginDirName + ".moving");
+		QDir(stage).removeRecursively();
+		QDir().mkpath(stage);
+		bool ok = QFile::copy(bin, stage + "/" + binary);
+		const QString data = moduleDataPath();
+		if (ok && QFileInfo(data).isDir())
+			ok = copyTree(data, stage + "/data", err);
+		if (ok)
+			ok = copyTree(stage, root, err);
+		QDir(stage).removeRecursively();
+		if (ok)
+			obs_log(LOG_INFO, "Copied the plugin to %s, where OBS 33 and newer look for it (used from the "
+					  "next start of OBS)",
+				root.toUtf8().constData());
+		else
+			obs_log(LOG_WARNING, "Couldn't copy the plugin to %s (OBS 33's plugin folder): %s",
+				root.toUtf8().constData(), err.toUtf8().constData());
+	}
 }
 
 void UpdateManager::unpacked(const QString &dir)
@@ -756,13 +846,32 @@ void UpdateManager::relaunchWhenClosed(const QString &waitForFile)
 
 bool UpdateManager::installFiles(const QString &payload, QString &err)
 {
-	const QString binDir = QFileInfo(moduleBinaryPath()).absolutePath();
-	const QString dataDir = moduleDataPath();
-	if (!copyTree(payload + "/bin/64bit", binDir, err))
-		return false;
-	if (!dataDir.isEmpty() && QFileInfo(payload + "/data").isDir() && !copyTree(payload + "/data", dataDir, err))
-		return false;
-	return true;
+	if (m_kind == Kind::WindowsFolder) /* both layouts live in the one folder */
+		return copyTree(payload, windowsPluginRoot(), err);
+
+	/* Linux, per-user: both places OBS looks, as install.sh does */
+	const QString binary = QFileInfo(moduleBinaryPath()).fileName();
+	const QString data = payload + "/data";
+	const QString newRoot = linuxNewUserRoot(), oldRoot = linuxOldUserRoot();
+	const QString scratch = QFileInfo(payload).absolutePath() + "/.layout";
+	QDir(scratch).removeRecursively();
+	bool ok = true;
+	if (QFileInfo::exists(payload + "/" + binary)) {
+		QDir().mkpath(scratch + "/new");
+		ok = QFile::copy(payload + "/" + binary, scratch + "/new/" + binary) &&
+		     (!QFileInfo(data).isDir() || copyTree(data, scratch + "/new/data", err)) &&
+		     copyTree(scratch + "/new", newRoot, err);
+	}
+	if (ok && QFileInfo::exists(payload + "/bin/64bit/" + binary)) {
+		QDir().mkpath(scratch + "/old");
+		ok = copyTree(payload + "/bin/64bit", scratch + "/old/bin/64bit", err) &&
+		     (!QFileInfo(data).isDir() || copyTree(data, scratch + "/old/data", err)) &&
+		     copyTree(scratch + "/old", oldRoot, err);
+	}
+	QDir(scratch).removeRecursively();
+	if (!ok && err.isEmpty())
+		err = "Couldn't copy the plugin's files";
+	return ok;
 }
 
 bool UpdateManager::installMacBundle(const QString &payload, QString &err)
@@ -799,9 +908,11 @@ bool UpdateManager::install(bool restart)
 	bool ok = false;
 	switch (m_kind) {
 	case Kind::WindowsFolder: {
-		const QString binDir = QFileInfo(moduleBinaryPath()).absolutePath();
-		const QString dataDir = moduleDataPath();
-		if (dirWritable(binDir) && (dataDir.isEmpty() || dirWritable(dataDir))) {
+		const QString root = windowsPluginRoot();
+		const bool legacyThere = QFileInfo(root + "/bin/64bit").isDir();
+		const bool dataThere = QFileInfo(root + "/data").isDir();
+		if (dirWritable(root) && (!legacyThere || dirWritable(root + "/bin/64bit")) &&
+		    (!dataThere || dirWritable(root + "/data"))) {
 			ok = installFiles(m_readyPayload, err);
 			break;
 		}
@@ -816,13 +927,10 @@ bool UpdateManager::install(bool restart)
 			s += QStringLiteral("Wait-Process -Id %1 -ErrorAction SilentlyContinue\r\n")
 				     .arg(QCoreApplication::applicationPid());
 			s += "Start-Sleep -Milliseconds 500\r\n";
-			s += QStringLiteral("Copy-Item -Path %1 -Destination %2 -Force\r\n")
-				     .arg(psQuote(QDir::toNativeSeparators(m_readyPayload + "/bin/64bit/*")),
-					  psQuote(QDir::toNativeSeparators(binDir)));
-			if (!dataDir.isEmpty())
-				s += QStringLiteral("Copy-Item -Path %1 -Destination %2 -Recurse -Force\r\n")
-					     .arg(psQuote(QDir::toNativeSeparators(m_readyPayload + "/data/*")),
-						  psQuote(QDir::toNativeSeparators(dataDir)));
+			/* the whole folder: <name>.dll (OBS 33+), bin\64bit (OBS 31/32) and data */
+			s += QStringLiteral("Copy-Item -Path %1 -Destination %2 -Recurse -Force\r\n")
+				     .arg(psQuote(QDir::toNativeSeparators(m_readyPayload + "/*")),
+					  psQuote(QDir::toNativeSeparators(root)));
 			s += QStringLiteral("New-Item -ItemType File -Force -Path %1 | Out-Null\r\n")
 				     .arg(psQuote(QDir::toNativeSeparators(done)));
 			f.write(s.toUtf8());

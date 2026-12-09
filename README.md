@@ -100,11 +100,18 @@ Tallyfox window opens automatically and is also under **Tools → Tallyfox Studi
 
 | System | File | How |
 |---|---|---|
-| **Windows 10/11** | `…-windows-x64.zip` | Close OBS. Unzip it into `C:\ProgramData\obs-studio\plugins\` (paste that path into Explorer's address bar; create the `plugins` folder if it is missing), so you end up with `C:\ProgramData\obs-studio\plugins\tallyfox-studio\bin\64bit\tallyfox-studio.dll`. |
+| **Windows 10/11** | `…-windows-x64.zip` | Close OBS. Unzip it into `C:\ProgramData\obs-studio\plugins\` (paste that path into Explorer's address bar; create the `plugins` folder if it is missing), so you end up with `C:\ProgramData\obs-studio\plugins\tallyfox-studio\tallyfox-studio.dll` (plus a `bin\64bit` copy for OBS 31 and 32). |
 | **macOS 12+** (Apple Silicon and Intel) | `…-macos-universal.pkg` | The package is not signed by Apple, so double-clicking says it "cannot be opened". Right-click (Control-click) it → **Open → Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**. It installs into `~/Library/Application Support/obs-studio/plugins/`. |
 | **Ubuntu 24.04** (and Debian-based) | `…-x86_64-linux-gnu.deb` | `sudo apt install ./tallyfox-studio-*.deb`. Needs the `obs-studio` package from the OBS PPA (`sudo add-apt-repository ppa:obsproject/obs-studio`), not the Flatpak or Snap. |
 | **Arch / CachyOS** | `…-1-x86_64.pkg.tar.zst` | `sudo pacman -U tallyfox-studio-*.pkg.tar.zst`. Needs the `obs-studio` package (`sudo pacman -S obs-studio`), not the Flatpak. |
-| **Arch / CachyOS, no root** | `…-arch-x86_64.tar.xz` | Extract it and run `./install.sh`: it copies the plugin into `~/.config/obs-studio/plugins/`. |
+| **Arch / CachyOS, no root** | `…-arch-x86_64.tar.xz` | Extract it and run `./install.sh`: it copies the plugin into `~/.local/share/obs-studio/plugins/` (OBS 33 and newer) and `~/.config/obs-studio/plugins/` (OBS 31 and 32). |
+
+**OBS 33's new plugin folders:** OBS 33 moved third-party plugins to new folders and marks
+plugins in the old ones as "Legacy"; a later OBS stops loading the old folders. Every
+Tallyfox download installs into **both**: OBS 33 and newer load the new copy (and skip
+the old one), OBS 31 and 32 load the old one, so it works whichever OBS you run, and
+keeps working when OBS is upgraded. An install from 0.4.0 or older copies itself to the new
+folder by itself the first time it runs on OBS 33, and the updater keeps both copies current.
 
 The Linux builds are made against the OBS of their distribution at release time; after a
 major OBS update (for example 31 → 32) install the matching newer Tallyfox release, or
@@ -347,11 +354,11 @@ streaming, recording or the virtual camera is on), **Install When OBS Closes**,
 
 | How it was installed | What the updater does |
 |---|---|
-| Windows zip in `C:\ProgramData\obs-studio\plugins\` | Replaces the files; asks for administrator rights only if that folder is not writable |
+| Windows zip in `C:\ProgramData\obs-studio\plugins\` | Replaces the files (both the OBS 33 and the OBS 31/32 copy); asks for administrator rights only if that folder is not writable |
 | macOS `.pkg` | Replaces `tallyfox-studio.plugin` in `~/Library/Application Support/obs-studio/plugins/` |
 | Ubuntu / Debian `.deb` | Installs the new `.deb` with `pkexec dpkg -i` (asks for your password) |
 | Arch / CachyOS package | `pkexec pacman -U` (asks for your password) |
-| Arch `install.sh` (no root) | Replaces the files in `~/.config/obs-studio/plugins/` |
+| Arch `install.sh` (no root) | Replaces the files in `~/.local/share/obs-studio/plugins/` and `~/.config/obs-studio/plugins/` |
 | Flatpak, self-built or anything else | Says a new version is out and links to it |
 
 Updating from 0.3.0 or older: install 0.4.0 by hand once; from then on it updates itself.

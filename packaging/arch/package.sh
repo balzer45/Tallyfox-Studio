@@ -16,12 +16,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 stage=$(mktemp -d)
 DESTDIR="$stage" cmake --install "$build_dir"
 
-# Per-user tarball, laid out the way OBS looks for plugins in ~/.config/obs-studio/plugins
+# Per-user tarball. tallyfox-studio/ holds the OBS 33+ layout (<name>.so and data/ side by
+# side, for ~/.local/share/obs-studio/plugins) plus bin/64bit/<name>.so, the layout OBS 31 and 32
+# load from ~/.config/obs-studio/plugins; install.sh puts each where it belongs.
 work=$(mktemp -d)
 top="$name-$version-arch-x86_64"
 mkdir -p "$work/$top/$name/bin/64bit" "$work/$top/$name/data"
+cp "$stage/usr/lib/obs-modules/plugins/$name.so" "$work/$top/$name/"
 cp "$stage/usr/lib/obs-plugins/$name.so" "$work/$top/$name/bin/64bit/"
-cp -r "$stage/usr/share/obs/obs-plugins/$name/." "$work/$top/$name/data/"
+cp -r "$stage/usr/share/obs/obs-modules/plugins/$name/." "$work/$top/$name/data/"
 install -m 755 "$here/install.sh" "$work/$top/install.sh"
 tar -C "$work" -cJf "$out_dir/$top.tar.xz" "$top"
 echo "Wrote $out_dir/$top.tar.xz"

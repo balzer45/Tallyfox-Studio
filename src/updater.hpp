@@ -84,6 +84,7 @@ private:
 	bool installMacBundle(const QString &payload, QString &err);
 	void relaunchWhenClosed(const QString &waitForFile = QString());
 	QString findPluginRoot(const QString &payload) const;
+	void moveToCurrentLayout(); /* OBS 33+: copy a legacy-folder install to the new folder */
 	QString curlPath() const;
 	QStringList curlArgs() const;
 	QString manifestUrl() const;

@@ -22,6 +22,9 @@ function(set_target_properties_plugin target)
 
   set_target_properties(${target} PROPERTIES VERSION 0 SOVERSION ${PLUGIN_VERSION})
 
+  # OBS 33+ loads plugins/<name>/<name>.dll; OBS 31 and 32 only know plugins/<name>/bin/64bit.
+  # Both are shipped: OBS 33 loads the first and skips the second, older OBS uses the second.
+  install(TARGETS ${target} RUNTIME DESTINATION "${target}" LIBRARY DESTINATION "${target}")
   install(TARGETS ${target} RUNTIME DESTINATION "${target}/bin/64bit" LIBRARY DESTINATION "${target}/bin/64bit")
 
   install(
