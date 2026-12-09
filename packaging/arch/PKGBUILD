@@ -1,0 +1,13 @@
+# Packages an already-built, staged install of OpenMix Studio (see package.sh).
+pkgname=openmix-studio
+pkgver=${PLUGIN_VERSION//-/_}
+pkgrel=1
+pkgdesc="OpenMix Studio: a vMix-style production switcher inside OBS Studio"
+arch=(x86_64)
+license=(GPL-2.0-or-later)
+depends=(obs-studio qt6-base libxcb)
+options=(!debug)
+
+package() {
+  cp -a "${OPENMIX_STAGE:?}/." "$pkgdir/"
+}

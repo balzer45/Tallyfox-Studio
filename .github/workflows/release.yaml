@@ -1,0 +1,107 @@
+name: Release
+run-name: Release ${{ github.ref_name }} 🛫
+# Builds installers for Windows, macOS, Ubuntu and Arch/CachyOS and publishes them as a
+# GitHub release named after the version in buildspec.json.
+# Run it from the Actions tab: Release → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Mark as a pre-release (beta)
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  check-version:
+    name: Check Version ☑️
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Version From buildspec.json
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(jq -r .version buildspec.json)"
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)[0-9]*)?$ ]]; then
+            echo "::error::buildspec.json version '${version}' is not like 1.2.3 or 1.2.3-beta1"
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${version}" > /dev/null 2>&1; then
+            echo "::error::A release/tag ${version} already exists. Raise \"version\" in buildspec.json, push, and run again."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build-project:
+    name: Build Project 🧱
+    needs: check-version
+    uses: ./.github/workflows/build-project.yaml
+    with:
+      release: true
+    secrets: inherit
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish Release 🛫
+    runs-on: ubuntu-24.04
+    needs: [check-version, build-project]
+    steps:
+      - name: Download Build Artifacts 📥
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect Files 🏷️
+        run: |
+          shopt -s globstar nullglob extglob
+          mkdir -p upload
+          for f in artifacts/**/*.@(zip|exe|pkg|deb|tar.xz|pkg.tar.zst); do
+            case "$f" in *dSYMs*|*dbgsym*) continue ;; esac
+            cp "$f" upload/
+          done
+          ls -l upload
+          {
+            echo "## Downloads"
+            echo
+            echo "| System | File |"
+            echo "|---|---|"
+            for f in upload/*; do
+              n="${f##*/}"
+              case "$n" in
+                *windows*.exe) os="Windows 10/11 (installer)" ;;
+                *windows*.zip) os="Windows 10/11 (unzip into C:\\ProgramData\\obs-studio\\plugins)" ;;
+                *macos*.pkg) os="macOS 12+ Apple Silicon and Intel (installer)" ;;
+                *macos*) os="macOS (plugin bundle)" ;;
+                *.deb) os="Ubuntu 24.04 / Debian-based (sudo apt install ./file.deb)" ;;
+                *.pkg.tar.zst) os="Arch / CachyOS (sudo pacman -U file)" ;;
+                *arch*.tar.xz) os="Arch / CachyOS (per-user: extract, run install.sh)" ;;
+                *source*) os="Source code" ;;
+                *) os="Ubuntu (plain archive)" ;;
+              esac
+              echo "| ${os} | \`${n}\` |"
+            done
+            echo
+            echo "Install steps for each system are in the README."
+            echo
+            echo "### SHA-256 checksums"
+            echo '```'
+            (cd upload && sha256sum *)
+            echo '```'
+          } > notes.md
+          cat notes.md
+
+      - name: Create Release 🛫
+        uses: softprops/action-gh-release@9d7c94cfd0a1f3ed45544c887983e9fa900f0564
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.build-project.outputs.pluginName }} ${{ needs.check-version.outputs.version }}
+          body_path: notes.md
+          draft: false
+          prerelease: ${{ inputs.prerelease }}
+          files: upload/*

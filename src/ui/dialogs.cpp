@@ -1,6 +1,7 @@
 /*
  * OpenMix Studio - dialogs
  */
+#include "displays-covered.hpp"
 #include "dialogs.hpp"
 #include "obs-display.hpp"
 #include "box-canvas.hpp"
@@ -3010,15 +3011,15 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	m_pauseHidden = new QCheckBox("Pause previews in minimised or hidden windows", perf);
 	m_pauseHidden->setChecked(st.pauseHiddenPreviews);
 	pf->addRow("", m_pauseHidden);
-#ifdef _WIN32
 	m_pauseCovered = new QCheckBox("Pause previews on a screen covered by a fullscreen game or app", perf);
 	m_pauseAllFullscreen = new QCheckBox("Pause every preview while a fullscreen game or app is in front", perf);
-#else
-	m_pauseCovered = new QCheckBox("Pause previews on a screen covered by a fullscreen game or app (Windows)", perf);
-	m_pauseAllFullscreen = new QCheckBox("Pause every preview while a fullscreen game or app is in front (Windows)", perf);
-	m_pauseCovered->setEnabled(false);
-	m_pauseAllFullscreen->setEnabled(false);
-#endif
+	if (!coveredScreenSupported()) {
+		/* Wayland: apps cannot see other apps' windows */
+		m_pauseCovered->setText(m_pauseCovered->text() + " (not available on Wayland)");
+		m_pauseAllFullscreen->setText(m_pauseAllFullscreen->text() + " (not available on Wayland)");
+		m_pauseCovered->setEnabled(false);
+		m_pauseAllFullscreen->setEnabled(false);
+	}
 	m_pauseCovered->setChecked(st.pauseCoveredPreviews);
 	m_pauseAllFullscreen->setChecked(st.pauseAllWhileFullscreen);
 	pf->addRow("", m_pauseCovered);

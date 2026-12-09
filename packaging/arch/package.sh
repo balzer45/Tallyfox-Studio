@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Package an Arch Linux / CachyOS build of the plugin.
+#   package.sh <cmake-build-dir> <output-dir>
+# Makes two files in <output-dir>:
+#   <name>-<version>-arch-x86_64.tar.xz   per-user install (no root): run install.sh
+#   <name>-<version>-1-x86_64.pkg.tar.zst  system package: sudo pacman -U <file>
+set -euo pipefail
+
+build_dir=$(realpath "$1")
+mkdir -p "$2"
+out_dir=$(realpath "$2")
+name=${PLUGIN_NAME:-openmix-studio}
+version=${PLUGIN_VERSION:?PLUGIN_VERSION must be set}
+here=$(cd "$(dirname "$0")" && pwd)
+
+stage=$(mktemp -d)
+DESTDIR="$stage" cmake --install "$build_dir"
+
+# Per-user tarball, laid out the way OBS looks for plugins in ~/.config/obs-studio/plugins
+work=$(mktemp -d)
+top="$name-$version-arch-x86_64"
+mkdir -p "$work/$top/$name/bin/64bit" "$work/$top/$name/data"
+cp "$stage/usr/lib/obs-plugins/$name.so" "$work/$top/$name/bin/64bit/"
+cp -r "$stage/usr/share/obs/obs-plugins/$name/." "$work/$top/$name/data/"
+install -m 755 "$here/install.sh" "$work/$top/install.sh"
+tar -C "$work" -cJf "$out_dir/$top.tar.xz" "$top"
+echo "Wrote $out_dir/$top.tar.xz"
+
+# pacman package (makepkg refuses to run as root, so use a throwaway user in CI)
+if command -v makepkg > /dev/null; then
+  pkgwork=$(mktemp -d)
+  cp "$here/PKGBUILD" "$pkgwork/"
+  chmod -R a+rX "$stage"
+  if [[ $(id -u) -eq 0 ]]; then
+    id builder > /dev/null 2>&1 || useradd -m builder
+    chown -R builder "$pkgwork"
+    chmod a+rwx "$out_dir"
+    runuser -u builder -- env OPENMIX_STAGE="$stage" PLUGIN_VERSION="$version" \
+      PKGDEST="$out_dir" bash -c "cd '$pkgwork' && makepkg --nodeps --noconfirm"
+  else
+    (cd "$pkgwork" && OPENMIX_STAGE="$stage" PKGDEST="$out_dir" makepkg --nodeps --noconfirm)
+  fi
+fi

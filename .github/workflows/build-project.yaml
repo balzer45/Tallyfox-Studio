@@ -1,6 +1,11 @@
 name: Build Project
 on:
   workflow_call:
+    inputs:
+      release:
+        description: Build packaged Release-configuration installers for a GitHub release
+        type: boolean
+        default: false
     outputs:
       pluginName:
         description: Project name detected by parsing build spec file
@@ -27,6 +32,7 @@ jobs:
         id: setup
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_BUILD: ${{ inputs.release }}
         run: |
           : Check Event Data ☑️
           if [[ "${RUNNER_DEBUG}" ]]; then set -x; fi
@@ -55,6 +61,10 @@ jobs:
               ;;
             *) ;;
           esac
+
+          if [[ "${RELEASE_BUILD}" == 'true' ]]; then
+            config_data=('codesign:true' 'notarize:true' 'package:true' 'config:Release')
+          fi
 
           for config in "${config_data[@]}"; do
             IFS=':' read -r key value <<< "${config}"
@@ -248,6 +258,67 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}
+
+  arch-build:
+    name: Build for Arch / CachyOS 🐧
+    runs-on: ubuntu-24.04
+    needs: check-event
+    container:
+      image: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Build Dependencies 📦
+        run: |
+          : Install Build Dependencies 📦
+          pacman -Syu --noconfirm --needed base-devel cmake ninja git jq pkgconf \
+            obs-studio qt6-base libxcb
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set Up Environment 🔧
+        id: setup
+        run: |
+          : Set Up Environment 🔧
+          if [[ "${RUNNER_DEBUG}" ]]; then set -x; fi
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+          read -r product_name product_version <<< \
+            "$(jq -r '. | {name, version} | join(" ")' buildspec.json)"
+
+          echo "pluginName=${product_name}" >> $GITHUB_OUTPUT
+          echo "pluginVersion=${product_version}" >> $GITHUB_OUTPUT
+          echo "obsVersion=$(pacman -Q obs-studio | cut -d ' ' -f 2)" >> $GITHUB_OUTPUT
+
+      - name: Build Plugin 🧱
+        run: |
+          : Build Plugin 🧱
+          cmake -S . -B build_arch -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ needs.check-event.outputs.config }} \
+            -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
+            -DENABLE_FRONTEND_API=ON -DENABLE_QT=ON
+          cmake --build build_arch
+
+      - name: Package Plugin 📀
+        env:
+          PLUGIN_NAME: ${{ steps.setup.outputs.pluginName }}
+          PLUGIN_VERSION: ${{ steps.setup.outputs.pluginVersion }}
+          OBS_VERSION: ${{ steps.setup.outputs.obsVersion }}
+        run: |
+          : Package Plugin 📀
+          bash packaging/arch/package.sh build_arch release
+
+      - name: Upload Artifacts 📡
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-arch-x86_64-${{ needs.check-event.outputs.commitHash }}
+          path: |
+            ${{ github.workspace }}/release/*.tar.xz
+            ${{ github.workspace }}/release/*.pkg.tar.zst
 
   windows-build:
     name: Build for Windows 🪟

@@ -36,6 +36,21 @@ endif()
 if(OS_LINUX)
   # obs-nix-platform.h for the native display surface
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ENABLE_X11)
+  # xcb: see another program's fullscreen window on X11 (pause covered previews)
+  find_package(PkgConfig QUIET)
+  if(PKG_CONFIG_FOUND)
+    pkg_check_modules(OPENMIX_XCB QUIET IMPORTED_TARGET xcb)
+  endif()
+  if(OPENMIX_XCB_FOUND)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE PkgConfig::OPENMIX_XCB)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OPENMIX_HAVE_XCB)
+  endif()
+endif()
+
+if(APPLE)
+  # CGWindowList: see another program's fullscreen window (pause covered previews)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics>"
+                                                      "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>")
 endif()
 
 target_sources(

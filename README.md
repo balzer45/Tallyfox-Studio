@@ -88,16 +88,32 @@ milliseconds first, then runs any of the 120+ functions.
 Example: *"When Camera 2 goes live and we're not streaming → bring the logo in on
 overlay 2 → wait 600 ms → set the lower third to 'Now live: input {program}'."*
 
-## Installing on macOS
+## Installing
 
-1. Install **OBS Studio 31 or newer**.
-2. Install **DistroAV** (and the NDI Runtime it asks for) to get NDI input and output:
-   https://github.com/DistroAV/DistroAV
-3. Install **Blackmagic Desktop Video** for DeckLink / UltraStudio SDI and HDMI input and output.
-4. Install OpenMix (`openmix-studio-<version>-macos-universal.pkg`, built by CI;
-   see below), or copy `openmix-studio.plugin` into
-   `~/Library/Application Support/obs-studio/plugins/`.
-5. Start OBS. The OpenMix window opens automatically; it's also under **Tools → OpenMix Studio**.
+Download the file for your system from the repository's **Releases** page (right-hand
+side of the GitHub page). Every build needs **OBS Studio 31 or newer**. For NDI, also
+install **DistroAV** (https://github.com/DistroAV/DistroAV) and the NDI Runtime it asks
+for; for SDI/HDMI cards, **Blackmagic Desktop Video**. Start OBS afterwards: the
+OpenMix window opens automatically and is also under **Tools → OpenMix Studio**.
+
+| System | File | How |
+|---|---|---|
+| **Windows 10/11** | `…-windows-x64.zip` | Close OBS. Unzip it into `C:\ProgramData\obs-studio\plugins\` (paste that path into Explorer's address bar; create the `plugins` folder if it is missing), so you end up with `C:\ProgramData\obs-studio\plugins\openmix-studio\bin\64bit\openmix-studio.dll`. |
+| **macOS 12+** (Apple Silicon and Intel) | `…-macos-universal.pkg` | The package is not signed by Apple, so double-clicking says it "cannot be opened". Right-click (Control-click) it → **Open → Open**, or open **System Settings → Privacy & Security** and click **Open Anyway**. It installs into `~/Library/Application Support/obs-studio/plugins/`. |
+| **Ubuntu 24.04** (and Debian-based) | `…-x86_64-linux-gnu.deb` | `sudo apt install ./openmix-studio-*.deb`. Needs the `obs-studio` package from the OBS PPA (`sudo add-apt-repository ppa:obsproject/obs-studio`), not the Flatpak or Snap. |
+| **Arch / CachyOS** | `…-1-x86_64.pkg.tar.zst` | `sudo pacman -U openmix-studio-*.pkg.tar.zst`. Needs the `obs-studio` package (`sudo pacman -S obs-studio`), not the Flatpak. |
+| **Arch / CachyOS, no root** | `…-arch-x86_64.tar.xz` | Extract it and run `./install.sh`: it copies the plugin into `~/.config/obs-studio/plugins/`. |
+
+The Linux builds are made against the OBS of their distribution at release time; after a
+major OBS update (for example 31 → 32) install the matching newer OpenMix release, or
+build it yourself (below).
+
+**Same features everywhere:** switching, overlays, multiview, outputs, recording,
+streaming, calls and the return feed, the web controller and the vMix-compatible API
+for Companion all work on Windows, macOS and Linux. The differences are what the
+system allows: outputs pick the hardware encoder that is there (VideoToolbox on a
+Mac, NVIDIA NVENC, Intel Quick Sync or AMD on Windows/Linux, otherwise x264); "pause previews on a covered screen"
+is unavailable on Wayland; NDI and Blackmagic need their vendors' drivers on each system.
 
 > **Video format:** resolution and frame rate come from **OBS Settings → Video**.
 > Blackmagic outputs start only when the device mode's frame rate matches it (for example,
@@ -107,12 +123,23 @@ overlay 2 → wait 600 ms → set the lower third to 'Now live: input {program}'
 
 ## Building
 
-### macOS `.pkg` via GitHub Actions (easiest)
+### Releasing (builds for every system, kept on GitHub)
 
-Push this folder to a GitHub repository. The included workflows (based on the
-official obs-plugintemplate) build signed-ready packages for **macOS (universal)**,
-Windows and Ubuntu on every push. Download them from the run's *Artifacts*. Pushing
-a tag like `0.1.0` creates a GitHub Release.
+1. Raise `"version"` in `buildspec.json` (for example `0.1.0` → `0.2.0`; use
+   `0.2.0-beta1` for a test release), commit and push.
+2. On GitHub open **Actions → Release → Run workflow** (branch `main`) and press the
+   green button. Tick *pre-release* for a beta.
+3. About 15 minutes later the release appears under **Releases** with the Windows
+   zip, the macOS `.pkg`, the Ubuntu `.deb`, the Arch/CachyOS
+   packages, the source code and SHA-256 checksums. It stays there until you delete
+   it.
+
+The workflow refuses to run if a release with that version already exists, so bump the
+version each time. (Pushing a tag such as `0.2.0` also builds everything, but makes
+a *draft* release you have to publish by hand.)
+
+Every ordinary push to `main` builds all systems too; those builds are under the run's
+*Artifacts* and expire after 90 days, which is why releases are the way to keep them.
 
 ### macOS locally
 
@@ -128,7 +155,9 @@ cp -R build_macos/RelWithDebInfo/openmix-studio.plugin ~/Library/Application\ Su
 The preset downloads the matching OBS sources and prebuilt dependencies listed in
 `buildspec.json`.
 
-### Linux (Ubuntu 24.04)
+### Linux
+
+Ubuntu 24.04:
 
 ```sh
 sudo apt install -t noble-backports libobs-dev obs-studio
@@ -137,6 +166,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 mkdir -p ~/.config/obs-studio/plugins/openmix-studio/bin/64bit
 cp build/openmix-studio.so ~/.config/obs-studio/plugins/openmix-studio/bin/64bit/
+```
+
+Arch / CachyOS:
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja obs-studio qt6-base libxcb pkgconf
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
+cmake --build build
+PLUGIN_VERSION=$(jq -r .version buildspec.json) packaging/arch/package.sh build release
+sudo pacman -U release/openmix-studio-*.pkg.tar.zst
 ```
 
 ## Remote control
@@ -292,8 +331,10 @@ affected:
 * **Thumbnail frame rate** (default 20 fps): the input bar and monitor-wall tiles.
   Preview, Program, projectors and large or enlarged monitor tiles stay at full rate.
 * **Pause previews in minimised or hidden windows** (default on).
-* **Pause previews on a screen covered by a fullscreen game or app** (Windows,
-  default on), or **every preview while a fullscreen game is in front** (off).
+* **Pause previews on a screen covered by a fullscreen game or app** (default on;
+  Windows, macOS and Linux on X11; Wayland does not let apps see other windows, so
+  there the option is greyed out), or **every preview while a fullscreen game is in
+  front** (off).
 
 Measured in OBS with the main window and a 30-tile monitor wall open: 20 fps
 thumbnails cut OBS's rendering load by about a quarter, and paused (hidden) previews

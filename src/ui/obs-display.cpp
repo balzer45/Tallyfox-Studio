@@ -22,6 +22,17 @@
 #include <windows.h>
 #include <cwchar>
 #endif
+#ifdef __APPLE__
+#include <ApplicationServices/ApplicationServices.h>
+#include <unistd.h>
+#endif
+#ifdef OPENMIX_HAVE_XCB
+#include <xcb/xcb.h>
+#include <unistd.h>
+#include <cstring>
+#endif
+#include <QGuiApplication>
+#include "displays-covered.hpp"
 
 static bool toGsWindow(QWidget *w, gs_window &gw)
 {
@@ -117,12 +128,124 @@ private:
 	}
 #endif
 
+#ifndef _WIN32
+	/* the screen another program's fullscreen window covers, if any (macOS, Linux on X11) */
+	static QScreen *coveredScreen()
+	{
+#ifdef __APPLE__
+		/* on-screen windows, front to back; layer 0 = normal app windows (menu bar and Dock
+		 * are on higher layers) */
+		CFArrayRef list = CGWindowListCopyWindowInfo(
+			kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+		if (!list)
+			return nullptr;
+		QScreen *result = nullptr;
+		const pid_t self = getpid();
+		for (CFIndex i = 0; i < CFArrayGetCount(list); i++) {
+			auto info = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+			int layer = 0, pid = 0;
+			auto layerRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowLayer);
+			auto pidRef = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
+			if (!layerRef || !pidRef || !CFNumberGetValue(layerRef, kCFNumberIntType, &layer) ||
+			    !CFNumberGetValue(pidRef, kCFNumberIntType, &pid) || layer != 0)
+				continue;
+			/* the frontmost normal window decides, as on Windows */
+			if (pid != self) {
+				CGRect b;
+				auto boundsRef = (CFDictionaryRef)CFDictionaryGetValue(info, kCGWindowBounds);
+				if (boundsRef && CGRectMakeWithDictionaryRepresentation(boundsRef, &b)) {
+					/* CG and Qt both use points with the origin at the main screen's top left */
+					const QRect win((int)b.origin.x, (int)b.origin.y, (int)b.size.width,
+							(int)b.size.height);
+					for (QScreen *s : QGuiApplication::screens())
+						if (win.contains(s->geometry()))
+							result = s;
+				}
+			}
+			break;
+		}
+		CFRelease(list);
+		return result;
+#elif defined(OPENMIX_HAVE_XCB)
+		if (obs_get_nix_platform() != OBS_NIX_PLATFORM_X11_EGL)
+			return nullptr; /* Wayland does not let apps see other apps' windows */
+		static xcb_connection_t *conn = nullptr;
+		static xcb_window_t root = 0;
+		static xcb_atom_t activeAtom = 0, pidAtom = 0;
+		if (!conn) {
+			conn = xcb_connect(nullptr, nullptr);
+			if (!conn || xcb_connection_has_error(conn)) {
+				if (conn)
+					xcb_disconnect(conn);
+				conn = nullptr;
+				return nullptr;
+			}
+			root = xcb_setup_roots_iterator(xcb_get_setup(conn)).data->root;
+			auto atom = [](const char *name) -> xcb_atom_t {
+				xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(
+					conn, xcb_intern_atom(conn, 0, (uint16_t)strlen(name), name), nullptr);
+				xcb_atom_t a = r ? r->atom : 0;
+				free(r);
+				return a;
+			};
+			activeAtom = atom("_NET_ACTIVE_WINDOW");
+			pidAtom = atom("_NET_WM_PID");
+		}
+		if (!activeAtom)
+			return nullptr;
+		xcb_window_t active = 0;
+		if (auto *r = xcb_get_property_reply(
+			    conn, xcb_get_property(conn, 0, root, activeAtom, XCB_ATOM_WINDOW, 0, 1), nullptr)) {
+			if (xcb_get_property_value_length(r) >= 4)
+				active = *(xcb_window_t *)xcb_get_property_value(r);
+			free(r);
+		}
+		if (!active)
+			return nullptr;
+		if (auto *r = xcb_get_property_reply(
+			    conn, xcb_get_property(conn, 0, active, pidAtom, XCB_ATOM_CARDINAL, 0, 1), nullptr)) {
+			bool self = xcb_get_property_value_length(r) >= 4 &&
+				    *(uint32_t *)xcb_get_property_value(r) == (uint32_t)getpid();
+			free(r);
+			if (self)
+				return nullptr; /* OBS / OpenMix itself */
+		}
+		auto *geo = xcb_get_geometry_reply(conn, xcb_get_geometry(conn, active), nullptr);
+		if (!geo)
+			return nullptr;
+		auto *tr = xcb_translate_coordinates_reply(conn, xcb_translate_coordinates(conn, active, root, 0, 0),
+							   nullptr);
+		QScreen *result = nullptr;
+		if (tr) {
+			const QRect win(tr->dst_x, tr->dst_y, geo->width, geo->height);
+			for (QScreen *s : QGuiApplication::screens()) {
+				/* X11 coordinates are device pixels */
+				const QRect g = s->geometry();
+				const qreal dpr = s->devicePixelRatio();
+				const QRect px(qRound(g.x() * dpr), qRound(g.y() * dpr), qRound(g.width() * dpr),
+					       qRound(g.height() * dpr));
+				if (win.contains(px))
+					result = s;
+			}
+			free(tr);
+		}
+		free(geo);
+		return result;
+#else
+		return nullptr;
+#endif
+	}
+#endif
+
 	void tick()
 	{
 		const auto &st = OpenMixSettings::get();
 		const bool throttle = st.thumbnailFps > 0;
+		const bool wantCovered = (st.pauseCoveredPreviews || st.pauseAllWhileFullscreen) && coveredScreenSupported();
 #ifdef _WIN32
-		HMONITOR covered = (st.pauseCoveredPreviews || st.pauseAllWhileFullscreen) ? coveredMonitor() : nullptr;
+		HMONITOR covered = wantCovered ? coveredMonitor() : nullptr;
+#else
+		QScreen *covered = wantCovered ? coveredScreen() : nullptr;
 #endif
 		for (OMDisplay *d : m_displays) {
 			obs_display_t *disp = d->m_display.load();
@@ -134,14 +257,16 @@ private:
 				continue;
 			}
 			bool paused = st.pauseHiddenPreviews && !d->canBeSeen();
-#ifdef _WIN32
 			if (!paused && covered) {
 				if (st.pauseAllWhileFullscreen)
 					paused = true;
 				else
+#ifdef _WIN32
 					paused = MonitorFromWindow((HWND)d->winId(), MONITOR_DEFAULTTONEAREST) == covered;
-			}
+#else
+					paused = d->screen() == covered;
 #endif
+			}
 			d->m_throttled = throttle && d->m_role == OMDisplay::Role::Thumbnail;
 			/* a throttled display draws one frame and switches itself off again */
 			obs_display_set_enabled(disp, !paused);
