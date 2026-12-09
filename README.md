@@ -356,9 +356,18 @@ image or browser inputs, or the OBS title plugins), instant replay with slow-mot
 (the OBS replay buffer is wired in), PTZ control, data sources, audio
 buses F and G, and saving overlay state across restarts.
 
-Calls: tested only up to the build here. This test machine's OBS has neither the
-browser source nor WHIP output, so a real guest was not connected. On Windows and
-macOS OBS both are built in. The return feed needs OBS 30 or newer (WHIP output);
+Calls: the return path was tested against the live VDO.Ninja relay with the guest's
+exact invite link open in Chromium (fake camera) and a WebRTC publisher posting to
+`https://whip.vdo.ninja/<token>`: 201 in under 0.3 s, and the program feed played full
+size in the guest's tab next to their camera. OBS's own WHIP output was not run here
+(this test OBS lacks it); on Windows and macOS OBS it is built in.
+
+"No answer: the guest's invite page is not open…" on the return feed means nothing was
+listening for that token: with no page open the relay waits 10 s and OBS gives up after 8.
+Usually the guest has an older link (one from before the return feed existed has no
+`&whip=` part). Send the link shown in the call window again. Every call now gets its
+return token when it is created, so the link no longer changes when the return feed is
+turned on later. The return feed needs OBS 30 or newer (WHIP output);
 over the internet OBS 31 or newer works best. VDO.Ninja's WHIP relay only accepts
 OBS while the guest's page is open, so OpenMix keeps retrying the return feed every
 4 s until it connects (the call window shows "Waiting for the guest…"). The call itself

@@ -197,6 +197,16 @@ void hangUp(const QString &inputKey)
 	obs_source_update(in->source, s);
 }
 
+void ensureReturnToken(Input *in)
+{
+	if (!isCall(in))
+		return;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	if (*obs_data_get_string(s, kReturn) != '\0')
+		return;
+	obs_data_set_string(s, kReturn, newToken(16).toUtf8().constData());
+}
+
 static ExternalOutput *returnOutput(const QString &inputKey)
 {
 	Input *in = ENGINE->inputByKey(inputKey);
@@ -237,7 +247,8 @@ QString returnStatus(const QString &inputKey)
 	}
 	if (!obs_data_get_bool(o->settings, "call_armed"))
 		return QStringLiteral("Off");
-	QString s = QStringLiteral("Waiting for the guest to open the invite link (trying again every few seconds)");
+	QString s = QStringLiteral("Waiting for the guest to open the invite link (trying again every few seconds). "
+				   "The guest needs the current link from this window.");
 	if (!o->lastError.isEmpty())
 		s += QStringLiteral("\nLast attempt: ") + o->lastError;
 	return s;

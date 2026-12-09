@@ -906,8 +906,19 @@ static QString expandTarget(const QString &in, const QString &name)
 	return target;
 }
 
-static QString stopCodeText(int code, bool isSrtLike)
+static QString stopCodeText(int code, const QString &proto, bool isCallReturn)
 {
+	const bool whip = proto == "whip";
+	const bool isSrtLike = !whip && !proto.isEmpty() && !proto.startsWith("rtmp");
+	if (whip && code == OBS_OUTPUT_CONNECT_FAILED)
+		/* OBS gives up after 8 s; VDO.Ninja's relay only answers while the viewer page is open */
+		return isCallReturn ? "No answer: the guest's invite page is not open, or it is an old link without "
+				      "the return feed (send the current link from the call window)"
+				    : "No answer from the WHIP server within 8 seconds";
+	if (whip && code == OBS_OUTPUT_INVALID_STREAM)
+		return "The WHIP server refused the connection (check the URL and bearer token)";
+	if (whip && code == OBS_OUTPUT_ERROR)
+		return "WebRTC connection failed (a firewall may be blocking UDP)";
 	switch (code) {
 	case OBS_OUTPUT_SUCCESS:
 		return "Output stopped";
@@ -952,9 +963,11 @@ void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
 				bool isRec = o->recOutput && obs_weak_output_references_output(keep, o->recOutput);
 				if (!isMain && !isRec)
 					continue;
-				QString proto = QString::fromUtf8(obs_data_get_string(o->settings, "protocol"));
-				bool srtLike = isMain && o->kind == "stream" && !proto.startsWith("rtmp");
-				QString msg = err.isEmpty() ? stopCodeText(code, srtLike) : err;
+				QString proto = isMain && o->kind == "stream"
+							? QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).toLower()
+							: QString();
+				QString msg = err.isEmpty() ? stopCodeText(code, proto, obs_data_get_bool(o->settings, "call_return"))
+							    : err;
 				if (isMain)
 					self->fail(o.get(), msg);
 				else

@@ -65,6 +65,9 @@ void setReturnArmed(const QString &inputKey, bool armed);
 bool isReturnArmed(const QString &inputKey);
 /* "Connected", "Waiting for the guest to open the link...", "Off"... */
 QString returnStatus(const QString &inputKey);
+/* every call has a return token from the start, so the invite link already carries
+ * the return feed and does not change when the feed is turned on later */
+void ensureReturnToken(Input *in);
 
 void startWatchdog();
 void stopWatchdog();

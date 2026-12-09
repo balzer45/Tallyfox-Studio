@@ -538,6 +538,7 @@ void AddInputDialog::accept()
 	Calls::Info callInfo;
 	if (isCall) {
 		callInfo.id = Calls::newToken(10);
+		callInfo.returnToken = Calls::newToken(16);
 		callInfo.guestName = m_callGuest->text().trimmed();
 		if (m_callPassword->isChecked())
 			callInfo.password = Calls::newToken(8);
@@ -1036,6 +1037,7 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 	setWindowTitle(QStringLiteral("Call - %1").arg(in ? in->title : inputKey));
 	resize(820, 420);
 	auto *root = new QVBoxLayout(this);
+	Calls::ensureReturnToken(in);
 	const Calls::Info c = Calls::info(in);
 
 	auto linkRow = [this](QLineEdit *&edit, const QString &value, const QString &tip) {
