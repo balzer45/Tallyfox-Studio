@@ -228,6 +228,7 @@ private:
 	EncodingPanel *m_enc = nullptr;
 	/* audio buses */
 	QComboBox *m_audioBus = nullptr;      /* single-bus outputs */
+	QCheckBox *m_audioFollow = nullptr;   /* "audio_input": apply the input's fader and mute */
 	std::vector<QCheckBox *> m_busChecks; /* recorder outputs: one track per bus */
 	/* this output's own recording */
 	void buildRecordingTab(class QTabWidget *tabs, ExternalOutput *o);

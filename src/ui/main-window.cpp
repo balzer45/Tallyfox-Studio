@@ -793,13 +793,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 					"and settings.");
 		m_ovBtn[ch]->setContextMenuPolicy(Qt::CustomContextMenu);
 		connect(m_ovBtn[ch], &QPushButton::clicked, this, [ch]() {
-			OverlayChannel &o = ENGINE->overlay(ch);
-			if (!o.inputKey.isEmpty())
-				ENGINE->overlayOut(ch);
-			else if (ENGINE->inputByKey(o.lastInputKey))
-				ENGINE->overlayIn(ch, o.lastInputKey); /* remember the channel's input */
-			else
-				ENGINE->overlayToggle(ch, ENGINE->previewKey());
+			ENGINE->overlayToggle(ch, QString()); /* on/off with the channel's own input */
 		});
 		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this, [this, ch](const QPoint &p) {
 			QMenu m;

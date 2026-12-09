@@ -160,7 +160,7 @@ void ShortcutManager::registerObsHotkeys()
 	g_hotkeyDefs.append({"OpenMix.PreviewPrev", "Tallyfox: Preview previous input", "PreviewInputPrevious", ""});
 	for (int ch = 1; ch <= kMaxOverlayChannels; ch++)
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Overlay%1").arg(ch),
-				     QStringLiteral("Tallyfox: Overlay %1 toggle (preview input)").arg(ch),
+				     QStringLiteral("Tallyfox: Overlay %1 on/off (its last input)").arg(ch),
 				     QStringLiteral("OverlayInput%1").arg(ch), ""});
 	g_hotkeyDefs.append({"OpenMix.OverlayAllOff", "Tallyfox: All overlays off", "OverlayInputAllOff", ""});
 	for (int i = 1; i <= 20; i++) {

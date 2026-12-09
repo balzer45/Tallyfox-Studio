@@ -28,6 +28,8 @@
 class QWidget;
 
 /* the GPU mix an output (and its recorder) renders from; destroyed with the last user */
+class InputAudioTap;
+
 struct MixView {
 	obs_view_t *view = nullptr;
 	video_t *video = nullptr;
@@ -47,7 +49,9 @@ struct ExternalOutput {
 	 * (all for Program / Overlays-only, none for Clean / Preview / inputs / OBS sources) */
 	int overlayMask = -1;
 	/* output / encoder settings. Audio: "audio_bus" (0 = Master, 1-5 = A-E) for single-track
-	 * outputs, "audio_buses" (mask) for recorders. "rec" holds this output's own recorder. */
+	 * outputs, "audio_buses" (mask) for recorders. "audio_input" (an input key) instead takes
+	 * only that input's audio, with "audio_input_follow" applying its fader and mute.
+	 * "rec" holds this output's own recorder. */
 	OBSData settings;
 	bool autoStart = false;
 
@@ -57,12 +61,17 @@ struct ExternalOutput {
 	OBSOutput output;
 	OBSEncoder videoEncoder;
 	std::vector<OBSEncoder> audioEncoders;
+	std::shared_ptr<InputAudioTap> audioTap; /* "audio_input": that input's audio on its own */
 	OBSService service;
 	QPointer<QWidget> window; /* display kind */
 	QString lastError;
 	uint64_t lastBytes = 0;
 	qint64 lastStatsMs = 0;
 	qint64 srtRoundStartMs = 0; /* SRT listener: when its current wait for a receiver began */
+	/* SRT listener: a stopped instance can hold the port for up to one listen round,
+	 * so a restart waits until then (settings changes, quick Stop/Start) */
+	qint64 srtPortFreeAtMs = 0;
+	bool srtStartPending = false;
 	double kbps = 0.0;
 	/* runtime: this output's recorder */
 	OBSOutput recOutput;
@@ -110,6 +119,9 @@ public:
 	void stopMultiCorder();
 	bool multiCorderActive();
 	static bool supportsAudio(const QString &kind);
+	/* the input whose audio an output carries alone, or "" for a bus */
+	static QString audioInputKey(const ExternalOutput *o);
+	static QString audioLabel(const ExternalOutput *o); /* "Bus A", "Input 3: Mic" ... */
 	void startAll();
 	void stopAll();
 	bool anyActive();
@@ -163,7 +175,7 @@ private:
 	void releaseMixIfIdle(ExternalOutput *o);
 	OBSEncoder createVideoEncoder(ExternalOutput *o, obs_data_t *s, const QString &suffix, QString &error);
 	bool createAudioEncoders(ExternalOutput *o, obs_data_t *s, uint32_t buses, const QString &suffix,
-				 std::vector<OBSEncoder> &out, QString &error);
+				 std::vector<OBSEncoder> &out, QString &error, InputAudioTap *tap = nullptr);
 	/* stopIt = false when the output already stopped by itself (stopping it again can crash muxers) */
 	void teardownMain(ExternalOutput *o, bool graceful, bool stopIt = true);
 	void teardownRec(ExternalOutput *o, bool graceful, bool stopIt = true);
@@ -171,7 +183,7 @@ private:
 	void fail(ExternalOutput *o, const QString &error);
 	void failRec(ExternalOutput *o, const QString &error);
 	void retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service, bool graceful,
-		    std::shared_ptr<MixView> mix, bool stopIt = true);
+		    std::shared_ptr<MixView> mix, bool stopIt = true, std::shared_ptr<InputAudioTap> tap = nullptr);
 	void pollStats();
 	static void outputStopped(void *data, calldata_t *cd);
 
@@ -180,6 +192,7 @@ private:
 		std::vector<OBSEncoder> encoders;
 		OBSService service;
 		std::shared_ptr<MixView> mix; /* keeps the mix alive until the output has drained */
+		std::shared_ptr<InputAudioTap> tap; /* likewise its input audio */
 		qint64 deadline = 0;          /* force-stop after this */
 		qint64 notBefore = 0;         /* never release sooner: output threads may still be finishing */
 		bool mayStop = true;          /* false: it stopped by itself, never stop it again */

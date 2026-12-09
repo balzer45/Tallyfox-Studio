@@ -1457,13 +1457,7 @@ void OutputsDialog::reload()
 				 new QTableWidgetItem(ExternalOutputManager::feedSupportsOverlays(o->feed)
 							      ? overlayMaskLabel(OUTPUTS->effectiveOverlayMask(o))
 							      : QStringLiteral("-")));
-		QString audio;
-		if (!ExternalOutputManager::supportsAudio(o->kind))
-			audio = "-";
-		else if (o->kind == "record")
-			audio = OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"));
-		else
-			audio = OpenMixEngine::busLongName((int)obs_data_get_int(o->settings, "audio_bus"));
+		QString audio = ExternalOutputManager::audioLabel(o);
 		m_table->setItem(i, 5, new QTableWidgetItem(audio));
 		m_table->setItem(i, 6, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
 		bool active = OUTPUTS->isActive(o->id);
@@ -1731,10 +1725,31 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 		m_audioBus = new QComboBox(this);
 		for (int b = 0; b < kAudioBuses; b++)
 			m_audioBus->addItem(OpenMixEngine::busLongName(b), b);
-		selectData(m_audioBus, (int)obs_data_get_int(o->settings, "audio_bus"));
-		m_audioBus->setToolTip("Which audio mix this output carries. Route inputs to buses in the mixer "
-				       "(M A B C D E buttons) or in Input Settings.");
+		m_audioBus->insertSeparator(m_audioBus->count());
+		for (int i = 0; i < ENGINE->inputCount(); i++) {
+			Input *in = ENGINE->inputAt(i);
+			if (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO)
+				m_audioBus->addItem(QStringLiteral("Only input %1: %2").arg(i + 1).arg(in->title),
+						    QStringLiteral("input:") + in->key);
+		}
+		const QString audioKey = ExternalOutputManager::audioInputKey(o);
+		if (audioKey.isEmpty() || m_audioBus->findData(QStringLiteral("input:") + audioKey) < 0)
+			selectData(m_audioBus, (int)obs_data_get_int(o->settings, "audio_bus"));
+		else
+			m_audioBus->setCurrentIndex(m_audioBus->findData(QStringLiteral("input:") + audioKey));
+		m_audioBus->setToolTip("Which audio this output carries: a bus (route inputs to buses in the mixer "
+				       "with the M A B C D E buttons), or one input's audio on its own.");
 		form->addRow("Audio", m_audioBus);
+		m_audioFollow = new QCheckBox("Follow the input's fader, mute and audio-follows-video", this);
+		m_audioFollow->setChecked(obs_data_get_bool(o->settings, "audio_input_follow"));
+		m_audioFollow->setToolTip("Off: the input's audio is always sent, at full level after its filters "
+					  "(like a pre-fader aux send). On: the input's fader and mute apply.");
+		form->addRow("", m_audioFollow);
+		auto syncFollow = [this]() {
+			m_audioFollow->setVisible(m_audioBus->currentData().toString().startsWith("input:"));
+		};
+		connect(m_audioBus, &QComboBox::currentIndexChanged, this, syncFollow);
+		syncFollow();
 	} else {
 		form->addRow("Audio", new QLabel("Video only (record it with audio on the Recording tab)", this));
 	}
@@ -2340,8 +2355,18 @@ void OutputEditDialog::accept()
 	}
 	if (m_enc)
 		m_enc->save(s);
-	if (m_audioBus)
-		obs_data_set_int(s, "audio_bus", m_audioBus->currentData().toInt());
+	if (m_audioBus) {
+		const QVariant v = m_audioBus->currentData();
+		const QString str = v.toString();
+		if (str.startsWith("input:")) {
+			obs_data_set_string(s, "audio_input", str.mid(6).toUtf8().constData());
+		} else {
+			obs_data_set_string(s, "audio_input", "");
+			obs_data_set_int(s, "audio_bus", v.toInt());
+		}
+		if (m_audioFollow)
+			obs_data_set_bool(s, "audio_input_follow", m_audioFollow->isChecked());
+	}
 	if (!m_busChecks.empty()) {
 		uint32_t m = busChecksMask(m_busChecks);
 		obs_data_set_int(s, "audio_buses", m ? m : 1);

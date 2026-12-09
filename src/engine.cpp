@@ -1279,11 +1279,23 @@ void OpenMixEngine::overlayToggle(int ch, const QString &key)
 {
 	if (ch < 0 || ch >= m_overlayCount)
 		return;
-	QString k = key.isEmpty() ? m_previewKey : key;
-	if (m_overlays[ch].inputKey == k || k.isEmpty())
+	OverlayChannel &o = m_overlays[ch];
+	if (key.isEmpty()) {
+		/* no input named: a plain on/off for the channel. It brings back the input
+		 * last used on it, so it sticks until another input is put on the channel
+		 * (an input tile's OV button, or naming an input); preview only the first time. */
+		if (!o.inputKey.isEmpty())
+			overlayOut(ch);
+		else if (inputByKey(o.lastInputKey))
+			overlayIn(ch, o.lastInputKey);
+		else if (!m_previewKey.isEmpty())
+			overlayIn(ch, m_previewKey);
+		return;
+	}
+	if (o.inputKey == key)
 		overlayOut(ch);
 	else
-		overlayIn(ch, k);
+		overlayIn(ch, key);
 }
 
 void OpenMixEngine::overlayAllOff()

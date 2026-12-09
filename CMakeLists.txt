@@ -70,6 +70,8 @@ target_sources(
     src/audio-monitor.hpp
     src/global-audio.cpp
     src/global-audio.hpp
+    src/input-audio-tap.cpp
+    src/input-audio-tap.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp

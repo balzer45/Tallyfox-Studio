@@ -435,18 +435,38 @@ void FunctionRegistry::registerAll()
 	/* ---- overlays ---- */
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
 		const QString n = QString::number(ch + 1);
-		add("OverlayInput" + n, O, "Toggle Input (or preview) on overlay channel " + n, true, "",
-		    [ch](const FunctionCall &c) {
-			    Input *in = inputOrPreview(c);
-			    ENGINE->overlayToggle(ch, in ? in->key : QString());
-			    return FunctionResult::success();
-		    });
-		add("OverlayInput" + n + "In", O, "Bring Input (or preview) in on overlay channel " + n, true, "",
-		    [ch](const FunctionCall &c) {
-			    Input *in = inputOrPreview(c);
+		add("OverlayInput" + n, O,
+		    "Toggle overlay channel " + n + ". With an Input: toggle that input on it. Without: the input "
+		    "last used on the channel (preview the first time)",
+		    true, "", [ch](const FunctionCall &c) {
+			    if (c.input.isEmpty()) {
+				    ENGINE->overlayToggle(ch, QString());
+				    return FunctionResult::success();
+			    }
+			    Input *in = ENGINE->resolveInput(c.input);
 			    if (!in)
 				    return noInput(c);
-			    ENGINE->overlayIn(ch, in->key);
+			    ENGINE->overlayToggle(ch, in->key);
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "In", O,
+		    "Bring overlay channel " + n + " in: the Input given, else the input last used on the channel "
+		    "(preview the first time)",
+		    true, "", [ch](const FunctionCall &c) {
+			    QString key;
+			    if (!c.input.isEmpty()) {
+				    Input *in = ENGINE->resolveInput(c.input);
+				    if (!in)
+					    return noInput(c);
+				    key = in->key;
+			    } else if (ENGINE->inputByKey(ENGINE->overlay(ch).lastInputKey)) {
+				    key = ENGINE->overlay(ch).lastInputKey;
+			    } else {
+				    key = ENGINE->previewKey();
+			    }
+			    if (key.isEmpty())
+				    return FunctionResult::fail("No input for overlay channel " + QString::number(ch + 1));
+			    ENGINE->overlayIn(ch, key);
 			    return FunctionResult::success();
 		    });
 		add("OverlayInput" + n + "Out", O, "Take overlay channel " + n + " out", false, "",
@@ -1285,6 +1305,28 @@ void FunctionRegistry::registerAll()
 			    first++;
 		    obs_data_set_int(o->settings, "audio_bus", first);
 		    obs_data_set_int(o->settings, "audio_buses", mask);
+		    obs_data_set_string(o->settings, "audio_input", ""); /* a bus again, not one input */
+		    OUTPUTS->applySettings(o->id); /* restarts it if running */
+		    return FunctionResult::success();
+	    });
+	add("SetOutputAudioInput", X,
+	    "Make an external output carry only one input's audio. Value = 'output,input' (input number or "
+	    "name). Add ',follow' to apply the input's fader, mute and audio-follows-video. Not for recorders.",
+	    false, "output,input[,follow]", [](const FunctionCall &c) {
+		    QStringList p = c.value.split(',');
+		    ExternalOutput *o = p.size() >= 2 ? OUTPUTS->resolve(p[0].trimmed()) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    if (!ExternalOutputManager::supportsAudio(o->kind) || o->kind == "record")
+			    return FunctionResult::fail("This output cannot take one input's audio");
+		    Input *in = ENGINE->resolveInput(p[1].trimmed());
+		    if (!in)
+			    return FunctionResult::fail("Input not found");
+		    if (!(obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+			    return FunctionResult::fail("That input has no audio");
+		    obs_data_set_string(o->settings, "audio_input", in->key.toUtf8().constData());
+		    obs_data_set_bool(o->settings, "audio_input_follow",
+				      p.size() >= 3 && p[2].trimmed().compare("follow", Qt::CaseInsensitive) == 0);
 		    OUTPUTS->applySettings(o->id); /* restarts it if running */
 		    return FunctionResult::success();
 	    });

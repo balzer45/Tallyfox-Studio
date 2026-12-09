@@ -275,6 +275,8 @@ static QString stateSection()
 			     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "venc")))
 			     .arg(obs_data_get_int(o->settings, "bitrate"))
 			     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "aenc"))));
+		if (ExternalOutputManager::supportsAudio(o->kind))
+			line("     audio source: " + ExternalOutputManager::audioLabel(o));
 	}
 	return r;
 }

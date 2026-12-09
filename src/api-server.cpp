@@ -675,12 +675,14 @@ QString ApiServer::stateXml()
 				  ov.join('+'), boolStr(active))
 			     .arg(qRound(o->kbps))
 			     .arg(esc(OUTPUTS->statusText(o->id)))
-			     .arg(ExternalOutputManager::supportsAudio(o->kind)
-					  ? OpenMixEngine::busMaskString(
+			     .arg(!ExternalOutputManager::supportsAudio(o->kind) ? QString()
+				  : !ExternalOutputManager::audioInputKey(o).isEmpty()
+					  ? esc(QStringLiteral("Input %1")
+							.arg(ENGINE->indexOf(ExternalOutputManager::audioInputKey(o)) + 1))
+					  : OpenMixEngine::busMaskString(
 						    o->kind == "record"
 							    ? (uint32_t)obs_data_get_int(o->settings, "audio_buses")
-							    : 1u << obs_data_get_int(o->settings, "audio_bus"))
-					  : QString())
+							    : 1u << obs_data_get_int(o->settings, "audio_bus")))
 			     .arg(boolStr(OUTPUTS->isRecording(o->id)))
 			     .arg(esc(OUTPUTS->recordingStatusText(o->id)), esc(o->id), outputState(o));
 	}

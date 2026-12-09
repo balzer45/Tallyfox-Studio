@@ -4,6 +4,7 @@
  */
 #include "outputs.hpp"
 #include "engine.hpp"
+#include "input-audio-tap.hpp"
 #include "ui/obs-display.hpp"
 #include "plugin-support.h"
 
@@ -51,6 +52,14 @@ ExternalOutputManager::ExternalOutputManager()
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ExternalOutputManager::refreshFeeds);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ExternalOutputManager::refreshFeeds);
 	connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, this, &ExternalOutputManager::refreshFeeds);
+	/* outputs carrying one input's audio, following its fader: open when it is heard */
+	auto gateTaps = [this]() {
+		for (auto &o : m_outputs)
+			if (o->audioTap && o->audioTap->followsFader())
+				o->audioTap->setGate(ENGINE->isAudible(audioInputKey(o.get())));
+	};
+	connect(ENGINE, &OpenMixEngine::tallyChanged, this, gateTaps);
+	connect(ENGINE, &OpenMixEngine::inputUpdated, this, gateTaps);
 	m_statsTimer.setInterval(500);
 	connect(&m_statsTimer, &QTimer::timeout, this, &ExternalOutputManager::pollStats);
 	m_statsTimer.start();
@@ -533,6 +542,29 @@ bool ExternalOutputManager::supportsAudio(const QString &kind)
 	return kind != "display";
 }
 
+QString ExternalOutputManager::audioInputKey(const ExternalOutput *o)
+{
+	if (!o || !supportsAudio(o->kind) || o->kind == "record")
+		return QString();
+	return QString::fromUtf8(obs_data_get_string(o->settings, "audio_input"));
+}
+
+QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
+{
+	if (!o || !supportsAudio(o->kind))
+		return QStringLiteral("-");
+	if (o->kind == "record")
+		return OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"));
+	const QString key = audioInputKey(o);
+	if (!key.isEmpty()) {
+		Input *in = ENGINE->inputByKey(key);
+		QString who = in ? QStringLiteral("Input %1: %2").arg(ENGINE->indexOf(key) + 1).arg(in->title)
+				 : QStringLiteral("Input (removed)");
+		return obs_data_get_bool(o->settings, "audio_input_follow") ? who + " (follows fader)" : who;
+	}
+	return OpenMixEngine::busLongName(std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1));
+}
+
 void ExternalOutputManager::ensureRecDefaults(ExternalOutput *o)
 {
 	if (!obs_data_has_user_value(o->settings, "audio_bus"))
@@ -605,12 +637,32 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 
 /* one audio encoder per bus: bus n = OBS mixer / track n+1 */
 bool ExternalOutputManager::createAudioEncoders(ExternalOutput *o, obs_data_t *s, uint32_t buses,
-						const QString &suffix, std::vector<OBSEncoder> &out, QString &error)
+						const QString &suffix, std::vector<OBSEncoder> &out, QString &error,
+						InputAudioTap *tap)
 {
 	QString aid = QString::fromUtf8(obs_data_get_string(s, "aenc"));
 	if (aid.isEmpty() || !encoderExists(aid.toUtf8().constData()))
 		aid = defaultAudioEncoder();
 	QByteArray aidU = aid.toUtf8();
+	if (tap) {
+		/* one input's audio: a single track from its own audio stream (mix 0) */
+		OBSDataAutoRelease as = obs_encoder_defaults(aidU.constData());
+		if (!as)
+			as = obs_data_create();
+		int64_t abitrate = obs_data_get_int(s, "abitrate");
+		obs_data_set_int(as, "bitrate", abitrate > 0 ? abitrate : 160);
+		QByteArray aname = QStringLiteral("Tallyfox %1 %2audio input").arg(o->name, suffix).toUtf8();
+		OBSEncoderAutoRelease aenc = obs_audio_encoder_create(aidU.constData(), aname.constData(), as, 0, nullptr);
+		if (!aenc) {
+			error = "Could not create the audio encoder " + aid;
+			return false;
+		}
+		obs_encoder_set_audio(aenc, tap->audio());
+		out.push_back(OBSEncoder(aenc.Get()));
+		obs_log(LOG_INFO, "Output '%s': %saudio %s, %s", o->name.toUtf8().constData(),
+			suffix.toUtf8().constData(), aidU.constData(), audioLabel(o).toUtf8().constData());
+		return true;
+	}
 	buses &= kAllAudioBuses;
 	if (!buses)
 		buses = 1;
@@ -1058,6 +1110,26 @@ bool ExternalOutputManager::start(const QString &id)
 		return false;
 	if (isActive(id))
 		return true;
+	if (isSrtListener(o)) {
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		if (now < o->srtPortFreeAtMs) {
+			if (!o->srtStartPending) {
+				o->srtStartPending = true;
+				QTimer::singleShot(int(o->srtPortFreeAtMs - now) + 50, this, [this, id]() {
+					ExternalOutput *p = byId(id);
+					if (!p || !p->srtStartPending)
+						return; /* stopped meanwhile */
+					p->srtStartPending = false;
+					p->srtPortFreeAtMs = 0;
+					start(id);
+					emit outputStateChanged(id);
+				});
+			}
+			emit outputStateChanged(id);
+			return true;
+		}
+	}
+	o->srtStartPending = false;
 	teardownMain(o, false);
 	ensureRecDefaults(o);
 
@@ -1129,12 +1201,32 @@ bool ExternalOutputManager::start(const QString &id)
 
 	int bus = std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
 	bool encoded = o->kind == "stream" || o->kind == "record";
+
+	/* one input's audio on its own instead of a bus */
+	o->audioTap.reset();
+	const QString audioKey = audioInputKey(o);
+	if (!audioKey.isEmpty()) {
+		Input *ain = ENGINE->inputByKey(audioKey);
+		if (!ain) {
+			fail(o, "The input chosen for this output's audio no longer exists");
+			return false;
+		}
+		o->audioTap = InputAudioTap::create(ain->source, obs_data_get_bool(o->settings, "audio_input_follow"),
+						    o->name + " / " + ain->title, err);
+		if (!o->audioTap) {
+			fail(o, err);
+			return false;
+		}
+		o->audioTap->setGate(ENGINE->isAudible(audioKey));
+	}
+
 	if (encoded) {
 		o->videoEncoder = createVideoEncoder(o, o->settings, QString(), err);
 		/* recorders can carry several buses as separate tracks; streams carry one */
 		uint32_t buses = o->kind == "record" ? (uint32_t)obs_data_get_int(o->settings, "audio_buses")
 						     : (1u << bus);
-		if (!o->videoEncoder || !createAudioEncoders(o, o->settings, buses, QString(), o->audioEncoders, err)) {
+		if (!o->videoEncoder || !createAudioEncoders(o, o->settings, buses, QString(), o->audioEncoders, err,
+							     o->audioTap.get())) {
 			fail(o, err);
 			return false;
 		}
@@ -1154,8 +1246,13 @@ bool ExternalOutputManager::start(const QString &id)
 		for (size_t i = 0; i < o->audioEncoders.size(); i++)
 			obs_output_set_audio_encoder(o->output, o->audioEncoders[i], i);
 	} else {
-		obs_output_set_media(o->output, o->video(), obs_get_audio());
-		obs_output_set_mixers(o->output, (size_t)1 << bus); /* raw audio from the chosen bus */
+		if (o->audioTap) {
+			obs_output_set_media(o->output, o->video(), o->audioTap->audio());
+			obs_output_set_mixers(o->output, 1); /* the input's own audio stream */
+		} else {
+			obs_output_set_media(o->output, o->video(), obs_get_audio());
+			obs_output_set_mixers(o->output, (size_t)1 << bus); /* raw audio from the chosen bus */
+		}
 	}
 
 	if (o->kind == "stream") {
@@ -1212,7 +1309,7 @@ bool ExternalOutputManager::start(const QString &id)
 			? OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"))
 				  .toUtf8()
 				  .constData()
-			: OpenMixEngine::busLongName(bus).toUtf8().constData());
+			: audioLabel(o).toUtf8().constData());
 	emit outputStateChanged(id);
 	if (obs_data_get_bool(o->rec(), "auto"))
 		startRecording(id);
@@ -1368,16 +1465,18 @@ void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 	if (r.output && force && r.mayStop && obs_output_active(r.output))
 		obs_output_force_stop(r.output);
 	r.output = nullptr;
-	r.encoders.clear(); /* encoders before the mix they read from */
+	r.encoders.clear(); /* encoders before the mix and audio they read from */
 	r.service = nullptr;
 	r.mix.reset();
+	r.tap.reset();
 }
 
 void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service,
-				   bool graceful, std::shared_ptr<MixView> mix, bool stopIt)
+				   bool graceful, std::shared_ptr<MixView> mix, bool stopIt, std::shared_ptr<InputAudioTap> tap)
 {
 	if (!output) {
 		encoders.clear();
+		tap.reset();
 		return;
 	}
 	Retiring r;
@@ -1385,6 +1484,7 @@ void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> en
 	r.encoders = std::move(encoders);
 	r.service = service;
 	r.mix = std::move(mix);
+	r.tap = std::move(tap);
 	output = nullptr;
 	qint64 now = QDateTime::currentMSecsSinceEpoch();
 	if (stopIt && obs_output_active(r.output)) {
@@ -1411,7 +1511,10 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 	std::vector<OBSEncoder> enc = o->audioEncoders;
 	if (o->videoEncoder)
 		enc.push_back(o->videoEncoder);
-	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt);
+	if (o->output && isSrtListener(o))
+		o->srtPortFreeAtMs = QDateTime::currentMSecsSinceEpoch() + 1500;
+	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap));
+	o->audioTap.reset();
 	o->output = nullptr;
 	o->videoEncoder = nullptr;
 	o->audioEncoders.clear();
@@ -1478,6 +1581,8 @@ QString ExternalOutputManager::statusText(const QString &id)
 		return QString();
 	if (o->kind == "display")
 		return o->window ? QStringLiteral("● Live") : (o->lastError.isEmpty() ? "Stopped" : o->lastError);
+	if (o->srtStartPending)
+		return "Starting… (waiting for the port to free up)";
 	if (!isActive(id))
 		return o->lastError.isEmpty() ? "Stopped" : o->lastError;
 	if (obs_output_reconnecting(o->output) && !isSrtListener(o))
@@ -1506,6 +1611,7 @@ void ExternalOutputManager::stop(const QString &id)
 	ExternalOutput *o = byId(id);
 	if (!o)
 		return;
+	o->srtStartPending = false;
 	ensureRecDefaults(o);
 	/* "record whenever this output runs" stops with it; a manually started recording keeps going */
 	if (obs_data_get_bool(o->rec(), "auto"))

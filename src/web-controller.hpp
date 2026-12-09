@@ -73,7 +73,7 @@ function render(d){
   el.onclick=()=>tap(n);box.appendChild(el)});
  const ob=document.getElementById('ovl');ob.innerHTML='';
  ovs.forEach((v,ix)=>{const b=document.createElement('button');b.textContent='OVL '+(ix+1)+(v?' ('+v+')':'');
-  if(v)b.style.background='var(--ovl)',b.style.color='#111';b.onclick=()=>fn('OverlayInput'+(ix+1)+'Out');ob.appendChild(b)});
+  if(v)b.style.background='var(--ovl)',b.style.color='#111';b.onclick=()=>fn('OverlayInput'+(ix+1)+(v?'Out':''));ob.appendChild(b)});
  d.querySelectorAll('transitions > transition').forEach(t=>{const b=document.getElementById('t'+t.getAttribute('number'));
   if(b)b.textContent=t.getAttribute('effect')+' '+t.getAttribute('duration')});
  const tb=document.getElementById('trig');tb.innerHTML='';
