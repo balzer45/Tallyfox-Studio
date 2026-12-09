@@ -23,7 +23,7 @@
 
 constexpr int kMaxLayers = 10;
 constexpr int kTransitionButtons = 4;
-constexpr int kDefaultOverlayChannels = 4;
+constexpr int kDefaultOverlayChannels = 8;
 constexpr int kMaxOverlayChannels = 8;
 /* audio buses = OBS audio tracks: Master (track 1) + buses A-E (tracks 2-6) */
 constexpr int kAudioBuses = 6;
@@ -84,7 +84,20 @@ struct OverlayChannel {
 	obs_sceneitem_t *item = nullptr;
 	obs_sceneitem_t *ovItem = nullptr; /* in overlays-only scene */
 	QString inputKey; /* currently shown input, empty if none */
+	/* where the channel sits on the canvas: fullscreen, or a picture-in-picture box
+	 * (normalized, top-left origin; the input is fitted inside keeping its aspect) */
+	bool pip = false;
+	double x = 0.66, y = 0.04, w = 0.30, h = 0.30;
 };
+
+/* Named picture-in-picture positions for overlay channels. */
+struct OverlayPreset {
+	const char *id;
+	const char *name;
+	double x, y, w, h;
+};
+extern const OverlayPreset kOverlayPresets[];
+extern const int kOverlayPresetCount;
 
 /* A per-output composition: a base feed plus any subset of overlay channels. */
 struct CustomMix {
@@ -156,6 +169,11 @@ public:
 	void overlayToggle(int ch, const QString &key);
 	void overlayAllOff();
 	void setOverlayEffect(int ch, const QString &type, int durationMs);
+	/* pip=false puts the channel back to fullscreen; the rect is kept for next time */
+	void setOverlayPosition(int ch, bool pip, double x, double y, double w, double h);
+	void setOverlayFullscreen(int ch) { setOverlayPosition(ch, false, m_overlays[ch].x, m_overlays[ch].y, m_overlays[ch].w, m_overlays[ch].h); }
+	/* preset id (e.g. "TopRight") or "x,y,w,h" in percent / 0..1; "Fullscreen" too */
+	bool setOverlayPositionByName(int ch, const QString &value);
 
 	/* fade to black */
 	void fadeToBlack(int durationMs = -1);
@@ -191,6 +209,9 @@ public:
 	/* tally */
 	Tally tallyOf(const QString &key) const;
 	bool isOnOverlay(const QString &key) const;
+	/* the input's audio is going out right now: not muted, and always on or live (program,
+	 * an overlay, or a layer of either) */
+	bool isAudible(const QString &key) const;
 
 	/* sources used by external outputs & multiview */
 	obs_source_t *masterSource() const { return obs_scene_get_source(m_master); }
@@ -220,6 +241,7 @@ public:
 
 signals:
 	void inputsChanged();
+	void inputDuplicated(const QString &fromKey, const QString &newKey);
 	void inputUpdated(const QString &key);
 	void tallyChanged();
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);
@@ -239,6 +261,7 @@ private:
 	void buildMaster();
 	void rebuildTransitionSource(int i);
 	void rebuildOverlaySource(int ch);
+	void applyOverlayTransform(obs_sceneitem_t *item, int ch);
 	void showTransitionSlot(int i);
 	void startTransition(int slot, const QString &type, int durationMs, obs_source_t *dest);
 	void applyLayer(Input *in, int layer);

@@ -3,16 +3,22 @@
  */
 #include "dialogs.hpp"
 #include "obs-display.hpp"
+#include "box-canvas.hpp"
 #include "../engine.hpp"
 #include "../functions.hpp"
 #include "../outputs.hpp"
 #include "../shortcuts.hpp"
 #include "../api-server.hpp"
 #include "../settings.hpp"
+#include "../calls.hpp"
 
 #include <obs-frontend-api.h>
 
 #include <QCheckBox>
+#include <QFile>
+#include <QUrl>
+#include <QClipboard>
+#include <QSysInfo>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -24,6 +30,12 @@
 #include <QJsonDocument>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QDesktopServices>
+#include <QTimer>
+#include <QAbstractItemView>
+#include <QGridLayout>
+#include <QSplitter>
+#include <QSpinBox>
 #include <QGuiApplication>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -285,6 +297,46 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	cl->addRow("Colour", crow);
 	int pColour = page(colour);
 
+	/* call: a remote guest through VDO.Ninja */
+	auto *call = new QWidget(this);
+	auto *cfl = new QFormLayout(call);
+	auto *callHelp = new QLabel(
+		"Bring in a remote guest, vMix Call style. OpenMix makes an invite link: the guest opens it in "
+		"any browser (phone or computer, nothing to install), allows camera and microphone, and appears "
+		"here as an input. Video and audio travel peer-to-peer over WebRTC through VDO.Ninja.",
+		call);
+	callHelp->setWordWrap(true);
+	cfl->addRow(callHelp);
+	m_callGuest = new QLineEdit(call);
+	m_callGuest->setPlaceholderText("e.g. Sam (shown to the guest)");
+	cfl->addRow("Guest name", m_callGuest);
+	m_callPassword = new QCheckBox("Protect with a password (put in the link)", call);
+	m_callPassword->setChecked(true);
+	cfl->addRow("", m_callPassword);
+	m_callReturn = new QCheckBox("Send a return feed to the guest (WHIP, needs OBS 30+)", call);
+	m_callReturn->setChecked(true);
+	cfl->addRow("", m_callReturn);
+	m_callReturnFeed = new QComboBox(call);
+	m_callReturnFeed->addItem("Program (with overlays)", "program");
+	m_callReturnFeed->addItem("Clean program", "clean");
+	m_callReturnFeed->addItem("Preview", "preview");
+	m_callReturnFeed->addItem("Multiview", "multiview");
+	cfl->addRow("Return video", m_callReturnFeed);
+	m_callBus = new QComboBox(call);
+	for (int b = 1; b < kAudioBuses; b++)
+		m_callBus->addItem(OpenMixEngine::busLongName(b), b);
+	m_callBus->addItem(OpenMixEngine::busLongName(0) + " (guest hears themselves!)", 0);
+	cfl->addRow("Return audio", m_callBus);
+	m_callMixMinus = new QCheckBox("Make that bus a mix-minus: every other input on it, this guest off it", call);
+	m_callMixMinus->setChecked(true);
+	cfl->addRow("", m_callMixMinus);
+	connect(m_callReturn, &QCheckBox::toggled, this, [this](bool on) {
+		m_callReturnFeed->setEnabled(on);
+		m_callBus->setEnabled(on);
+		m_callMixMinus->setEnabled(on);
+	});
+	int pCall = page(call);
+
 	/* other */
 	auto *other = new QWidget(this);
 	auto *ol = new QFormLayout(other);
@@ -314,6 +366,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Image slideshow", {"slideshow_v2", "slideshow"}, pGeneric},
 		{"Stream / SRT", {"ffmpeg_source"}, pStream},
 		{"Web Browser", {"browser_source"}, pWeb},
+		{"Call (remote guest)", {"browser_source"}, pCall},
 		{"Title / Text",
 		 {"text_ft2_source_v2", "text_gdiplus_v3", "text_gdiplus_v2", "text_gdiplus", "text_ft2_source"},
 		 pTitle},
@@ -481,7 +534,18 @@ void AddInputDialog::accept()
 	OBSDataAutoRelease s = obs_data_create();
 	bool openProps = c.page == 0 || c.page == m_pages->indexOf(m_otherType->parentWidget());
 
-	if (type == "ndi_source") {
+	const bool isCall = c.page == m_pages->indexOf(m_callGuest->parentWidget());
+	Calls::Info callInfo;
+	if (isCall) {
+		callInfo.id = Calls::newToken(10);
+		callInfo.guestName = m_callGuest->text().trimmed();
+		if (m_callPassword->isChecked())
+			callInfo.password = Calls::newToken(8);
+		Calls::applySourceSettings(s, callInfo);
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = callInfo.guestName.isEmpty() ? QStringLiteral("Call") : "Call - " + callInfo.guestName;
+		openProps = false;
+	} else if (type == "ndi_source") {
 		obs_data_set_string(s, "ndi_source_name", m_ndiSource->currentText().toUtf8().constData());
 		if (m_title->property("auto").toBool() && !m_ndiSource->currentText().isEmpty())
 			title = m_ndiSource->currentText();
@@ -528,6 +592,20 @@ void AddInputDialog::accept()
 		return;
 	}
 	Input *in = ENGINE->inputByKey(key);
+	if (isCall && in) {
+		/* the guest is only heard on Master (and wherever the user routes them later) */
+		ENGINE->setAudioAlwaysOn(key, true);
+		const int bus = m_callBus->currentData().toInt();
+		if (m_callReturn->isChecked()) {
+			if (m_callMixMinus->isChecked())
+				Calls::buildMixMinus(key, bus);
+			Calls::createReturnFeed(key, m_callReturnFeed->currentData().toString(), bus, true);
+		}
+		QDialog::accept();
+		CallDialog dlg(key, parentWidget());
+		dlg.exec();
+		return;
+	}
 	if (openProps && in && obs_source_configurable(in->source))
 		obs_frontend_open_source_properties(in->source);
 	QDialog::accept();
@@ -541,22 +619,25 @@ struct LayerPreset {
 	double x, y, w, h;
 };
 static const LayerPreset kPresets[] = {
-	{"Custom", -1, -1, -1, -1},
-	{"Full screen", 0, 0, 1, 1},
-	{"PiP bottom right", 0.62, 0.62, 0.34, 0.34},
-	{"PiP bottom left", 0.04, 0.62, 0.34, 0.34},
-	{"PiP top right", 0.62, 0.04, 0.34, 0.34},
-	{"PiP top left", 0.04, 0.04, 0.34, 0.34},
-	{"Left half", 0, 0.25, 0.5, 0.5},
-	{"Right half", 0.5, 0.25, 0.5, 0.5},
-	{"Top left quarter", 0, 0, 0.5, 0.5},
-	{"Top right quarter", 0.5, 0, 0.5, 0.5},
-	{"Bottom left quarter", 0, 0.5, 0.5, 0.5},
-	{"Bottom right quarter", 0.5, 0.5, 0.5, 0.5},
-	{"Lower third band", 0, 0.66, 1, 0.34},
+	{"Full", 0, 0, 1, 1},
+	{"PiP ↘", 0.62, 0.62, 0.34, 0.34},
+	{"PiP ↙", 0.04, 0.62, 0.34, 0.34},
+	{"PiP ↗", 0.62, 0.04, 0.34, 0.34},
+	{"PiP ↖", 0.04, 0.04, 0.34, 0.34},
+	{"Left ½", 0, 0.25, 0.5, 0.5},
+	{"Right ½", 0.5, 0.25, 0.5, 0.5},
+	{"Side by side L", 0, 0, 0.5, 1},
+	{"Side by side R", 0.5, 0, 0.5, 1},
+	{"Quarter ↖", 0, 0, 0.5, 0.5},
+	{"Quarter ↗", 0.5, 0, 0.5, 0.5},
+	{"Quarter ↙", 0, 0.5, 0.5, 0.5},
+	{"Quarter ↘", 0.5, 0.5, 0.5, 0.5},
+	{"Lower third", 0, 0.66, 1, 0.34},
+	{"Centre ½", 0.25, 0.25, 0.5, 0.5},
+	{"Small logo ↗", 0.84, 0.04, 0.12, 0.12},
 };
 
-InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent) : QDialog(parent), m_key(key)
+InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, int page) : QDialog(parent), m_key(key)
 {
 	Input *in = ENGINE->inputByKey(key);
 	setWindowTitle(QStringLiteral("Input Settings - %1").arg(in ? in->title : key));
@@ -616,94 +697,585 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent) : 
 	gl->addRow("", btnRow);
 	tabs->addTab(gen, "General");
 
-	/* layers */
-	auto *lay = new QWidget(tabs);
-	auto *ll = new QVBoxLayout(lay);
-	ll->addWidget(new QLabel("Each layer places another input on top of this one (picture-in-picture, "
-				 "logos, lower thirds…). Position and size are % of the canvas. Changes apply live.",
-				 lay));
-	m_layers = new QTableWidget(kMaxLayers, 7, lay);
-	m_layers->setHorizontalHeaderLabels({"On", "Input", "Preset", "X %", "Y %", "Width %", "Height %"});
-	m_layers->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-	m_layers->verticalHeader()->setDefaultSectionSize(30);
-	QStringList rowLabels;
-	for (int i = 1; i <= kMaxLayers; i++)
-		rowLabels << QString::number(i);
-	m_layers->setVerticalHeaderLabels(rowLabels);
-	ll->addWidget(m_layers, 1);
-	tabs->addTab(lay, "Layers");
+	tabs->addTab(buildLayersPage(tabs), "Layers");
+
+	/* this input's own triggers */
+	auto *trig = new TriggersDialog(tabs, key, true);
+	tabs->addTab(trig, "Triggers");
+	connect(this, &QDialog::finished, trig, &TriggersDialog::save);
+	resize(1100, 680);
+	tabs->setCurrentIndex(std::clamp(page, 0, tabs->count() - 1));
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	root->addWidget(buttons);
 
-	loadLayers();
+	connect(ENGINE, &OpenMixEngine::inputUpdated, this, [this](const QString &k) {
+		if (k == m_key && !m_loading) {
+			refreshLayerList();
+			refreshCanvas();
+		}
+	});
+	refreshLayerList();
+	selectLayer(0);
 }
 
-void InputSettingsDialog::loadLayers()
+QWidget *InputSettingsDialog::buildLayersPage(QWidget *parent)
+{
+	auto *page = new QWidget(parent);
+	auto *root = new QVBoxLayout(page);
+	auto *help = new QLabel("Layers put other inputs on top of this one: picture-in-picture, side-by-side, logos, "
+				"lower thirds. Pick a layer on the left, choose its input, then drag the box on the canvas "
+				"(drag edges/corners to resize, Shift keeps the shape, Alt turns snapping off, arrow keys "
+				"nudge). Layer 1 is at the bottom. Changes are live.",
+				page);
+	help->setWordWrap(true);
+	root->addWidget(help);
+
+	auto *split = new QSplitter(Qt::Horizontal, page);
+	root->addWidget(split, 1);
+
+	/* left: the ten layers */
+	m_layerList = new QListWidget(split);
+	m_layerList->setMinimumWidth(190);
+	m_layerList->setMaximumWidth(260);
+	connect(m_layerList, &QListWidget::currentRowChanged, this, [this](int row) {
+		if (!m_loading && row >= 0)
+			selectLayer(row);
+	});
+	connect(m_layerList, &QListWidget::itemChanged, this, [this](QListWidgetItem *it) {
+		if (m_loading)
+			return;
+		int row = m_layerList->row(it);
+		ENGINE->setLayerEnabled(m_key, row, it->checkState() == Qt::Checked);
+	});
+
+	/* centre: canvas editor + live result */
+	auto *mid = new QWidget(split);
+	auto *ml = new QVBoxLayout(mid);
+	ml->setContentsMargins(0, 0, 0, 0);
+	m_canvas = new BoxCanvas(mid);
+	{
+		uint32_t cx = 1920, cy = 1080;
+		obs_video_info ovi;
+		if (obs_get_video_info(&ovi)) {
+			cx = ovi.base_width;
+			cy = ovi.base_height;
+		}
+		m_canvas->setAspect((double)cx / (double)std::max<uint32_t>(cy, 1));
+	}
+	ml->addWidget(m_canvas, 3);
+	connect(m_canvas, &BoxCanvas::selectionChanged, this, [this](int i) {
+		if (i >= 0 && !m_loading)
+			selectLayer(i);
+	});
+	auto pushRect = [this](int i, const QRectF &r) {
+		if (i != m_layer)
+			selectLayer(i);
+		m_loading = true;
+		m_rect[0]->setValue(r.x() * 100);
+		m_rect[1]->setValue(r.y() * 100);
+		m_rect[2]->setValue(r.width() * 100);
+		m_rect[3]->setValue(r.height() * 100);
+		m_loading = false;
+		ENGINE->setLayerRect(m_key, i, r.x(), r.y(), r.width(), r.height());
+	};
+	connect(m_canvas, &BoxCanvas::rectChanging, this, pushRect);
+	connect(m_canvas, &BoxCanvas::rectChanged, this, pushRect);
+
+	auto *liveLabel = new QLabel("Result (live):", mid);
+	ml->addWidget(liveLabel);
+	auto *live = new OMDisplay(mid, OMDisplay::Role::Thumbnail);
+	live->setMinimumHeight(150);
+	if (Input *in = ENGINE->inputByKey(m_key))
+		live->setSource(in->sceneSource());
+	ml->addWidget(live, 2);
+
+	/* right: selected layer settings */
+	m_layerEditor = new QWidget(split);
+	auto *rl = new QVBoxLayout(m_layerEditor);
+	rl->setContentsMargins(6, 0, 0, 0);
+	auto *form = new QFormLayout();
+	m_layerInput = makeInputCombo(m_layerEditor, QString(), "(none)");
+	int self = m_layerInput->findData(m_key);
+	if (self >= 0)
+		m_layerInput->removeItem(self);
+	connect(m_layerInput, &QComboBox::currentIndexChanged, this, [this]() {
+		if (m_loading)
+			return;
+		Input *in = ENGINE->inputByKey(m_key);
+		const QString k = m_layerInput->currentData().toString();
+		ENGINE->setLayer(m_key, m_layer, k);
+		/* a fresh layer starts as a bottom-right picture-in-picture rather than covering everything */
+		if (in && !k.isEmpty()) {
+			const InputLayer &L = in->layers[m_layer];
+			if (L.x == 0 && L.y == 0 && L.w == 1 && L.h == 1 && m_layer > 0)
+				ENGINE->setLayerRect(m_key, m_layer, 0.62, 0.62, 0.34, 0.34);
+		}
+		loadLayerEditor();
+	});
+	form->addRow("Input", m_layerInput);
+	m_layerOn = new QCheckBox("Visible", m_layerEditor);
+	connect(m_layerOn, &QCheckBox::toggled, this, [this](bool on) {
+		if (!m_loading)
+			ENGINE->setLayerEnabled(m_key, m_layer, on);
+	});
+	form->addRow("", m_layerOn);
+	rl->addLayout(form);
+
+	auto *presetBox = new QGroupBox("Quick positions", m_layerEditor);
+	auto *pg = new QGridLayout(presetBox);
+	pg->setSpacing(3);
+	int idx = 0;
+	for (const auto &p : kPresets) {
+		auto *b = new QPushButton(QString::fromUtf8(p.name), presetBox);
+		b->setFocusPolicy(Qt::NoFocus);
+		connect(b, &QPushButton::clicked, this, [this, p]() {
+			ENGINE->setLayerRect(m_key, m_layer, p.x, p.y, p.w, p.h);
+			loadLayerEditor();
+		});
+		pg->addWidget(b, idx / 2, idx % 2);
+		idx++;
+	}
+	rl->addWidget(presetBox);
+
+	auto *posBox = new QGroupBox("Position && size (% of canvas)", m_layerEditor);
+	auto *pf = new QFormLayout(posBox);
+	const char *names[4] = {"X", "Y", "Width", "Height"};
+	for (int c = 0; c < 4; c++) {
+		m_rect[c] = new QDoubleSpinBox(posBox);
+		m_rect[c]->setRange(c < 2 ? -100 : 1, c < 2 ? 200 : 400);
+		m_rect[c]->setDecimals(1);
+		m_rect[c]->setSuffix(" %");
+		connect(m_rect[c], &QDoubleSpinBox::valueChanged, this, [this]() { applyLayerRect(); });
+		pf->addRow(names[c], m_rect[c]);
+	}
+	rl->addWidget(posBox);
+
+	auto *cropBox = new QGroupBox("Crop (pixels of the layer input)", m_layerEditor);
+	auto *cf = new QFormLayout(cropBox);
+	const char *cn[4] = {"Left", "Top", "Right", "Bottom"};
+	for (int c = 0; c < 4; c++) {
+		m_crop[c] = new QSpinBox(cropBox);
+		m_crop[c]->setRange(0, 8192);
+		m_crop[c]->setSuffix(" px");
+		connect(m_crop[c], &QSpinBox::valueChanged, this, [this]() { applyLayerCrop(); });
+		cf->addRow(cn[c], m_crop[c]);
+	}
+	rl->addWidget(cropBox);
+
+	auto *orderRow = new QHBoxLayout();
+	auto *down = new QPushButton("▼ Lower", m_layerEditor);
+	auto *up = new QPushButton("▲ Raise", m_layerEditor);
+	auto *clear = new QPushButton("Clear", m_layerEditor);
+	down->setToolTip("Swap with the layer below");
+	up->setToolTip("Swap with the layer above");
+	connect(down, &QPushButton::clicked, this, [this]() {
+		if (m_layer > 0)
+			swapLayers(m_layer, m_layer - 1);
+	});
+	connect(up, &QPushButton::clicked, this, [this]() {
+		if (m_layer < kMaxLayers - 1)
+			swapLayers(m_layer, m_layer + 1);
+	});
+	connect(clear, &QPushButton::clicked, this, [this]() {
+		ENGINE->setLayer(m_key, m_layer, QString());
+		ENGINE->setLayerRect(m_key, m_layer, 0, 0, 1, 1);
+		ENGINE->setLayerCrop(m_key, m_layer, 0, 0, 0, 0);
+		ENGINE->setLayerEnabled(m_key, m_layer, true);
+		loadLayerEditor();
+	});
+	orderRow->addWidget(down);
+	orderRow->addWidget(up);
+	orderRow->addWidget(clear);
+	rl->addLayout(orderRow);
+	rl->addStretch(1);
+
+	split->setStretchFactor(0, 0);
+	split->setStretchFactor(1, 1);
+	split->setStretchFactor(2, 0);
+	return page;
+}
+
+void InputSettingsDialog::refreshLayerList()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in || !m_layerList)
+		return;
+	bool was = m_loading;
+	m_loading = true;
+	if (m_layerList->count() != kMaxLayers) {
+		m_layerList->clear();
+		for (int i = 0; i < kMaxLayers; i++)
+			m_layerList->addItem(new QListWidgetItem());
+	}
+	for (int i = 0; i < kMaxLayers; i++) {
+		const InputLayer &L = in->layers[i];
+		Input *li = ENGINE->inputByKey(L.inputKey);
+		QListWidgetItem *it = m_layerList->item(i);
+		it->setText(QStringLiteral("%1   %2").arg(i + 1).arg(li ? li->title : QStringLiteral("(empty)")));
+		it->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | (li ? Qt::ItemIsUserCheckable : Qt::NoItemFlags));
+		if (li)
+			it->setCheckState(L.enabled ? Qt::Checked : Qt::Unchecked);
+		else
+			it->setData(Qt::CheckStateRole, QVariant());
+		it->setForeground(li ? BoxCanvas::colorFor(i).lighter(130) : QColor(120, 120, 120));
+	}
+	m_layerList->setCurrentRow(m_layer);
+	m_loading = was;
+}
+
+void InputSettingsDialog::refreshCanvas()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in || !m_canvas)
+		return;
+	std::vector<BoxCanvas::Box> boxes;
+	for (int i = 0; i < kMaxLayers; i++) {
+		const InputLayer &L = in->layers[i];
+		Input *li = ENGINE->inputByKey(L.inputKey);
+		BoxCanvas::Box b;
+		b.used = li != nullptr;
+		b.enabled = L.enabled;
+		b.rect = QRectF(L.x, L.y, L.w, L.h);
+		b.label = QStringLiteral("%1  %2").arg(i + 1).arg(li ? li->title : QString());
+		b.color = BoxCanvas::colorFor(i);
+		boxes.push_back(b);
+	}
+	m_canvas->setBoxes(boxes);
+	m_canvas->setBackgroundLabel(in->title);
+	bool was = m_loading;
+	m_loading = true;
+	m_canvas->setSelected(boxes[m_layer].used ? m_layer : -1);
+	m_loading = was;
+}
+
+void InputSettingsDialog::selectLayer(int layer)
+{
+	m_layer = std::clamp(layer, 0, kMaxLayers - 1);
+	bool was = m_loading;
+	m_loading = true;
+	m_layerList->setCurrentRow(m_layer);
+	m_loading = was;
+	loadLayerEditor();
+}
+
+void InputSettingsDialog::loadLayerEditor()
 {
 	Input *in = ENGINE->inputByKey(m_key);
 	if (!in)
 		return;
+	const InputLayer &L = in->layers[m_layer];
+	bool was = m_loading;
 	m_loading = true;
-	for (int row = 0; row < kMaxLayers; row++) {
-		const InputLayer &L = in->layers[row];
-		auto *on = new QCheckBox(m_layers);
-		on->setChecked(L.enabled);
-		m_layers->setCellWidget(row, 0, on);
-		QComboBox *inputCombo = makeInputCombo(m_layers, L.inputKey, "(none)");
-		/* an input cannot be a layer of itself */
-		int self = inputCombo->findData(m_key);
-		if (self >= 0)
-			inputCombo->removeItem(self);
-		m_layers->setCellWidget(row, 1, inputCombo);
-		auto *preset = new QComboBox(m_layers);
-		for (const auto &p : kPresets)
-			preset->addItem(p.name);
-		m_layers->setCellWidget(row, 2, preset);
-		double vals[4] = {L.x, L.y, L.w, L.h};
-		QDoubleSpinBox *spins[4];
-		for (int c = 0; c < 4; c++) {
-			auto *s = new QDoubleSpinBox(m_layers);
-			s->setRange(c < 2 ? -100 : 0.1, c < 2 ? 200 : 400);
-			s->setDecimals(1);
-			s->setValue(vals[c] * 100.0);
-			m_layers->setCellWidget(row, 3 + c, s);
-			spins[c] = s;
-			connect(s, &QDoubleSpinBox::valueChanged, this, [this, row]() { applyLayer(row); });
-		}
-		connect(on, &QCheckBox::toggled, this, [this, row]() { applyLayer(row); });
-		connect(inputCombo, &QComboBox::currentIndexChanged, this, [this, row]() {
-			if (m_loading)
-				return;
-			auto *combo = static_cast<QComboBox *>(m_layers->cellWidget(row, 1));
-			ENGINE->setLayer(m_key, row, combo->currentData().toString());
-			applyLayer(row);
-		});
-		connect(preset, &QComboBox::currentIndexChanged, this, [this, row, spins](int idx) {
-			if (idx <= 0)
-				return;
-			const LayerPreset &p = kPresets[idx];
-			m_loading = true;
-			spins[0]->setValue(p.x * 100);
-			spins[1]->setValue(p.y * 100);
-			spins[2]->setValue(p.w * 100);
-			spins[3]->setValue(p.h * 100);
-			m_loading = false;
-			applyLayer(row);
-		});
-	}
-	m_loading = false;
+	int idx = m_layerInput->findData(L.inputKey);
+	m_layerInput->setCurrentIndex(idx >= 0 ? idx : 0);
+	m_layerOn->setChecked(L.enabled);
+	const double r[4] = {L.x, L.y, L.w, L.h};
+	for (int c = 0; c < 4; c++)
+		m_rect[c]->setValue(r[c] * 100);
+	const double cr[4] = {L.cropL, L.cropT, L.cropR, L.cropB};
+	for (int c = 0; c < 4; c++)
+		m_crop[c]->setValue((int)cr[c]);
+	const bool used = !L.inputKey.isEmpty();
+	for (QWidget *w : m_layerEditor->findChildren<QGroupBox *>())
+		w->setEnabled(used);
+	m_layerOn->setEnabled(used);
+	m_loading = was;
+	refreshLayerList();
+	refreshCanvas();
 }
 
-void InputSettingsDialog::applyLayer(int row)
+void InputSettingsDialog::applyLayerRect()
 {
 	if (m_loading)
 		return;
-	auto *on = static_cast<QCheckBox *>(m_layers->cellWidget(row, 0));
-	auto spin = [this, row](int c) { return static_cast<QDoubleSpinBox *>(m_layers->cellWidget(row, 3 + c))->value() / 100.0; };
-	ENGINE->setLayerRect(m_key, row, spin(0), spin(1), spin(2), spin(3));
-	ENGINE->setLayerEnabled(m_key, row, on->isChecked());
+	const double x = m_rect[0]->value() / 100.0, y = m_rect[1]->value() / 100.0, w = m_rect[2]->value() / 100.0,
+		     h = m_rect[3]->value() / 100.0;
+	m_loading = true;
+	ENGINE->setLayerRect(m_key, m_layer, x, y, w, h);
+	m_loading = false;
+	m_canvas->setRect(m_layer, QRectF(x, y, w, h));
+}
+
+void InputSettingsDialog::applyLayerCrop()
+{
+	if (m_loading)
+		return;
+	m_loading = true;
+	ENGINE->setLayerCrop(m_key, m_layer, m_crop[0]->value(), m_crop[1]->value(), m_crop[2]->value(),
+			     m_crop[3]->value());
+	m_loading = false;
+}
+
+void InputSettingsDialog::swapLayers(int a, int b)
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	const InputLayer la = in->layers[a], lb = in->layers[b]; /* copies */
+	auto put = [this](int i, const InputLayer &L) {
+		ENGINE->setLayer(m_key, i, L.inputKey);
+		ENGINE->setLayerRect(m_key, i, L.x, L.y, L.w, L.h);
+		ENGINE->setLayerCrop(m_key, i, L.cropL, L.cropT, L.cropR, L.cropB);
+		ENGINE->setLayerEnabled(m_key, i, L.enabled);
+	};
+	m_loading = true;
+	put(a, lb);
+	put(b, la);
+	m_loading = false;
+	selectLayer(b);
+}
+
+/* ------------------------------------------------------------------ */
+/* CallDialog                                                         */
+
+CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(parent), m_key(inputKey)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	setWindowTitle(QStringLiteral("Call - %1").arg(in ? in->title : inputKey));
+	resize(820, 420);
+	auto *root = new QVBoxLayout(this);
+	const Calls::Info c = Calls::info(in);
+
+	auto linkRow = [this](QLineEdit *&edit, const QString &value, const QString &tip) {
+		auto *row = new QHBoxLayout();
+		edit = new QLineEdit(value, this);
+		edit->setReadOnly(true);
+		edit->setToolTip(tip);
+		auto *copy = new QPushButton("Copy", this);
+		QLineEdit *e = edit;
+		connect(copy, &QPushButton::clicked, this, [e]() { QGuiApplication::clipboard()->setText(e->text()); });
+		auto *open = new QPushButton("Open", this);
+		connect(open, &QPushButton::clicked, this, [e]() { QDesktopServices::openUrl(QUrl(e->text())); });
+		row->addWidget(edit, 1);
+		row->addWidget(copy);
+		row->addWidget(open);
+		return row;
+	};
+
+	auto *guest = new QGroupBox("1. Send this invite link to the guest", this);
+	auto *gl = new QVBoxLayout(guest);
+	gl->addLayout(linkRow(m_invite, Calls::guestInviteUrl(c),
+			      "The guest opens this in Chrome / Edge / Safari and allows camera + microphone."));
+	auto *gh = new QLabel("They appear on this input as soon as they press Start. Their audio comes in on "
+			      "this input's mixer strip (always on - mute it there when needed).",
+			      guest);
+	gh->setWordWrap(true);
+	gl->addWidget(gh);
+	root->addWidget(guest);
+
+	auto *ret = new QGroupBox("2. Return feed - what the guest sees and hears", this);
+	auto *rl = new QVBoxLayout(ret);
+	rl->addLayout(linkRow(m_returnLink, Calls::returnViewUrl(c),
+			      "The guest opens this in a second tab to watch the show (programme + mix-minus)."));
+	auto *rh = new QLabel("The guest opens this second link in another tab and presses GO before the return "
+			      "feed starts. Sent over WHIP (OBS 30 or newer; over the internet OBS 31+ is best).",
+			      ret);
+	rh->setWordWrap(true);
+	rl->addWidget(rh);
+	auto *rrow = new QHBoxLayout();
+	m_feed = new QComboBox(this);
+	m_feed->addItem("Program", "program");
+	m_feed->addItem("Clean program", "clean");
+	m_feed->addItem("Preview", "preview");
+	m_feed->addItem("Multiview", "multiview");
+	m_bus = new QComboBox(this);
+	for (int b = 0; b < kAudioBuses; b++)
+		m_bus->addItem(OpenMixEngine::busLongName(b), b);
+	auto *mm = new QPushButton("Make bus a mix-minus", this);
+	mm->setToolTip("Put every other input on this bus and take this guest off it");
+	m_returnBtn = new QPushButton(this);
+	m_returnStatus = new QLabel(this);
+	rrow->addWidget(new QLabel("Video", this));
+	rrow->addWidget(m_feed);
+	rrow->addWidget(new QLabel("Audio", this));
+	rrow->addWidget(m_bus);
+	rrow->addWidget(mm);
+	rrow->addStretch(1);
+	rrow->addWidget(m_returnBtn);
+	rl->addLayout(rrow);
+	rl->addWidget(m_returnStatus);
+	root->addWidget(ret);
+
+	connect(mm, &QPushButton::clicked, this, [this]() { Calls::buildMixMinus(m_key, m_bus->currentData().toInt()); });
+	auto applyReturn = [this]() {
+		Input *in = ENGINE->inputByKey(m_key);
+		Calls::Info c = Calls::info(in);
+		ExternalOutputManager *om = ExternalOutputManager::instance();
+		if (c.returnOutput.isEmpty() || !om->byId(c.returnOutput))
+			return;
+		om->setFeed(c.returnOutput, m_feed->currentData().toString());
+		obs_data_set_int(om->byId(c.returnOutput)->settings, "audio_bus", m_bus->currentData().toInt());
+		om->applySettings(c.returnOutput);
+	};
+	connect(m_feed, &QComboBox::activated, this, applyReturn);
+	connect(m_bus, &QComboBox::activated, this, applyReturn);
+	connect(m_returnBtn, &QPushButton::clicked, this, [this]() {
+		Input *in = ENGINE->inputByKey(m_key);
+		Calls::Info c = Calls::info(in);
+		ExternalOutputManager *om = ExternalOutputManager::instance();
+		if (c.returnOutput.isEmpty() || !om->byId(c.returnOutput))
+			Calls::createReturnFeed(m_key, m_feed->currentData().toString(), m_bus->currentData().toInt(), true);
+		else if (om->isActive(c.returnOutput))
+			om->stop(c.returnOutput);
+		else
+			om->start(c.returnOutput);
+		refresh();
+	});
+
+	auto *bottom = new QHBoxLayout();
+	auto *reconnect = new QPushButton("Reconnect guest", this);
+	reconnect->setToolTip("Reload the guest's picture (if it froze or the guest rejoined)");
+	auto *newLink = new QPushButton("New invite link", this);
+	newLink->setToolTip("Make a fresh link (the old one stops working)");
+	auto *hang = new QPushButton("Hang up", this);
+	hang->setToolTip("Disconnect the guest and stop the return feed (Reconnect brings them back)");
+	connect(reconnect, &QPushButton::clicked, this, [this]() {
+		Calls::reconnect(m_key);
+		refresh();
+	});
+	connect(newLink, &QPushButton::clicked, this, [this]() {
+		Input *in = ENGINE->inputByKey(m_key);
+		if (!in)
+			return;
+		Calls::Info c = Calls::info(in);
+		c.id = Calls::newToken(10);
+		if (!c.password.isEmpty())
+			c.password = Calls::newToken(8);
+		OBSDataAutoRelease s = obs_source_get_settings(in->source);
+		Calls::applySourceSettings(s, c);
+		obs_source_update(in->source, s);
+		Calls::reconnect(m_key);
+		refresh();
+	});
+	connect(hang, &QPushButton::clicked, this, [this]() {
+		Calls::hangUp(m_key);
+		refresh();
+	});
+	bottom->addWidget(reconnect);
+	bottom->addWidget(newLink);
+	bottom->addWidget(hang);
+	bottom->addStretch(1);
+	auto *close = new QPushButton("Close", this);
+	connect(close, &QPushButton::clicked, this, &QDialog::accept);
+	bottom->addWidget(close);
+	root->addLayout(bottom);
+
+	auto *timer = new QTimer(this);
+	connect(timer, &QTimer::timeout, this, &CallDialog::refresh);
+	timer->start(1000);
+	refresh();
+}
+
+void CallDialog::refresh()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in) {
+		reject();
+		return;
+	}
+	const Calls::Info c = Calls::info(in);
+	if (m_invite->text() != Calls::guestInviteUrl(c))
+		m_invite->setText(Calls::guestInviteUrl(c));
+	m_returnLink->setText(Calls::returnViewUrl(c));
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	ExternalOutput *o = c.returnOutput.isEmpty() ? nullptr : om->byId(c.returnOutput);
+	if (!o) {
+		m_returnBtn->setText("Create return feed");
+		m_returnStatus->setText("No return feed yet.");
+		return;
+	}
+	const bool active = om->isActive(o->id);
+	m_returnBtn->setText(active ? "Stop return feed" : "Start return feed");
+	m_returnStatus->setText(QStringLiteral("Output \"%1\": %2").arg(o->name, om->statusText(o->id)));
+	int fi = m_feed->findData(o->feed);
+	if (fi >= 0 && !m_feed->view()->isVisible())
+		m_feed->setCurrentIndex(fi);
+	int bi = m_bus->findData((int)obs_data_get_int(o->settings, "audio_bus"));
+	if (bi >= 0 && !m_bus->view()->isVisible())
+		m_bus->setCurrentIndex(bi);
+}
+
+/* ------------------------------------------------------------------ */
+/* OverlayPositionDialog                                              */
+
+OverlayPositionDialog::OverlayPositionDialog(int channel, QWidget *parent) : QDialog(parent), m_ch(channel)
+{
+	setWindowTitle(QStringLiteral("Overlay %1 - picture-in-picture box").arg(channel + 1));
+	resize(760, 560);
+	auto *root = new QVBoxLayout(this);
+	auto *help = new QLabel("Drag the box to place overlay channel " + QString::number(channel + 1) +
+					" on the output; drag the edges to resize (Shift keeps the shape, Alt turns "
+					"snapping off). The input is fitted inside the box. Changes are live.",
+				this);
+	help->setWordWrap(true);
+	root->addWidget(help);
+	m_canvas = new BoxCanvas(this);
+	{
+		obs_video_info ovi;
+		if (obs_get_video_info(&ovi) && ovi.base_height)
+			m_canvas->setAspect((double)ovi.base_width / ovi.base_height);
+	}
+	m_canvas->setBackgroundLabel("Program");
+	const OverlayChannel &o = ENGINE->overlay(channel);
+	Input *in = ENGINE->inputByKey(o.inputKey);
+	BoxCanvas::Box b;
+	b.label = QStringLiteral("Overlay %1%2").arg(channel + 1).arg(in ? "  " + in->title : QString());
+	b.rect = QRectF(o.x, o.y, o.w, o.h);
+	b.color = QColor(217, 119, 6);
+	m_canvas->setBoxes({b});
+	m_canvas->setSelected(0);
+	root->addWidget(m_canvas, 1);
+
+	auto *row = new QHBoxLayout();
+	const char *names[4] = {"X", "Y", "W", "H"};
+	const double v[4] = {o.x, o.y, o.w, o.h};
+	for (int c = 0; c < 4; c++) {
+		row->addWidget(new QLabel(names[c], this));
+		m_rect[c] = new QDoubleSpinBox(this);
+		m_rect[c]->setRange(c < 2 ? -50 : 2, 100);
+		m_rect[c]->setDecimals(1);
+		m_rect[c]->setSuffix(" %");
+		m_rect[c]->setValue(v[c] * 100);
+		connect(m_rect[c], &QDoubleSpinBox::valueChanged, this, [this]() {
+			if (m_loading)
+				return;
+			m_canvas->setRect(0, QRectF(m_rect[0]->value() / 100, m_rect[1]->value() / 100,
+						    m_rect[2]->value() / 100, m_rect[3]->value() / 100));
+			apply();
+		});
+		row->addWidget(m_rect[c]);
+	}
+	row->addStretch(1);
+	root->addLayout(row);
+	auto sync = [this](int, const QRectF &r) {
+		m_loading = true;
+		m_rect[0]->setValue(r.x() * 100);
+		m_rect[1]->setValue(r.y() * 100);
+		m_rect[2]->setValue(r.width() * 100);
+		m_rect[3]->setValue(r.height() * 100);
+		m_loading = false;
+		apply();
+	};
+	connect(m_canvas, &BoxCanvas::rectChanging, this, sync);
+	connect(m_canvas, &BoxCanvas::rectChanged, this, sync);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+	auto *full = buttons->addButton("Back to Fullscreen", QDialogButtonBox::ResetRole);
+	connect(full, &QPushButton::clicked, this, [this]() {
+		ENGINE->setOverlayFullscreen(m_ch);
+		accept();
+	});
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::accept);
+	root->addWidget(buttons);
+	apply(); /* opening the editor switches the channel to PIP */
+}
+
+void OverlayPositionDialog::apply()
+{
+	const QRectF r = m_canvas->boxes()[0].rect;
+	ENGINE->setOverlayPosition(m_ch, true, r.x(), r.y(), r.width(), r.height());
 }
 
 /* ------------------------------------------------------------------ */
@@ -1184,6 +1756,7 @@ void OutputEditDialog::buildStreamTab(QTabWidget *tabs, obs_data_t *s)
 	m_protocol->addItem("RTMPS (TLS)", "rtmps");
 	m_protocol->addItem("SRT", "srt");
 	m_protocol->addItem("RIST", "rist");
+	m_protocol->addItem("WHIP (WebRTC, e.g. VDO.Ninja)", "whip");
 	selectData(m_protocol, settingStr(s, "protocol"));
 	form->addRow("Protocol", m_protocol);
 
@@ -1251,12 +1824,14 @@ void OutputEditDialog::buildStreamTab(QTabWidget *tabs, obs_data_t *s)
 
 	auto update = [this]() {
 		QString proto = m_protocol->currentData().toString();
-		bool isRtmp = proto.startsWith("rtmp");
+		bool isRtmp = proto.startsWith("rtmp") || proto == "whip";
+		m_keyLabel->setText(proto == "whip" ? "Bearer token" : "Stream key");
 		m_key->setVisible(isRtmp);
 		m_keyLabel->setVisible(isRtmp);
 		m_keyShow->setVisible(isRtmp);
 		m_srtBox->setVisible(proto == "srt");
-		m_server->setPlaceholderText(isRtmp          ? "rtmp://live.example.com/app"
+		m_server->setPlaceholderText(proto == "whip" ? "https://whip.vdo.ninja"
+					     : isRtmp        ? "rtmp://live.example.com/app"
 					     : proto == "srt" ? "srt://decoder.example.com:9000  (listener: srt://0.0.0.0:9000)"
 							      : "rist://receiver.example.com:5000");
 		OBSDataAutoRelease tmp = obs_data_create();
@@ -1804,9 +2379,14 @@ void OutputEditDialog::accept()
 /* ------------------------------------------------------------------ */
 /* TriggersDialog                                                     */
 
-TriggersDialog::TriggersDialog(QWidget *parent) : QDialog(parent)
+TriggersDialog::TriggersDialog(QWidget *parent, const QString &inputKey, bool embedded)
+	: QDialog(parent),
+	  m_inputFilter(inputKey)
 {
-	setWindowTitle("Triggers");
+	if (embedded)
+		setWindowFlags(Qt::Widget);
+	Input *filterInput = inputKey.isEmpty() ? nullptr : ENGINE->inputByKey(inputKey);
+	setWindowTitle(filterInput ? "Triggers - " + filterInput->title : QStringLiteral("Triggers"));
 	resize(1100, 640);
 	auto *root = new QVBoxLayout(this);
 	auto *split = new QSplitter(Qt::Horizontal, this);
@@ -1932,14 +2512,25 @@ TriggersDialog::TriggersDialog(QWidget *parent) : QDialog(parent)
 
 	auto *bottom = new QHBoxLayout();
 	auto *test = new QPushButton("Test (fire now)", this);
+	auto *companion = new QPushButton("Companion / Stream Deck buttons…", this);
+	companion->setToolTip("How to put every trigger on a Companion or Stream Deck button");
+	connect(companion, &QPushButton::clicked, this, [this]() {
+		save();
+		CompanionDialog d(this);
+		d.exec();
+	});
 	auto *apply = new QPushButton("Save Trigger", this);
-	apply->setDefault(true);
+	apply->setDefault(!embedded);
 	auto *close = new QPushButton("Close", this);
+	close->setVisible(!embedded);
 	bottom->addWidget(test);
+	bottom->addWidget(companion);
 	bottom->addStretch(1);
 	bottom->addWidget(apply);
 	bottom->addWidget(close);
 	root->addLayout(bottom);
+	if (embedded)
+		root->setContentsMargins(0, 0, 0, 0);
 
 	connect(test, &QPushButton::clicked, this, [this]() {
 		save();
@@ -1955,6 +2546,18 @@ TriggersDialog::TriggersDialog(QWidget *parent) : QDialog(parent)
 		Trigger t;
 		t.name = QStringLiteral("Trigger %1").arg(TRIGGERS->count() + 1);
 		t.actions.append({0, "Cut", "", "", ""});
+		if (Input *in = ENGINE->inputByKey(m_inputFilter)) {
+			/* an input's own trigger: when it goes live, do something */
+			t.input = m_inputFilter;
+			t.event = "TransitionIn";
+			int n = 1;
+			for (int i = 0; i < TRIGGERS->count(); i++)
+				if (TRIGGERS->at(i)->input == m_inputFilter)
+					n++;
+			t.name = QStringLiteral("%1 - trigger %2").arg(in->title).arg(n);
+			t.actions.first().function = "OverlayInput1In";
+			t.actions.first().input.clear();
+		}
 		m_currentId = TRIGGERS->add(t);
 		reloadList();
 	});
@@ -1998,8 +2601,18 @@ TriggersDialog::TriggersDialog(QWidget *parent) : QDialog(parent)
 		}
 	});
 
-	if (TRIGGERS->count())
-		m_currentId = TRIGGERS->at(0)->id;
+	for (int i = 0; i < TRIGGERS->count(); i++)
+		if (m_inputFilter.isEmpty() || TRIGGERS->at(i)->input == m_inputFilter) {
+			m_currentId = TRIGGERS->at(i)->id;
+			break;
+		}
+	if (!m_inputFilter.isEmpty()) {
+		auto *hint = new QLabel("These triggers belong to this input: they fire for its events (going live, "
+					"overlay in/out, media ending…) and $trigger means this input.", this);
+		hint->setWordWrap(true);
+		hint->setStyleSheet("color:#9aa1ab;");
+		root->insertWidget(0, hint);
+	}
 	reloadList();
 }
 
@@ -2010,13 +2623,20 @@ void TriggersDialog::reloadList()
 	int sel = -1;
 	for (int i = 0; i < TRIGGERS->count(); i++) {
 		Trigger *t = TRIGGERS->at(i);
-		auto *item = new QListWidgetItem(t->name, m_list);
+		if (!m_inputFilter.isEmpty() && t->input != m_inputFilter)
+			continue;
+		QString label = QStringLiteral("#%1  %2").arg(i + 1).arg(t->name);
+		if (m_inputFilter.isEmpty() && !t->input.isEmpty()) {
+			Input *tin = ENGINE->inputByKey(t->input);
+			label += tin ? QStringLiteral("   [%1]").arg(tin->title) : QStringLiteral("   [missing input]");
+		}
+		auto *item = new QListWidgetItem(label, m_list);
 		item->setData(Qt::UserRole, t->id);
 		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
 		item->setCheckState(t->enabled ? Qt::Checked : Qt::Unchecked);
 		item->setToolTip(t->event);
 		if (t->id == m_currentId)
-			sel = i;
+			sel = m_list->count() - 1;
 	}
 	m_list->blockSignals(false);
 	if (sel >= 0) {
@@ -2145,11 +2765,108 @@ void TriggersDialog::save()
 		QListWidgetItem *item = m_list->item(i);
 		if (item->data(Qt::UserRole).toString() == m_currentId) {
 			m_list->blockSignals(true);
-			item->setText(m_name->text());
+			QString label = item->text();
+			qsizetype sp = label.indexOf("  ");
+			item->setText((sp > 0 ? label.left(sp + 2) : QString()) + m_name->text());
 			item->setCheckState(m_enabled->isChecked() ? Qt::Checked : Qt::Unchecked);
 			m_list->blockSignals(false);
 		}
 	}
+}
+
+/* ------------------------------------------------------------------ */
+/* CompanionDialog                                                    */
+
+CompanionDialog::CompanionDialog(QWidget *parent) : QDialog(parent)
+{
+	setWindowTitle("Triggers on Companion / Stream Deck buttons");
+	resize(980, 560);
+	auto *root = new QVBoxLayout(this);
+	int port = API_SERVER->settings().httpPort;
+	QString host = QSysInfo::machineHostName();
+	if (host.isEmpty())
+		host = "localhost";
+	auto *help = new QLabel(
+		QStringLiteral(
+			"<b>Bitfocus Companion:</b> add a <b>vMix</b> connection pointing at this computer "
+			"(<b>%1</b>, port <b>%2</b>; Settings → Web API must be on). On a button, add the vMix "
+			"connection's action for running any vMix function by name, with the <b>Function</b> and "
+			"<b>Value</b> below. Or use a <b>Generic HTTP</b> connection with the URL.<br>"
+			"<b>Stream Deck:</b> any vMix plugin that runs a function by name, or a website / HTTP "
+			"button with the URL. The built-in web controller (http://%1:%2/) also has a button for "
+			"every trigger.<br>Numbers follow the Triggers list (#1, #2…); a trigger's name works too "
+			"and does not change when triggers are reordered. TriggerOn / TriggerOff / TriggerToggle "
+			"take the same Value to arm or disarm a trigger.")
+			.arg(host.toHtmlEscaped())
+			.arg(port),
+		this);
+	help->setWordWrap(true);
+	help->setTextFormat(Qt::RichText);
+	root->addWidget(help);
+
+	auto *table = new QTableWidget(TRIGGERS->count(), 6, this);
+	table->setHorizontalHeaderLabels({"#", "Trigger", "Input", "Function", "Value", "HTTP URL"});
+	table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+	table->verticalHeader()->hide();
+	table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	table->setSelectionBehavior(QAbstractItemView::SelectRows);
+	QStringList csv{"number,trigger,input,function,value,url"};
+	auto csvField = [](QString v) {
+		v.replace('"', "\"\"");
+		return "\"" + v + "\"";
+	};
+	for (int i = 0; i < TRIGGERS->count(); i++) {
+		Trigger *t = TRIGGERS->at(i);
+		Input *tin = t->input.isEmpty() ? nullptr : ENGINE->inputByKey(t->input);
+		QString value = QString::number(i + 1);
+		QString url = QStringLiteral("http://%1:%2/api/?Function=FireTrigger&Value=%3")
+				      .arg(host)
+				      .arg(port)
+				      .arg(QString::fromUtf8(QUrl::toPercentEncoding(t->name)));
+		QStringList cells{QString::number(i + 1), t->name + (t->enabled ? QString() : "  (disabled)"),
+				  tin ? tin->title : QString(), "FireTrigger", t->name, url};
+		for (int c = 0; c < cells.size(); c++)
+			table->setItem(i, c, new QTableWidgetItem(cells[c]));
+		table->item(i, 4)->setToolTip("The trigger's number (" + value + ") works too");
+		csv << QStringList{QString::number(i + 1), csvField(t->name), csvField(tin ? tin->title : QString()),
+				   "FireTrigger", csvField(t->name), csvField(url)}
+				.join(',');
+	}
+	root->addWidget(table, 1);
+
+	auto *buttons = new QHBoxLayout();
+	auto *copyRow = new QPushButton("Copy URL", this);
+	auto *copyAll = new QPushButton("Copy all URLs", this);
+	auto *saveCsv = new QPushButton("Save as CSV…", this);
+	auto *close = new QPushButton("Close", this);
+	buttons->addWidget(copyRow);
+	buttons->addWidget(copyAll);
+	buttons->addWidget(saveCsv);
+	buttons->addStretch(1);
+	buttons->addWidget(close);
+	root->addLayout(buttons);
+	connect(copyRow, &QPushButton::clicked, this, [table]() {
+		int r = table->currentRow();
+		if (r >= 0)
+			QGuiApplication::clipboard()->setText(table->item(r, 5)->text());
+	});
+	connect(copyAll, &QPushButton::clicked, this, [table]() {
+		QStringList lines;
+		for (int r = 0; r < table->rowCount(); r++)
+			lines << table->item(r, 1)->text() + "\t" + table->item(r, 5)->text();
+		QGuiApplication::clipboard()->setText(lines.join("\n"));
+	});
+	connect(saveCsv, &QPushButton::clicked, this, [this, csv]() {
+		QString path = QFileDialog::getSaveFileName(this, "Save trigger buttons", "openmix-triggers.csv",
+							    "CSV (*.csv)");
+		if (path.isEmpty())
+			return;
+		QFile f(path);
+		if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+			f.write(csv.join("\n").toUtf8());
+	});
+	connect(close, &QPushButton::clicked, this, &QDialog::accept);
 }
 
 /* ------------------------------------------------------------------ */

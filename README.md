@@ -34,11 +34,13 @@ Blackmagic SDI.
 | **NDI inputs** | ✅ Via the DistroAV plugin. The Add Input dialog lists NDI sources on the network |
 | SDI/HDMI capture | ✅ Blackmagic DeckLink, UVC/USB cameras, capture cards |
 | Video, image, slideshow, playlist, browser, colour, title/text, SRT/RTMP/RTSP stream inputs, desktop/window/audio capture | ✅ Plus any other OBS source type through "Other…" |
-| **Multi-view layers per input** | ✅ 10 layers per input, each showing another input with position, size, crop and presets (PiP, split, quarter…). Changes apply live |
+| **Multi-view layers per input** | ✅ 10 layers per input, edited **visually**: drag each layer's box on a canvas to move it, drag edges or corners to resize (Shift keeps the shape, snapping to edges, centre, thirds and other layers; Alt turns snapping off; arrow keys nudge), with a live result preview, 16 quick positions (PiP corners, side by side, quarters, lower third, logo…), exact % fields, crop and raise / lower. Right-click a tile → **Layers…**. Changes apply live |
+| **Media playback controls** | ✅ Video and audio file inputs get a transport bar on their tile: elapsed / remaining time, seek bar, ⏮ ▶/⏸ ⏹ ⟲ ⏭ and Loop. Their mixer strip shows the time left with play/pause and restart |
 | Preview / Program, Quick Play, Cut, 4 transition buttons, T-bar | ✅ Effects: Fade, Swipe (Merge), Slide, Luma Wipe, Stinger, Fade-to-colour, Cut, plus any installed OBS transition, each with its own duration |
-| **Overlay channels** with their own fade or cut transitions | ✅ 4 by default, configurable up to 8, each with its own effect and duration |
+| **Overlay channels** with their own fade or cut transitions | ✅ **8 channels**, each with its own effect and duration, and its own **position: Fullscreen or picture-in-picture** (10 PIP presets or a custom box you drag on a canvas). Right-click an overlay button → Position. Functions `SetOverlayPosition1…8` (Value = `Fullscreen`, `TopRight`… or `x,y,w,h` %), `OverlayInputNFullscreen`, `OverlayInputNPIP`. Keys F1–F8 |
+| **vMix Call: remote guests** | ✅ Add Input → **Call (remote guest)** makes an invite link: the guest opens it in any browser (phone or computer, nothing to install) and appears as an input, with their audio on its mixer strip. Video and audio come peer-to-peer over WebRTC through VDO.Ninja, optionally password-protected. A **return feed** (Program, clean Program, Preview or Multiview, plus a **mix-minus** bus so the guest never hears themselves) goes back over WHIP as an ordinary OpenMix output. Right-click the 📞 tile for the links, reconnect, new link or hang up. Functions `VideoCallAudioSource`, `VideoCallVideoSource`, `VideoCallConnect`, `VideoCallDisconnect` |
 | Fade to Black | ✅ |
-| Audio mixer, mute, audio-follows-video / always-on, meters | ✅ |
+| Audio mixer, mute, audio-follows-video / always-on, meters | ✅ The **Audio** button on each tile is **green when that input is heard** on the output (green outline = always-on but not live), grey when it is not, red when muted |
 | **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter. Audio-follows-video applies to every bus |
 | **Per-output audio** | ✅ Every SDI / NDI / stream output sends the bus you pick (e.g. Master to the stream, Bus A to the truck, Bus B to a translator); recorder outputs record several buses as separate tracks |
 | **External outputs, unlimited** | ✅ Any number of outputs of any kind. **Each output has its own feed** (Program, clean Program, Overlays only for an external keyer, Preview, Multiview, any input as an ISO, or any OBS scene or source) **and its own overlay channels** (e.g. Program with only overlay 1 on the stage screen, and all overlays on the stream) |
@@ -49,8 +51,9 @@ Blackmagic SDI.
 | **Record each output** / MultiCorder | ✅ Every output (SDI, HDMI / display, NDI, stream) can record itself: exactly its feed and overlays, to its own file, with its own audio tracks (any buses) and encoder settings, or re-using the stream's encoding at no extra CPU. Start it per output, automatically with the output, or all at once with **MultiCorder**. A stream's recording keeps going if the stream drops (a local backup). Recorder outputs record any feed to MKV, MOV, MP4, TS or FLV; `{name} {date} {time}` in the file name |
 | Multiview | ✅ Fullscreen on any screen, or as an output feed |
 | **Monitor wall: every source and mix at once** | ✅ **Monitor** button (or Outputs → Monitor Wall, Ctrl+M). "Everything" shows Program, Preview, clean Program, Overlays only, **each overlay channel on its own**, **every output exactly as it goes out** (its feed and overlay channels), and every input, optionally also OBS scenes and sources. Tiles show tally (red live, green preview, orange overlay), LIVE / REC / ERROR for outputs, and an audio meter. Right-click a tile to put any source or mix in it; layouts 1×1 to 6×6, 8×4, 1 large + 5, 2 large + 8, 1 large + 12. Double-click enlarges a tile. Open as many walls as you like, windowed or fullscreen on any screen; they reopen at the next start |
-| **Headphones: listen to any bus, solo any input** | ✅ The 🎧 button on a tile, the bus buttons under the wall (M, A–E, each with a meter), or Outputs → Headphones. A bus is heard exactly as it is sent; an input is heard **pre-fader (PFL)**, so you can check a source before it goes on air or while it's muted. Pick the headphone device and level under the wall. Functions `HeadphonesListen`, `HeadphonesToggle`, `HeadphonesOff`, `SetHeadphonesVolume`, `OpenMonitor`, `CloseMonitors` |
-| **Triggers** (OnTransitionIn/Out, OnOverlay, OnCompletion…) | ✅ **WHEN** event **IF** conditions **DO** a sequence of actions with delays, see below |
+| **Headphones: listen to any bus, solo any input** | ✅ Right in the mixer: a 🎧 button on every input strip and under Master, and the bus letters A–E, each toggles that source into your headphones (like routing to a bus: several at once mix together). Also the 🎧 button on a tile, the bus buttons under the wall (M, A–E, each with a meter), or Outputs → Headphones. A bus is heard exactly as it is sent; an input is heard **pre-fader (PFL)**, so you can check a source before it goes on air or while it's muted. Pick the headphone device and level under the wall. Functions `HeadphonesListen`, `HeadphonesToggle`, `HeadphonesOff`, `SetHeadphonesVolume`, `OpenMonitor`, `CloseMonitors` |
+| **Triggers** (OnTransitionIn/Out, OnOverlay, OnCompletion…) | ✅ **WHEN** event **IF** conditions **DO** a sequence of actions with delays, see below. **Each input has its own triggers** (right-click a tile → Triggers for this input…, or the Triggers tab of Input Settings; ⚡N on the tile shows how many; duplicated inputs take theirs along) |
+| **Companion / Stream Deck button for every trigger** | ✅ Triggers → **Companion / Stream Deck buttons…** lists each trigger with the vMix function to use (`FireTrigger`, Value = its name or number) and a ready HTTP URL; copy one, copy all or save a CSV. `TriggerOn/Off/Toggle` enable and disable them, the XML lists them under `<triggers>`, and the Web Controller has a button for each |
 | Shortcuts | ✅ Shortcut table in the window, plus global OBS hotkeys (and anything OBS can bind) |
 | Web Controller | ✅ `http://<computer>:8088/`, works on phones and tablets |
 | vMix HTTP API (`/api/?Function=…`) and TCP API (port 8099: `FUNCTION`, `XML`, `TALLY`, `SUBSCRIBE TALLY/ACTS`) | ✅ Same function names and XML layout, so Bitfocus Companion, Stream Deck vMix plugins and vMix tally lights can control OpenMix |
@@ -272,7 +275,8 @@ Device). Use a Blackmagic HDMI output when you need embedded audio. The
 display output's own recording does include audio (pick its buses on the
 Recording tab).
 
-Headphones: one thing is heard at a time (like the headphone selector on a desk).
+Headphones: several sources can be heard at once (each 🎧 adds one, like routing to a bus);
+the monitor-wall bus buttons still pick just one.
 They use OBS's audio monitoring device, which is OBS-wide: choosing a device under the
 monitor wall also changes it in OBS's Settings → Audio → Advanced. Solo is pre-fader
 (after the source's own filters). Actual sound playback was not heard on the build machine (it has no
@@ -285,8 +289,17 @@ Stream / Record settings can use them too.
 
 Not included (yet), compared with vMix: built-in GT title designer (use text,
 image or browser inputs, or the OBS title plugins), instant replay with slow-motion
-(the OBS replay buffer is wired in), vMix Call, PTZ control, data sources, audio
+(the OBS replay buffer is wired in), PTZ control, data sources, audio
 buses F and G, and saving overlay state across restarts.
+
+Calls: tested only up to the build here. This test machine's OBS has neither the
+browser source nor WHIP output, so a real guest was not connected. On Windows and
+macOS OBS both are built in. The return feed needs OBS 30 or newer (WHIP output);
+over the internet OBS 31 or newer works best. The guest opens the return link in a
+second browser tab, and presses GO before the return feed starts. The call itself
+goes through VDO.Ninja's free public service (peer-to-peer, so the video does not
+pass through their servers except for signalling, and through a relay when a
+firewall blocks direct connections).
 
 ## License
 

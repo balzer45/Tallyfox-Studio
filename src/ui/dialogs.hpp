@@ -27,6 +27,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QPlainTextEdit;
 class QTreeWidget;
+class BoxCanvas;
 
 /* ---- Add Input (vMix-style category list) ---- */
 class AddInputDialog : public QDialog {
@@ -51,6 +52,13 @@ private:
 	QLineEdit *m_color;
 	QComboBox *m_otherType;
 	QComboBox *m_typeCombo; /* for categories with several platform types */
+	/* call (remote guest) page */
+	QLineEdit *m_callGuest = nullptr;
+	QCheckBox *m_callPassword = nullptr;
+	QCheckBox *m_callReturn = nullptr;
+	QComboBox *m_callReturnFeed = nullptr;
+	QComboBox *m_callBus = nullptr;
+	QCheckBox *m_callMixMinus = nullptr;
 	QLabel *m_hint;
 	struct Category {
 		QString name;
@@ -64,16 +72,62 @@ private:
 class InputSettingsDialog : public QDialog {
 	Q_OBJECT
 public:
-	InputSettingsDialog(const QString &key, QWidget *parent = nullptr);
+	enum Page { General = 0, Layers = 1, Triggers = 2 };
+	InputSettingsDialog(const QString &key, QWidget *parent = nullptr, int page = General);
 
 private:
-	void loadLayers();
-	void applyLayer(int row);
+	QWidget *buildLayersPage(QWidget *parent);
+	void refreshLayerList();
+	void refreshCanvas();
+	void selectLayer(int layer);
+	void loadLayerEditor();
+	void applyLayerRect();
+	void applyLayerCrop();
+	void swapLayers(int a, int b);
 	QString m_key;
 	QLineEdit *m_title;
 	QCheckBox *m_alwaysOn;
 	QDoubleSpinBox *m_zoom, *m_panX, *m_panY;
-	QTableWidget *m_layers;
+	/* layers page */
+	QListWidget *m_layerList = nullptr;
+	BoxCanvas *m_canvas = nullptr;
+	QWidget *m_layerEditor = nullptr;
+	QComboBox *m_layerInput = nullptr;
+	QCheckBox *m_layerOn = nullptr;
+	QDoubleSpinBox *m_rect[4] = {};
+	QSpinBox *m_crop[4] = {};
+	int m_layer = 0;
+	bool m_loading = false;
+};
+
+/* A remote guest: invite link, return feed, reconnect / hang up */
+class CallDialog : public QDialog {
+	Q_OBJECT
+public:
+	CallDialog(const QString &inputKey, QWidget *parent = nullptr);
+
+private:
+	void refresh();
+	QString m_key;
+	QLineEdit *m_invite;
+	QLineEdit *m_returnLink;
+	QLabel *m_returnStatus;
+	QPushButton *m_returnBtn;
+	QComboBox *m_feed;
+	QComboBox *m_bus;
+};
+
+/* Custom picture-in-picture box for an overlay channel */
+class OverlayPositionDialog : public QDialog {
+	Q_OBJECT
+public:
+	OverlayPositionDialog(int channel, QWidget *parent = nullptr);
+
+private:
+	void apply();
+	int m_ch;
+	BoxCanvas *m_canvas;
+	QDoubleSpinBox *m_rect[4];
 	bool m_loading = false;
 };
 
@@ -191,13 +245,15 @@ private:
 class TriggersDialog : public QDialog {
 	Q_OBJECT
 public:
-	explicit TriggersDialog(QWidget *parent = nullptr);
+	/* inputKey: show and create only that input's own triggers. embedded: used as a page
+	 * inside another dialog (no Close button) */
+	explicit TriggersDialog(QWidget *parent = nullptr, const QString &inputKey = QString(), bool embedded = false);
+	void save();
 
 private:
 	void reloadList();
 	void loadEditor(const QString &id);
 	Trigger editorToTrigger() const;
-	void save();
 	void updateHints();
 	void addActionRow(const TriggerAction &a);
 	void addConditionRow(const TriggerCondition &c);
@@ -215,6 +271,14 @@ private:
 	QTableWidget *m_conditions;
 	QTableWidget *m_actions;
 	QLabel *m_functionHelp;
+	QString m_inputFilter;
+};
+
+/* ---- every trigger as a Companion / Stream Deck button ---- */
+class CompanionDialog : public QDialog {
+	Q_OBJECT
+public:
+	explicit CompanionDialog(QWidget *parent = nullptr);
 };
 
 /* ---- Shortcuts ---- */

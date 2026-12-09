@@ -1,0 +1,188 @@
+/*
+ * OpenMix Studio - remote guests ("calls")
+ */
+#include "calls.hpp"
+#include "engine.hpp"
+#include "outputs.hpp"
+
+#include <obs.hpp>
+#include <QRandomGenerator>
+#include <QUrl>
+
+namespace Calls {
+
+static const char *kId = "openmix_call_id";
+static const char *kPass = "openmix_call_password";
+static const char *kReturn = "openmix_call_return";
+static const char *kReturnOutput = "openmix_call_return_output";
+static const char *kGuest = "openmix_call_guest";
+
+static QString enc(const QString &v)
+{
+	return QString::fromUtf8(QUrl::toPercentEncoding(v));
+}
+
+bool isCall(const Input *in)
+{
+	if (!in || !in->source)
+		return false;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	return *obs_data_get_string(s, kId) != '\0';
+}
+
+Info info(const Input *in)
+{
+	Info c;
+	if (!in || !in->source)
+		return c;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	c.id = QString::fromUtf8(obs_data_get_string(s, kId));
+	c.password = QString::fromUtf8(obs_data_get_string(s, kPass));
+	c.returnToken = QString::fromUtf8(obs_data_get_string(s, kReturn));
+	c.returnOutput = QString::fromUtf8(obs_data_get_string(s, kReturnOutput));
+	c.guestName = QString::fromUtf8(obs_data_get_string(s, kGuest));
+	return c;
+}
+
+QString newToken(int length)
+{
+	static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
+	QString t;
+	auto *rng = QRandomGenerator::system();
+	for (int i = 0; i < length; i++)
+		t += QChar::fromLatin1(alphabet[rng->bounded((int)sizeof(alphabet) - 1)]);
+	return t;
+}
+
+QString hostViewUrl(const Info &c)
+{
+	/* what OBS shows: just the guest, full frame, no VDO.Ninja controls, best audio */
+	QString u = "https://vdo.ninja/?view=" + enc(c.id) + "&cleanoutput&proaudio";
+	if (!c.password.isEmpty())
+		u += "&password=" + enc(c.password);
+	return u;
+}
+
+QString guestInviteUrl(const Info &c)
+{
+	QString u = "https://vdo.ninja/?push=" + enc(c.id) + "&webcam&proaudio&autostart";
+	if (!c.guestName.isEmpty())
+		u += "&label=" + enc(c.guestName);
+	if (!c.password.isEmpty())
+		u += "&password=" + enc(c.password);
+	return u;
+}
+
+QString returnViewUrl(const Info &c)
+{
+	if (c.returnToken.isEmpty())
+		return QString();
+	return "https://vdo.ninja/?whip=" + enc(c.returnToken);
+}
+
+void applySourceSettings(obs_data_t *s, const Info &c)
+{
+	obs_video_info ovi;
+	uint32_t cx = 1920, cy = 1080;
+	if (obs_get_video_info(&ovi)) {
+		cx = ovi.base_width;
+		cy = ovi.base_height;
+	}
+	obs_data_set_string(s, "url", hostViewUrl(c).toUtf8().constData());
+	obs_data_set_int(s, "width", cx);
+	obs_data_set_int(s, "height", cy);
+	obs_data_set_int(s, "fps", 30);
+	obs_data_set_bool(s, "reroute_audio", true); /* guest audio into OpenMix's mixer */
+	obs_data_set_bool(s, "shutdown", false);     /* stay connected when not on air */
+	obs_data_set_bool(s, "restart_when_active", false);
+	obs_data_set_string(s, kId, c.id.toUtf8().constData());
+	obs_data_set_string(s, kPass, c.password.toUtf8().constData());
+	obs_data_set_string(s, kReturn, c.returnToken.toUtf8().constData());
+	obs_data_set_string(s, kReturnOutput, c.returnOutput.toUtf8().constData());
+	obs_data_set_string(s, kGuest, c.guestName.toUtf8().constData());
+}
+
+QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	if (!in)
+		return QString();
+	Info c = info(in);
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	if (!c.returnOutput.isEmpty() && om->byId(c.returnOutput))
+		return c.returnOutput;
+	if (c.returnToken.isEmpty())
+		c.returnToken = newToken(16);
+
+	QString id = om->add("stream", "Return to " + in->title);
+	ExternalOutput *o = om->byId(id);
+	if (!o)
+		return QString();
+	obs_data_set_string(o->settings, "protocol", "whip");
+	obs_data_set_string(o->settings, "server", "https://whip.vdo.ninja");
+	obs_data_set_string(o->settings, "key", c.returnToken.toUtf8().constData());
+	obs_data_set_int(o->settings, "audio_bus", std::clamp(bus, 0, kAudioBuses - 1));
+	obs_data_set_string(o->settings, "aenc", "ffmpeg_opus");
+	obs_data_set_int(o->settings, "abitrate", 128);
+	obs_data_set_int(o->settings, "bframes", 0);
+	/* a return feed is for the guest to follow the show, not broadcast quality */
+	obs_data_set_int(o->settings, "bitrate", 2500);
+	obs_data_set_int(o->settings, "keyint_sec", 1);
+	obs_data_set_bool(o->settings, "reconnect", true);
+	om->setFeed(id, feed.isEmpty() ? QStringLiteral("program") : feed);
+
+	c.returnOutput = id;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	obs_data_set_string(s, kReturn, c.returnToken.toUtf8().constData());
+	obs_data_set_string(s, kReturnOutput, id.toUtf8().constData());
+	obs_source_update(in->source, s);
+	om->applySettings(id);
+	if (start)
+		om->start(id);
+	return id;
+}
+
+void buildMixMinus(const QString &inputKey, int bus)
+{
+	if (bus <= 0 || bus >= kAudioBuses)
+		return; /* never touch Master */
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!in)
+			continue;
+		ENGINE->setAudioBus(in->key, bus, in->key != inputKey);
+	}
+}
+
+void reconnect(const QString &inputKey)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	if (!in)
+		return;
+	Info c = info(in);
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	obs_data_set_string(s, "url", hostViewUrl(c).toUtf8().constData());
+	obs_source_update(in->source, s);
+	/* force a reload even when the url did not change */
+	obs_properties_t *props = obs_source_properties(in->source);
+	if (props) {
+		if (obs_property_t *p = obs_properties_get(props, "refreshnocache"))
+			obs_property_button_clicked(p, in->source);
+		obs_properties_destroy(props);
+	}
+}
+
+void hangUp(const QString &inputKey)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	if (!in)
+		return;
+	Info c = info(in);
+	if (!c.returnOutput.isEmpty())
+		ExternalOutputManager::instance()->stop(c.returnOutput);
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	obs_data_set_string(s, "url", "about:blank");
+	obs_source_update(in->source, s);
+}
+
+} // namespace Calls

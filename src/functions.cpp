@@ -8,6 +8,7 @@
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "triggers.hpp"
+#include "calls.hpp"
 #include "audio-monitor.hpp"
 #include "ui/monitor-window.hpp"
 #include "plugin-support.h"
@@ -429,11 +430,100 @@ void FunctionRegistry::registerAll()
 			    ENGINE->setOverlayEffect(ch, t, durationOr(c, ENGINE->overlay(ch).durationMs));
 			    return FunctionResult::success();
 		    });
+		add("SetOverlayPosition" + n, O,
+		    "Place overlay channel " + n +
+			    ". Value = Fullscreen, PIP, a preset (TopRight, TopLeft, BottomRight, BottomLeft, Center, "
+			    "LeftHalf, RightHalf, LowerThird, SmallTopRight, LargeRight) or x,y,w,h in percent",
+		    false, "position", [ch](const FunctionCall &c) {
+			    if (!ENGINE->setOverlayPositionByName(ch, c.value))
+				    return FunctionResult::fail("Unknown position: " + c.value);
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "Fullscreen", O, "Show overlay channel " + n + " fullscreen", false, "",
+		    [ch](const FunctionCall &) {
+			    ENGINE->setOverlayFullscreen(ch);
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "PIP", O, "Show overlay channel " + n + " as picture-in-picture (last box used)",
+		    false, "", [ch](const FunctionCall &) {
+			    ENGINE->setOverlayPositionByName(ch, "PIP");
+			    return FunctionResult::success();
+		    });
 	}
 	add("OverlayInputAllOff", O, "Take every overlay channel out", false, "", [](const FunctionCall &) {
 		ENGINE->overlayAllOff();
 		return FunctionResult::success();
 	});
+
+	/* ---- calls (remote guests) ---- */
+	const QString C = "Video Call";
+	auto callInput = [](const FunctionCall &c) -> Input * {
+		Input *in = inputOrPreview(c);
+		return Calls::isCall(in) ? in : nullptr;
+	};
+	add("VideoCallAudioSource", C, "Return audio for the call Input. Value = Master, BusA..BusE (or A..E)", true,
+	    "bus", [callInput](const FunctionCall &c) {
+		    Input *in = callInput(c);
+		    if (!in)
+			    return FunctionResult::fail("Input is not a call");
+		    QString v = c.value.trimmed().toUpper().remove("BUS");
+		    int bus = v == "MASTER" || v.isEmpty() ? 0 : (v.size() == 1 && v[0] >= 'A' && v[0] <= 'E') ? v[0].unicode() - 'A' + 1 : -1;
+		    if (bus < 0)
+			    return FunctionResult::fail("Unknown bus: " + c.value);
+		    Calls::Info ci = Calls::info(in);
+		    ExternalOutput *o = ci.returnOutput.isEmpty() ? nullptr : OUTPUTS->byId(ci.returnOutput);
+		    if (!o) {
+			    Calls::createReturnFeed(in->key, "program", bus, false);
+			    return FunctionResult::success();
+		    }
+		    obs_data_set_int(o->settings, "audio_bus", bus);
+		    OUTPUTS->applySettings(o->id);
+		    return FunctionResult::success();
+	    });
+	add("VideoCallVideoSource", C,
+	    "Return video for the call Input. Value = Program (Output1), Clean, Preview, Multiview or an input", true,
+	    "feed", [callInput](const FunctionCall &c) {
+		    Input *in = callInput(c);
+		    if (!in)
+			    return FunctionResult::fail("Input is not a call");
+		    QString v = c.value.trimmed().toLower();
+		    QString feed = v.isEmpty() || v == "output1" || v == "program" ? "program"
+				   : v == "clean"                                   ? "clean"
+				   : v == "preview"                                 ? "preview"
+				   : v == "multiview"                               ? "multiview"
+										    : QString();
+		    if (feed.isEmpty()) {
+			    Input *src = ENGINE->resolveInput(c.value);
+			    if (!src)
+				    return FunctionResult::fail("Unknown feed: " + c.value);
+			    feed = "input:" + src->key;
+		    }
+		    Calls::Info ci = Calls::info(in);
+		    if (ci.returnOutput.isEmpty() || !OUTPUTS->byId(ci.returnOutput))
+			    Calls::createReturnFeed(in->key, feed, 1, false);
+		    else
+			    OUTPUTS->setFeed(ci.returnOutput, feed);
+		    return FunctionResult::success();
+	    });
+	add("VideoCallConnect", C, "(Re)connect the guest on the call Input and start its return feed", true, "",
+	    [callInput](const FunctionCall &c) {
+		    Input *in = callInput(c);
+		    if (!in)
+			    return FunctionResult::fail("Input is not a call");
+		    Calls::reconnect(in->key);
+		    Calls::Info ci = Calls::info(in);
+		    if (!ci.returnOutput.isEmpty() && OUTPUTS->byId(ci.returnOutput))
+			    OUTPUTS->start(ci.returnOutput);
+		    return FunctionResult::success();
+	    });
+	add("VideoCallDisconnect", C, "Hang up the call Input (stop its return feed)", true, "",
+	    [callInput](const FunctionCall &c) {
+		    Input *in = callInput(c);
+		    if (!in)
+			    return FunctionResult::fail("Input is not a call");
+		    Calls::hangUp(in->key);
+		    return FunctionResult::success();
+	    });
 
 	/* ---- layers ---- */
 	add("SetLayer", L, "Value = 'layer,input' e.g. 1,5 puts input 5 on layer 1 of Input", true, "layer,input",
@@ -644,6 +734,49 @@ void FunctionRegistry::registerAll()
 		    AUDIOMON->toggle(t);
 		    return FunctionResult::success("Headphones: " + AUDIOMON->describe());
 	    });
+	/* vMix names: Solo puts an input on the headphones (here: pre-fader), several can be on */
+	add("Solo", A, "Toggle Input on the headphones (pre-fader; several inputs can be on)", true, "",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    AUDIOMON->toggle("input:" + in->key);
+		    return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+	    });
+	add("SoloOn", A, "Put Input on the headphones (pre-fader)", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		AUDIOMON->setListening("input:" + in->key, true);
+		return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+	});
+	add("SoloOff", A, "Take Input off the headphones", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		AUDIOMON->setListening("input:" + in->key, false);
+		return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+	});
+	add("SoloAllOff", A, "Take everything off the headphones", false, "", [](const FunctionCall &) {
+		AUDIOMON->off();
+		return FunctionResult::success();
+	});
+	auto busSolo = [](int mode) {
+		return [mode](const FunctionCall &c) {
+			int bus = OpenMixEngine::busIndex(c.value);
+			if (bus < 0)
+				return FunctionResult::fail("Value must be M or A-E");
+			QString t = QStringLiteral("bus:%1").arg(bus);
+			if (mode == 0)
+				AUDIOMON->toggle(t);
+			else
+				AUDIOMON->setListening(t, mode > 0);
+			return FunctionResult::success("Headphones: " + AUDIOMON->describe());
+		};
+	};
+	add("BusXSolo", A, "Toggle bus Value (M, A-E) on the headphones", false, "M|A-E", busSolo(0));
+	add("BusXSoloOn", A, "Put bus Value (M, A-E) on the headphones", false, "M|A-E", busSolo(1));
+	add("BusXSoloOff", A, "Take bus Value (M, A-E) off the headphones", false, "M|A-E", busSolo(-1));
 	add("HeadphonesOff", A, "Stop listening on the headphones", false, "", [](const FunctionCall &) {
 		AUDIOMON->off();
 		return FunctionResult::success();
@@ -1188,13 +1321,29 @@ void FunctionRegistry::registerAll()
 	});
 
 	/* ---- general / scripting ---- */
-	add("FireTrigger", G, "Run the trigger named Value (Input is passed on as $trigger)", true, "trigger name",
+	add("FireTrigger", G,
+	    "Run a trigger. Value = its name or number in the Triggers list (Input, if given, is passed on as "
+	    "$trigger; an input's own trigger uses its input)",
+	    true, "trigger name or number",
 	    [](const FunctionCall &c) {
 		    Input *in = c.input.isEmpty() ? nullptr : ENGINE->resolveInput(c.input);
 		    return TRIGGERS->fire(c.value, in ? in->key : QString())
 				   ? FunctionResult::success()
 				   : FunctionResult::fail("Trigger not found or disabled");
 	    });
+	auto trigEnable = [](int mode) {
+		return [mode](const FunctionCall &c) {
+			Trigger *t = TRIGGERS->resolve(c.value);
+			if (!t)
+				return FunctionResult::fail("Trigger not found");
+			TRIGGERS->setEnabled(t->id, mode == 0 ? !t->enabled : mode > 0);
+			return FunctionResult::success(t->name + (t->enabled ? " enabled" : " disabled"));
+		};
+	};
+	add("TriggerOn", G, "Enable the trigger named / numbered Value", false, "trigger name or number", trigEnable(1));
+	add("TriggerOff", G, "Disable the trigger named / numbered Value", false, "trigger name or number", trigEnable(-1));
+	add("TriggerToggle", G, "Enable or disable the trigger named / numbered Value", false, "trigger name or number",
+	    trigEnable(0));
 	add("WebRequest", G, "HTTP request. Value = URL (GET) or 'POST|URL|body'", false, "URL", [](const FunctionCall &c) {
 		QStringList p = c.value.split('|');
 		QStringList args = {"-s", "-m", "10", "-o",

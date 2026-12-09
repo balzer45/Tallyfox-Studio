@@ -1,22 +1,25 @@
 /*
  * OpenMix Studio - headphone monitoring
  *
- * One hidden "OpenMix Headphones" audio source is played on OBS's audio monitoring
- * device. It is fed either with
+ * Any number of things can be sent to the headphones (OBS's audio monitoring device) at once,
+ * like routing to a bus:
  *   - a whole audio bus (Master, A-E): the mix exactly as it goes to the outputs, or
- *   - one input / OBS source, pre-fader (PFL / solo): heard even when it is off air.
- * Only one thing is listened to at a time, like the headphone selector on a desk.
+ *   - an input / OBS source, pre-fader (PFL / solo): heard even when it is off air or muted.
+ * Each one gets its own hidden "OpenMix Headphones" source that plays on the monitoring
+ * device, so the device mixes them.
  */
 #pragma once
 
 #include <obs.hpp>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QList>
 #include <QPair>
-#include <atomic>
+#include <QTimer>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 struct AudioLevels;
 
@@ -27,16 +30,18 @@ public:
 	static void destroyInstance();
 	static void registerSourceType(); /* from obs_module_load */
 
-	/* target: "bus:<0-5>", "input:<key>", "obs:<uuid>", or "" (off) */
-	void listen(const QString &target);
-	void toggle(const QString &target); /* listen, or off if already listening to it */
-	void off() { listen(QString()); }
-	QString target() const { return m_target; }
-	bool isListening(const QString &target) const { return !m_target.isEmpty() && m_target == target; }
-	QString describe() const; /* "Bus A", "Input 3: Camera (PFL)", "Off" */
+	/* target: "bus:<0-5>", "input:<key>", "obs:<uuid>" */
+	void listen(const QString &target);                /* only this ("" = off) */
+	void setListening(const QString &target, bool on); /* add / remove one */
+	void toggle(const QString &target);                /* add, or remove if already on */
+	void off();                                        /* nothing */
+	QStringList targets() const;
+	bool isListening(const QString &target) const;
+	bool any() const { return !m_listeners.empty(); }
+	QString describe() const; /* "Off", "Bus A", "Input 3: Camera (PFL)", "3 sources: ..." */
 	static QString describe(const QString &target);
 
-	void setVolume(float mul); /* headphone level, 0..1 (x OBS monitoring) */
+	void setVolume(float mul); /* headphone level, 0..1 */
 	float volume() const { return m_volume; }
 
 	static QList<QPair<QString, QString>> devices(); /* (name, id) */
@@ -44,10 +49,10 @@ public:
 	QString deviceId() const;
 	QString deviceName() const;
 
-	std::shared_ptr<AudioLevels> levels() const { return m_levels; } /* what the headphones get */
+	std::shared_ptr<AudioLevels> levels() const { return m_levels; } /* loudest of what is heard */
 
-	void reapply();   /* after inputs were removed or reloaded */
-	void shutdown();  /* stop everything (scene collection cleanup / exit) */
+	void reapply();  /* after inputs were added, removed or rebuilt */
+	void shutdown(); /* stop everything (scene collection cleanup / exit); the choice is kept */
 	void save(obs_data_t *data) const;
 	void load(obs_data_t *data);
 
@@ -55,25 +60,36 @@ signals:
 	void changed();
 
 private:
+	struct Listener {
+		QString target;
+		OBSSource source;       /* plays on the monitoring device (monitor only, kept active) */
+		obs_volmeter_t *meter = nullptr;
+		std::shared_ptr<AudioLevels> levels;
+		int bus = -1;           /* raw-audio callback attached for this mix */
+		OBSWeakSource captured; /* source whose audio is captured (PFL) */
+		std::mutex pushMutex;
+		uint32_t channels = 2, rate = 48000;
+		enum speaker_layout speakers = SPEAKERS_STEREO;
+	};
+
 	AudioMonitor();
 	~AudioMonitor() override;
-	bool ensureSource();
-	void detach();
+	bool hook(Listener *l);    /* attach the audio callback for its target */
+	void unhook(Listener *l);
+	bool start(Listener *l);   /* create its playback source, then hook */
+	void stop(Listener *l);
+	Listener *find(const QString &target) const;
+	void updateLevels();
 	static void busAudio(void *param, size_t mixIdx, struct audio_data *data);
 	static void captureAudio(void *param, obs_source_t *source, const struct audio_data *data, bool muted);
-	void push(const struct audio_data *data);
+	static void push(Listener *l, const struct audio_data *data);
 
-	OBSSource m_listen;            /* the headphone source (monitor only, kept active) */
-	obs_volmeter_t *m_meter = nullptr;
+	std::vector<std::unique_ptr<Listener>> m_listeners;
 	std::shared_ptr<AudioLevels> m_levels;
-	QString m_target;
-	int m_bus = -1;                /* raw-audio callback attached for this mix */
-	OBSWeakSource m_captured;      /* source whose audio is captured (PFL) */
-	std::mutex m_pushMutex;
+	QTimer m_levelTimer;
+	bool m_running = true; /* false between shutdown() and reapply()/load() */
 	float m_volume = 1.0f;
-	QString m_devName, m_devId;    /* empty: leave OBS's own monitoring device */
-	uint32_t m_channels = 2, m_rate = 48000;
-	enum speaker_layout m_speakers = SPEAKERS_STEREO;
+	QString m_devName, m_devId; /* empty: leave OBS's own monitoring device */
 };
 
 #define AUDIOMON AudioMonitor::instance()

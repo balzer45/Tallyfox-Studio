@@ -8,6 +8,9 @@
 #include "dialogs.hpp"
 #include "flow-layout.hpp"
 #include "../engine.hpp"
+#include "../calls.hpp"
+#include <QIcon>
+#include <QPixmap>
 #include "../functions.hpp"
 #include "../outputs.hpp"
 #include "../shortcuts.hpp"
@@ -78,6 +81,17 @@ QFrame#tile[tally="ovl"] QLabel#tileTitle { background: #b45309; }
 QPushButton#tileBtn { padding: 2px 4px; min-width: 18px; font-size: 11px; }
 QPushButton#tileBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; }
 QPushButton#tileBtn[muted="true"] { background: #7a1f1f; border-color: #b3261e; }
+QPushButton#tileBtn[audio="on"] { background: #1f7a35; border-color: #30a46c; color: white; font-weight: 600; }
+QPushButton#tileBtn[audio="standby"] { border-color: #30a46c; color: #8fd6a8; }
+QPushButton#ovTileBtn { padding: 1px 0px; min-width: 19px; max-width: 24px; font-size: 10px; }
+QPushButton#ovTileBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; }
+QPushButton#mediaBtn { padding: 1px 0px; min-width: 22px; font-size: 11px; }
+QPushButton#mediaBtn:checked { background: #3b82f6; border-color: #3b82f6; }
+QPushButton#hpBtn { padding: 1px 0px; font-size: 11px; }
+QPushButton#hpBtn:checked { background: #c98a12; border-color: #f0b43c; color: #111; font-weight: 600; }
+QSlider#seek::groove:horizontal { background: #15171a; height: 4px; border-radius: 2px; }
+QSlider#seek::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }
+QSlider#seek::handle:horizontal { background: #c9ced6; width: 8px; margin: -4px 0; border-radius: 3px; }
 QFrame#strip { background: #25282e; border-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
@@ -98,6 +112,73 @@ static void setProp(QWidget *w, const char *name, const QVariant &v)
 	w->setProperty(name, v);
 	w->style()->unpolish(w);
 	w->style()->polish(w);
+}
+
+/* inputs with a timeline: video and music files, playlists, slideshows */
+/* media transport icons, drawn so they look the same with every font */
+enum class MediaIcon { Play, Pause, Stop, Prev, Next };
+static QIcon mediaIcon(MediaIcon kind)
+{
+	static QIcon cache[5];
+	QIcon &icon = cache[(int)kind];
+	if (!icon.isNull())
+		return icon;
+	const int sz = 32;
+	QPixmap pm(sz, sz);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(230, 232, 236));
+	auto tri = [&p](double x0, double x1, double y0, double y1, bool right) {
+		QPolygonF t;
+		if (right)
+			t << QPointF(x0, y0) << QPointF(x1, (y0 + y1) / 2) << QPointF(x0, y1);
+		else
+			t << QPointF(x1, y0) << QPointF(x0, (y0 + y1) / 2) << QPointF(x1, y1);
+		p.drawPolygon(t);
+	};
+	switch (kind) {
+	case MediaIcon::Play:
+		tri(9, 25, 6, 26, true);
+		break;
+	case MediaIcon::Pause:
+		p.drawRect(QRectF(8, 6, 6, 20));
+		p.drawRect(QRectF(18, 6, 6, 20));
+		break;
+	case MediaIcon::Stop:
+		p.drawRect(QRectF(8, 8, 16, 16));
+		break;
+	case MediaIcon::Prev:
+		p.drawRect(QRectF(6, 7, 4, 18));
+		tri(10, 26, 7, 25, false);
+		break;
+	case MediaIcon::Next:
+		p.drawRect(QRectF(22, 7, 4, 18));
+		tri(6, 22, 7, 25, true);
+		break;
+	}
+	p.end();
+	icon = QIcon(pm);
+	return icon;
+}
+
+static void setPlayIcon(QPushButton *b, bool playing)
+{
+	const char *want = playing ? "pause" : "play";
+	if (b->property("icon_kind").toString() == want)
+		return;
+	b->setProperty("icon_kind", want);
+	b->setIcon(mediaIcon(playing ? MediaIcon::Pause : MediaIcon::Play));
+}
+
+static bool isMediaInput(const Input *in)
+{
+	if (!in)
+		return false;
+	QString t = in->typeId();
+	return t == "ffmpeg_source" || t == "vlc_source" || t.startsWith("slideshow") ||
+	       (obs_source_get_output_flags(in->source) & OBS_SOURCE_CONTROLLABLE_MEDIA);
 }
 
 static QString fmtTime(int64_t ms)
@@ -210,21 +291,85 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	connect(qp, &QPushButton::clicked, this, [this]() { ENGINE->quickPlay(m_key); });
 	QPushButton *cut = mk(row, "Cut", "Cut this input straight to program");
 	connect(cut, &QPushButton::clicked, this, [this]() { ENGINE->cutDirect(m_key); });
-	m_loop = mk(row, "Loop", "Loop media");
-	m_loop->setCheckable(true);
-	connect(m_loop, &QPushButton::clicked, this,
-		[this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
-	m_audio = mk(row, "Audio", "Mute / unmute");
+	m_audio = mk(row, "Audio", "Mute / unmute. Green: the audio is on air. Green outline: unmuted, "
+				   "and comes on when the input goes live (audio follows video).");
 	connect(m_audio, &QPushButton::clicked, this,
 		[this]() { ENGINE->setMuted(m_key, !ENGINE->isMuted(m_key)); });
-	auto *ovLabel = new QLabel("Overlay", this);
+
+	/* media transport: video and music files, playlists, slideshows */
+	m_transport = new QWidget(this);
+	auto *tv = new QVBoxLayout(m_transport);
+	tv->setContentsMargins(0, 0, 0, 0);
+	tv->setSpacing(1);
+	auto *seekRow = new QHBoxLayout();
+	seekRow->setSpacing(4);
+	m_elapsed = new QLabel("00:00", m_transport);
+	m_elapsed->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
+	m_seek = new QSlider(Qt::Horizontal, m_transport);
+	m_seek->setObjectName("seek");
+	m_seek->setRange(0, 1000);
+	m_seek->setFocusPolicy(Qt::NoFocus);
+	m_seek->setToolTip("Drag to seek");
+	seekRow->addWidget(m_elapsed);
+	seekRow->addWidget(m_seek, 1);
+	tv->addLayout(seekRow);
+	auto *btns = new QHBoxLayout();
+	btns->setSpacing(2);
+	auto mkm = [this, btns](const QString &txt, const QString &tip) {
+		auto *b = new QPushButton(txt, m_transport);
+		b->setObjectName("mediaBtn");
+		b->setToolTip(tip);
+		b->setFocusPolicy(Qt::NoFocus);
+		btns->addWidget(b);
+		return b;
+	};
+	m_prev = mkm("", "Previous item (playlists, slideshows)");
+	m_prev->setIcon(mediaIcon(MediaIcon::Prev));
+	m_play = mkm("", "Play / pause");
+	setPlayIcon(m_play, false);
+	QPushButton *stop = mkm("", "Stop");
+	stop->setIcon(mediaIcon(MediaIcon::Stop));
+	QPushButton *restart = mkm("⟲", "Restart from the beginning");
+	m_next = mkm("", "Next item (playlists, slideshows)");
+	m_next->setIcon(mediaIcon(MediaIcon::Next));
+	m_loop = mkm("Loop", "Loop");
+	m_loop->setCheckable(true);
+	tv->addLayout(btns);
+	connect(m_prev, &QPushButton::clicked, this, [this]() { ENGINE->mediaPrevious(m_key); });
+	connect(m_play, &QPushButton::clicked, this, [this]() {
+		ENGINE->mediaPlayPause(m_key);
+		QTimer::singleShot(80, this, &InputTile::refreshMedia);
+	});
+	connect(stop, &QPushButton::clicked, this, [this]() { ENGINE->mediaStop(m_key); });
+	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
+	connect(m_next, &QPushButton::clicked, this, [this]() { ENGINE->mediaNext(m_key); });
+	connect(m_loop, &QPushButton::clicked, this, [this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
+	connect(m_seek, &QSlider::sliderPressed, this, [this]() { m_seeking = true; });
+	connect(m_seek, &QSlider::sliderMoved, this, [this](int v) {
+		if (Input *in = ENGINE->inputByKey(m_key)) {
+			int64_t dur = obs_source_media_get_duration(in->source);
+			m_elapsed->setText(fmtTime(dur * v / 1000));
+		}
+	});
+	connect(m_seek, &QSlider::sliderReleased, this, [this]() {
+		m_seeking = false;
+		if (Input *in = ENGINE->inputByKey(m_key)) {
+			int64_t dur = obs_source_media_get_duration(in->source);
+			if (dur > 0)
+				ENGINE->mediaSeek(m_key, dur * m_seek->value() / 1000);
+		}
+	});
+	auto *ovLabel = new QLabel("OV", this);
+	ovLabel->setToolTip("Overlay channels");
 	ovLabel->setStyleSheet("color:#9aa1ab;font-size:10px;");
 	row2->addWidget(ovLabel);
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < kMaxOverlayChannels; i++) {
 		m_ov[i] = mk(row2, QString::number(i + 1), QStringLiteral("Toggle on overlay channel %1").arg(i + 1));
+		m_ov[i]->setObjectName("ovTileBtn");
 		connect(m_ov[i], &QPushButton::clicked, this, [this, i]() { ENGINE->overlayToggle(i, m_key); });
 	}
 	v->addLayout(row);
+	v->addWidget(m_transport);
 	v->addLayout(row2);
 
 	Input *in = ENGINE->inputByKey(key);
@@ -243,16 +388,38 @@ void InputTile::refresh()
 	m_title->setToolTip(in->title);
 	bool hasAudio = obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO;
 	m_audio->setVisible(hasAudio);
-	setProp(m_audio, "muted", ENGINE->isMuted(m_key));
-	m_audio->setText(ENGINE->isMuted(m_key) ? "Muted" : "Audio");
+	refreshAudio();
+	m_isMedia = isMediaInput(in);
+	m_transport->setVisible(m_isMedia);
 	QString t = in->typeId();
-	bool media = t == "ffmpeg_source" || t == "vlc_source";
-	m_loop->setVisible(media);
+	bool playlist = t == "vlc_source" || t.startsWith("slideshow");
+	m_prev->setVisible(playlist);
+	m_next->setVisible(playlist);
 	m_loop->setChecked(in->loop);
-	m_media->setVisible(media);
-	for (int i = 0; i < 4; i++)
+	m_media->setVisible(m_isMedia);
+	/* input-specific triggers */
+	int trig = 0;
+	for (int i = 0; i < TRIGGERS->count(); i++)
+		if (TRIGGERS->at(i)->input == m_key)
+			trig++;
+	if (trig)
+		m_title->setText(m_title->text() + QStringLiteral("  ⚡%1").arg(trig));
+	if (Calls::isCall(in))
+		m_title->setText(QStringLiteral("📞 ") + m_title->text());
+	m_title->setToolTip(trig ? QStringLiteral("%1\n%2 trigger(s) for this input").arg(in->title).arg(trig) : in->title);
+	for (int i = 0; i < kMaxOverlayChannels; i++)
 		m_ov[i]->setVisible(i < ENGINE->overlayChannelCount());
 	refreshTally();
+}
+
+void InputTile::refreshAudio()
+{
+	QString state = ENGINE->isMuted(m_key) ? "muted" : ENGINE->isAudible(m_key) ? "on" : "standby";
+	setProp(m_audio, "audio", state);
+	setProp(m_audio, "muted", state == "muted");
+	QString txt = state == "muted" ? "Muted" : "Audio";
+	if (m_audio->text() != txt)
+		m_audio->setText(txt);
 }
 
 void InputTile::refreshTally()
@@ -263,20 +430,34 @@ void InputTile::refreshTally()
 		tally = "ovl";
 	setProp(this, "tally", tally);
 	setProp(m_title, "dummy", tally); /* repolish child */
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < kMaxOverlayChannels; i++)
 		setProp(m_ov[i], "active", ENGINE->overlay(i).inputKey == m_key);
+	refreshAudio();
 }
 
 void InputTile::refreshMedia()
 {
-	if (!m_media->isVisible())
+	if (!m_isMedia)
 		return;
 	Input *in = ENGINE->inputByKey(m_key);
 	if (!in)
 		return;
+	obs_media_state st = obs_source_media_get_state(in->source);
+	setPlayIcon(m_play, st == OBS_MEDIA_STATE_PLAYING);
 	int64_t dur = obs_source_media_get_duration(in->source);
 	int64_t pos = obs_source_media_get_time(in->source);
-	m_media->setText(dur > 0 ? fmtTime(dur - pos) : QString());
+	QString left = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
+	if (m_media->text() != left)
+		m_media->setText(left);
+	if (!m_seeking) {
+		m_seek->setEnabled(dur > 0);
+		int v = dur > 0 ? (int)std::clamp<int64_t>(pos * 1000 / dur, 0, 1000) : 0;
+		if (m_seek->value() != v)
+			m_seek->setValue(v);
+		QString el = fmtTime(pos);
+		if (m_elapsed->text() != el)
+			m_elapsed->setText(el);
+	}
 }
 
 void InputTile::contextMenu(const QPoint &pos)
@@ -285,7 +466,16 @@ void InputTile::contextMenu(const QPoint &pos)
 	if (!in)
 		return;
 	QMenu m;
-	m.addAction("Input Settings / Layers…", [this]() { emit settingsRequested(m_key); });
+	if (Calls::isCall(ENGINE->inputByKey(m_key))) {
+		m.addAction("Call: invite link && return feed…", [this]() {
+			CallDialog dlg(m_key, window());
+			dlg.exec();
+		});
+		m.addSeparator();
+	}
+	m.addAction("Input Settings…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::General); });
+	m.addAction("Layers…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Layers); });
+	m.addAction("Triggers for this input…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Triggers); });
 	m.addAction("Source Properties…", [in]() { obs_frontend_open_source_properties(in->source); });
 	m.addAction("Filters (colour, chroma key, LUT…)…", [in]() { obs_frontend_open_source_filters(in->source); });
 	m.addAction("Rename…", [this, in]() {
@@ -370,6 +560,43 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	}
 	v->addLayout(busGrid);
 
+	/* headphones: hear this input pre-fader (even off air / muted), like routing to a bus */
+	m_hp = new QPushButton("🎧", this);
+	m_hp->setObjectName("hpBtn");
+	m_hp->setCheckable(true);
+	m_hp->setFocusPolicy(Qt::NoFocus);
+	m_hp->setToolTip("Headphones: listen to this input pre-fader (PFL), even when it's off air or muted. "
+			 "Several inputs and buses can be on at once.");
+	connect(m_hp, &QPushButton::clicked, this, [this](bool on) { AUDIOMON->setListening("input:" + m_key, on); });
+	v->addWidget(m_hp);
+
+	/* media: play / pause, restart and time left, right under the fader */
+	m_mediaRow = new QWidget(this);
+	auto *mr = new QVBoxLayout(m_mediaRow);
+	mr->setContentsMargins(0, 0, 0, 0);
+	mr->setSpacing(2);
+	m_time = new QLabel(m_mediaRow);
+	m_time->setAlignment(Qt::AlignCenter);
+	m_time->setStyleSheet("font-size:10px;color:#9aa1ab;font-family:monospace;");
+	auto *mb = new QHBoxLayout();
+	mb->setSpacing(2);
+	m_play = new QPushButton(m_mediaRow);
+	setPlayIcon(m_play, false);
+	m_play->setObjectName("mediaBtn");
+	m_play->setFocusPolicy(Qt::NoFocus);
+	m_play->setToolTip("Play / pause");
+	auto *restart = new QPushButton("⟲", m_mediaRow);
+	restart->setObjectName("mediaBtn");
+	restart->setFocusPolicy(Qt::NoFocus);
+	restart->setToolTip("Restart from the beginning");
+	connect(m_play, &QPushButton::clicked, this, [this]() { ENGINE->mediaPlayPause(m_key); });
+	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
+	mb->addWidget(m_play);
+	mb->addWidget(restart);
+	mr->addWidget(m_time);
+	mr->addLayout(mb);
+	v->insertWidget(1, m_mediaRow);
+
 	if (Input *in = ENGINE->inputByKey(key))
 		m_meter->setLevels(in->levels);
 
@@ -394,7 +621,31 @@ void MixerStrip::refresh()
 	m_afv->setChecked(!in->audioAlwaysOn);
 	for (int b = 0; b < kAudioBuses; b++)
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
+	m_mediaRow->setVisible(isMediaInput(in));
 	m_updating = false;
+	refreshListen();
+	refreshMedia();
+}
+
+void MixerStrip::refreshListen()
+{
+	m_hp->setChecked(AUDIOMON->isListening("input:" + m_key));
+}
+
+void MixerStrip::refreshMedia()
+{
+	if (m_mediaRow->isHidden())
+		return;
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	obs_media_state st = obs_source_media_get_state(in->source);
+	setPlayIcon(m_play, st == OBS_MEDIA_STATE_PLAYING);
+	int64_t dur = obs_source_media_get_duration(in->source);
+	int64_t pos = obs_source_media_get_time(in->source);
+	QString t = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
+	if (m_time->text() != t)
+		m_time->setText(t);
 }
 
 void MixerStrip::tick()
@@ -563,6 +814,25 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 				if (ok)
 					ENGINE->setOverlayEffect(ch, ENGINE->overlay(ch).type, ms);
 			});
+			QMenu *pos = m.addMenu(o.pip ? "Position: PIP" : "Position: Fullscreen");
+			{
+				QAction *a = pos->addAction("Fullscreen", [ch]() { ENGINE->setOverlayFullscreen(ch); });
+				a->setCheckable(true);
+				a->setChecked(!o.pip);
+				pos->addSeparator();
+				for (int i = 0; i < kOverlayPresetCount; i++) {
+					const OverlayPreset &pr = kOverlayPresets[i];
+					QAction *b = pos->addAction(QString("PIP - ") + pr.name, [ch, i]() {
+						const OverlayPreset &q = kOverlayPresets[i];
+						ENGINE->setOverlayPosition(ch, true, q.x, q.y, q.w, q.h);
+					});
+					b->setCheckable(true);
+					b->setChecked(o.pip && qFuzzyCompare(o.x + 1, pr.x + 1) && qFuzzyCompare(o.y + 1, pr.y + 1) &&
+						      qFuzzyCompare(o.w + 1, pr.w + 1) && qFuzzyCompare(o.h + 1, pr.h + 1));
+				}
+				pos->addSeparator();
+				pos->addAction("Custom PIP box…", [this, ch]() { editOverlayPosition(ch); });
+			}
 			m.addAction("Take out", [ch]() { ENGINE->overlayOut(ch); });
 			m.exec(m_ovBtn[ch]->mapToGlobal(p));
 		});
@@ -605,6 +875,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		m_masterMeter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 		mv->addWidget(ml);
 		mv->addWidget(m_masterMeter, 1);
+		m_busHp[0] = new QPushButton("🎧", master);
 		m_mixerLayout->addWidget(master);
 		m_busMeters[0] = m_masterMeter;
 
@@ -625,15 +896,27 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busMeters[b]->setLevels(ENGINE->busLevels(b));
 			m_busMeters[b]->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 			m_busMeters[b]->setToolTip(OpenMixEngine::busLongName(b) + QStringLiteral(" (OBS track %1)").arg(b + 1));
-			auto *name = new QLabel(OpenMixEngine::busName(b), buses);
-			name->setAlignment(Qt::AlignCenter);
-			name->setStyleSheet("font-size:10px;");
-			col->addWidget(m_busMeters[b], 1);
-			col->addWidget(name);
+			/* the bus letter is its headphone button */
+			m_busHp[b] = new QPushButton(OpenMixEngine::busName(b), buses);
+			m_busHp[b]->setFixedWidth(22);
+			col->addWidget(m_busMeters[b], 1, Qt::AlignHCenter);
+			col->addWidget(m_busHp[b]);
 			bh->addLayout(col);
 		}
 		bv->addLayout(bh, 1);
 		m_mixerLayout->addWidget(buses);
+		for (int b = 0; b < kAudioBuses; b++) {
+			QPushButton *hp = m_busHp[b];
+			hp->setObjectName("hpBtn");
+			hp->setCheckable(true);
+			hp->setFocusPolicy(Qt::NoFocus);
+			hp->setToolTip(QStringLiteral("Headphones: listen to %1 exactly as it is sent")
+					       .arg(OpenMixEngine::busLongName(b)));
+			connect(hp, &QPushButton::clicked, this,
+				[b](bool on) { AUDIOMON->setListening(QStringLiteral("bus:%1").arg(b), on); });
+		}
+		m_busHp[0]->parentWidget()->layout()->addWidget(m_busHp[0]);
+		connect(AUDIOMON, &AudioMonitor::changed, this, &OpenMixWindow::refreshListen);
 	}
 	m_mixerLayout->addStretch(1);
 	mixerScroll->setWidget(m_mixerContainer);
@@ -651,6 +934,10 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	buildMenus();
 
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &OpenMixWindow::rebuildInputs);
+	connect(TRIGGERS, &TriggerManager::triggersChanged, this, [this]() { /* ⚡ badges */
+		for (auto *t : m_tiles)
+			t->refresh();
+	});
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &OpenMixWindow::refreshTally);
 	connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, this, &OpenMixWindow::refreshTransitions);
 	connect(ENGINE, &OpenMixEngine::inputUpdated, this, [this](const QString &key) {
@@ -982,6 +1269,12 @@ void OpenMixWindow::refreshTally()
 	m_ftb->setChecked(ENGINE->isFadedToBlack());
 }
 
+void OpenMixWindow::editOverlayPosition(int ch)
+{
+	OverlayPositionDialog dlg(ch, this);
+	dlg.exec();
+}
+
 void OpenMixWindow::refreshTransitions()
 {
 	for (int i = 0; i < kTransitionButtons; i++) {
@@ -1012,6 +1305,15 @@ void OpenMixWindow::refreshStatus()
 	m_extBtn->setText(n ? QStringLiteral("External %1/%2").arg(active).arg(n) : QStringLiteral("External"));
 }
 
+void OpenMixWindow::refreshListen()
+{
+	for (int b = 0; b < kAudioBuses; b++)
+		if (m_busHp[b])
+			m_busHp[b]->setChecked(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)));
+	for (auto *s : m_strips)
+		s->refreshListen();
+}
+
 void OpenMixWindow::tick()
 {
 	for (auto *m : m_busMeters)
@@ -1019,9 +1321,14 @@ void OpenMixWindow::tick()
 			m->tick();
 	for (auto *s : m_strips)
 		s->tick();
-	if (++m_tickCount % 10 == 0) {
+	++m_tickCount;
+	if (m_tickCount % 6 == 0) { /* media position / play state, 5x a second */
 		for (auto *t : m_tiles)
 			t->refreshMedia();
+		for (auto *s : m_strips)
+			s->refreshMedia();
+	}
+	if (m_tickCount % 10 == 0) {
 		refreshStatus();
 		double fps = obs_get_active_fps();
 		double renderMs = obs_get_average_frame_time_ns() / 1000000.0;
@@ -1049,9 +1356,9 @@ void OpenMixWindow::showAddInput()
 	dlg.exec();
 }
 
-void OpenMixWindow::showInputSettings(const QString &key)
+void OpenMixWindow::showInputSettings(const QString &key, int page)
 {
-	auto *dlg = new InputSettingsDialog(key, this);
+	auto *dlg = new InputSettingsDialog(key, this, page);
 	dlg->setAttribute(Qt::WA_DeleteOnClose);
 	dlg->show();
 }

@@ -60,7 +60,7 @@ public:
 	void refreshMedia();
 
 signals:
-	void settingsRequested(const QString &key);
+	void settingsRequested(const QString &key, int page = 0);
 
 private:
 	void contextMenu(const QPoint &pos);
@@ -68,9 +68,20 @@ private:
 	QLabel *m_title;
 	QLabel *m_media;
 	OMDisplay *m_display;
-	QPushButton *m_ov[4];
+	QPushButton *m_ov[kMaxOverlayChannels];
 	QPushButton *m_audio;
 	QPushButton *m_loop;
+	/* media transport */
+	QWidget *m_transport;
+	QPushButton *m_play;
+	QPushButton *m_prev, *m_next;
+	class QSlider *m_seek;
+	QLabel *m_elapsed;
+	bool m_seeking = false;
+	bool m_isMedia = false;
+
+public:
+	void refreshAudio(); /* green when the audio is going out */
 };
 
 /* one strip in the audio mixer */
@@ -90,7 +101,15 @@ private:
 	QPushButton *m_mute;
 	QPushButton *m_afv;
 	QPushButton *m_bus[kAudioBuses];
+	QPushButton *m_hp;        /* headphones (pre-fader listen) */
+	QWidget *m_mediaRow;      /* media inputs: play/pause, restart, time */
+	QPushButton *m_play;
+	QLabel *m_time;
 	bool m_updating = false;
+
+public:
+	void refreshListen();
+	void refreshMedia();
 };
 
 /* fullscreen / windowed output of any feed (multiview, program...) */
@@ -123,8 +142,9 @@ public:
 
 public slots:
 	void showAddInput();
-	void showInputSettings(const QString &key);
+	void showInputSettings(const QString &key, int page = 0);
 	void showOutputs();
+	void editOverlayPosition(int ch);
 	void showTriggers();
 	void showShortcuts();
 	void showSettings();
@@ -165,6 +185,8 @@ private:
 	QVector<MixerStrip *> m_strips;
 	LevelMeter *m_masterMeter;
 	LevelMeter *m_busMeters[kAudioBuses] = {};
+	QPushButton *m_busHp[kAudioBuses] = {}; /* headphones: listen to Master / bus */
+	void refreshListen();
 	QPushButton *m_multiBtn = nullptr;
 
 	QPushButton *m_recBtn, *m_streamBtn, *m_extBtn, *m_vcamBtn;

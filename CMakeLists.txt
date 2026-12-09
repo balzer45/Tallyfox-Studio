@@ -43,6 +43,8 @@ target_sources(
   PRIVATE
     src/plugin-main.cpp
     src/engine.cpp
+    src/calls.cpp
+    src/calls.hpp
     src/engine.hpp
     src/functions.cpp
     src/functions.hpp
@@ -68,6 +70,8 @@ target_sources(
     src/ui/monitor-window.cpp
     src/ui/monitor-window.hpp
     src/ui/flow-layout.hpp
+    src/ui/box-canvas.cpp
+    src/ui/box-canvas.hpp
 )
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE plugin-support)

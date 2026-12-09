@@ -426,6 +426,14 @@ QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
 		proto = "rtmp";
 	if (keyOut)
 		keyOut->clear();
+	if (proto == "whip") {
+		/* WebRTC (OBS 30+): an https endpoint plus a bearer token */
+		if (!server.contains("://"))
+			server = "https://" + server;
+		if (keyOut)
+			*keyOut = QString::fromUtf8(obs_data_get_string(s, "key")).trimmed();
+		return server;
+	}
 	if (proto == "rtmp" || proto == "rtmps") {
 		if (!server.contains("://"))
 			server = proto + "://" + server;
@@ -987,12 +995,22 @@ bool ExternalOutputManager::start(const QString &id)
 	else if (o->kind == "record")
 		type = "ffmpeg_muxer";
 	else if (o->kind == "stream")
-		type = (proto == "srt" || proto == "rist") ? "ffmpeg_mpegts_muxer" : "rtmp_output";
+		type = (proto == "srt" || proto == "rist") ? "ffmpeg_mpegts_muxer"
+		       : proto == "whip"                   ? "whip_output"
+							   : "rtmp_output";
+
+	if (o->kind == "stream" && proto == "whip") {
+		/* WebRTC needs Opus audio and no B-frames */
+		obs_data_set_string(o->settings, "aenc", "ffmpeg_opus");
+		obs_data_set_int(o->settings, "bframes", 0);
+	}
 
 	if (!outputTypeExists(type)) {
 		fail(o, o->kind == "ndi"        ? "NDI output not available - install the DistroAV plugin."
 			: o->kind == "decklink" ? "DeckLink output not available - install Blackmagic Desktop Video."
-						: QStringLiteral("%1 is not available in this OBS build.").arg(type));
+						: QStringLiteral("%1 is not available in this OBS build%2.")
+							  .arg(type)
+							  .arg(proto == "whip" ? " (WHIP needs OBS 30 or newer)" : ""));
 		return false;
 	}
 
@@ -1065,7 +1083,10 @@ bool ExternalOutputManager::start(const QString &id)
 		obs_data_set_string(ss, "server", url.toUtf8().constData());
 		obs_data_set_string(ss, "key", key.toUtf8().constData());
 		obs_data_set_bool(ss, "use_auth", false);
-		OBSServiceAutoRelease svc = obs_service_create_private("rtmp_custom", name.constData(), ss);
+		if (proto == "whip")
+			obs_data_set_string(ss, "bearer_token", key.toUtf8().constData());
+		OBSServiceAutoRelease svc = obs_service_create_private(proto == "whip" ? "whip_custom" : "rtmp_custom",
+								       name.constData(), ss);
 		if (!svc) {
 			fail(o, "Could not create the stream service");
 			return false;

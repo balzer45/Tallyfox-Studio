@@ -3,6 +3,8 @@
  */
 #include "api-server.hpp"
 #include "engine.hpp"
+#include "audio-monitor.hpp"
+#include "triggers.hpp"
 #include "functions.hpp"
 #include "outputs.hpp"
 #include "plugin-support.h"
@@ -396,7 +398,7 @@ QString ApiServer::stateXml()
 		int64_t dur = obs_source_media_get_duration(in->source);
 		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
-				    "volume=\"%10\" balance=\"0\" solo=\"False\" audiobusses=\"%13\" "
+				    "volume=\"%10\" balance=\"0\" solo=\"%14\" audiobusses=\"%13\" "
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"0\">")
 			     .arg(in->key)
 			     .arg(i + 1)
@@ -410,7 +412,8 @@ QString ApiServer::stateXml()
 			     .arg(e->volumePercent(in->key), 0, 'f', 2)
 			     .arg(std::pow(10.0, in->levels->peakL.load() / 20.0), 0, 'f', 4)
 			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4)
-			     .arg(OpenMixEngine::busMaskString(in->audioBuses));
+			     .arg(OpenMixEngine::busMaskString(in->audioBuses))
+			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)));
 		x += esc(in->title);
 		for (int l = 0; l < kMaxLayers; l++) {
 			const InputLayer &L = in->layers[l];
@@ -428,8 +431,15 @@ QString ApiServer::stateXml()
 	x += "</inputs><overlays>";
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
 		int n = ch < e->overlayChannelCount() ? e->indexOf(e->overlay(ch).inputKey) + 1 : 0;
-		x += n > 0 ? QStringLiteral("<overlay number=\"%1\">%2</overlay>").arg(ch + 1).arg(n)
-			   : QStringLiteral("<overlay number=\"%1\" />").arg(ch + 1);
+		const OverlayChannel &oc = ENGINE->overlay(ch);
+		const QString pos = oc.pip ? QStringLiteral(" position=\"PIP\" x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\"")
+						     .arg(oc.x * 100, 0, 'f', 1)
+						     .arg(oc.y * 100, 0, 'f', 1)
+						     .arg(oc.w * 100, 0, 'f', 1)
+						     .arg(oc.h * 100, 0, 'f', 1)
+					   : QStringLiteral(" position=\"Fullscreen\"");
+		x += n > 0 ? QStringLiteral("<overlay number=\"%1\"%3>%2</overlay>").arg(ch + 1).arg(n).arg(pos)
+			   : QStringLiteral("<overlay number=\"%1\"%2 />").arg(ch + 1).arg(pos);
 	}
 	x += "</overlays>";
 	x += QStringLiteral("<preview>%1</preview><active>%2</active>")
@@ -483,9 +493,22 @@ QString ApiServer::stateXml()
 			     .arg(b == 0 ? QStringLiteral("master") : QStringLiteral("bus") + OpenMixEngine::busName(b))
 			     .arg(std::pow(10.0, lv->peakL.load() / 20.0), 0, 'f', 4)
 			     .arg(std::pow(10.0, lv->peakR.load() / 20.0), 0, 'f', 4)
-			     .arg(b == 0 ? QStringLiteral(" headphonesVolume=\"100\"") : QStringLiteral(" solo=\"False\""));
+			     .arg((b == 0 ? QStringLiteral(" headphonesVolume=\"%1\"").arg(std::lround(AUDIOMON->volume() * 100))
+					      : QString()) +
+				  QStringLiteral(" solo=\"%1\"").arg(boolStr(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)))));
 	}
 	x += "</audio>";
+	/* OpenMix extra (vMix clients ignore it): every trigger, for buttons and the web controller */
+	x += "<triggers>";
+	for (int i = 0; i < TRIGGERS->count(); i++) {
+		Trigger *t = TRIGGERS->at(i);
+		Input *tin = t->input.isEmpty() ? nullptr : ENGINE->inputByKey(t->input);
+		x += QStringLiteral("<trigger number=\"%1\" id=\"%2\" enabled=\"%3\" event=\"%4\" input=\"%5\">%6</trigger>")
+			     .arg(i + 1)
+			     .arg(esc(t->id), boolStr(t->enabled), esc(t->event),
+				  tin ? QString::number(ENGINE->indexOf(t->input) + 1) : QString(), esc(t->name));
+	}
+	x += "</triggers>";
 	x += "<dynamic>";
 	for (int i = 1; i <= 4; i++)
 		x += QStringLiteral("<value%1>%2</value%1>").arg(i).arg(esc(e->variable(QStringLiteral("DynamicValue%1").arg(i))));

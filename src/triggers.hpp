@@ -75,6 +75,8 @@ public:
 	Trigger *at(int i) { return (i >= 0 && i < count()) ? m_triggers[i].get() : nullptr; }
 	Trigger *byId(const QString &id);
 	Trigger *byName(const QString &name);
+	Trigger *resolve(const QString &ref); /* id, name or number (1-based) */
+	void setEnabled(const QString &id, bool on);
 
 	QString add(const Trigger &t);
 	void update(const QString &id, const Trigger &t);

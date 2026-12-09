@@ -7,6 +7,7 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <QPointer>
+#include <QSignalBlocker>
 #include <algorithm>
 
 /* ---------------------------------------------------------------- source type */
@@ -50,16 +51,21 @@ void AudioMonitor::destroyInstance()
 {
 	if (!s_instance)
 		return;
-	s_instance->shutdown();
 	delete s_instance;
 	s_instance = nullptr;
 }
 
-AudioMonitor::AudioMonitor() : m_levels(std::make_shared<AudioLevels>()) {}
+AudioMonitor::AudioMonitor() : m_levels(std::make_shared<AudioLevels>())
+{
+	m_levelTimer.setInterval(40);
+	connect(&m_levelTimer, &QTimer::timeout, this, &AudioMonitor::updateLevels);
+}
 
 AudioMonitor::~AudioMonitor()
 {
-	shutdown();
+	for (auto &l : m_listeners)
+		stop(l.get());
+	m_listeners.clear();
 }
 
 static void headphoneMeterCallback(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
@@ -72,81 +78,55 @@ static void headphoneMeterCallback(void *param, const float magnitude[MAX_AUDIO_
 	lv->magR = magnitude[1];
 }
 
-bool AudioMonitor::ensureSource()
+/* the headphone meter shows the loudest of everything being heard */
+void AudioMonitor::updateLevels()
 {
-	if (m_listen)
-		return true;
-
-	obs_audio_info ai = {};
-	if (obs_get_audio_info(&ai)) {
-		m_rate = ai.samples_per_sec;
-		m_speakers = ai.speakers;
+	float pl = -100.0f, pr = -100.0f, ml = -100.0f, mr = -100.0f;
+	for (auto &l : m_listeners) {
+		if (!l->source)
+			continue;
+		pl = std::max(pl, l->levels->peakL.load());
+		pr = std::max(pr, l->levels->peakR.load());
+		ml = std::max(ml, l->levels->magL.load());
+		mr = std::max(mr, l->levels->magR.load());
 	}
-	m_channels = (uint32_t)get_audio_channels(m_speakers);
-	if (m_channels == 0)
-		m_channels = 2;
-
-	OBSSourceAutoRelease src = obs_source_create_private("openmix_listen", "OpenMix Headphones", nullptr);
-	if (!src) {
-		blog(LOG_WARNING, "[OpenMix] could not create the headphone source");
-		return false;
-	}
-	obs_source_set_audio_mixers(src, 0); /* never in a mix, only on the monitoring device */
-	obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_ONLY);
-	obs_source_set_volume(src, m_volume);
-	obs_source_inc_active(src); /* the monitor only plays sources that are active */
-	m_listen = src.Get();
-
-	m_meter = obs_volmeter_create(OBS_FADER_LOG);
-	obs_volmeter_attach_source(m_meter, m_listen);
-	obs_volmeter_add_callback(m_meter, headphoneMeterCallback, m_levels.get());
-	return true;
+	m_levels->peakL = pl;
+	m_levels->peakR = pr;
+	m_levels->magL = ml;
+	m_levels->magR = mr;
+	if (m_listeners.empty())
+		m_levelTimer.stop();
 }
 
 /* ---------------------------------------------------------------- audio paths */
 
 void AudioMonitor::busAudio(void *param, size_t, struct audio_data *data)
 {
-	static_cast<AudioMonitor *>(param)->push(data);
+	push(static_cast<Listener *>(param), data);
 }
 
 void AudioMonitor::captureAudio(void *param, obs_source_t *, const struct audio_data *data, bool)
 {
 	/* pre-fader listen: heard even when the source is muted or off air */
-	static_cast<AudioMonitor *>(param)->push(data);
+	push(static_cast<Listener *>(param), data);
 }
 
-void AudioMonitor::push(const struct audio_data *data)
+void AudioMonitor::push(Listener *l, const struct audio_data *data)
 {
 	if (!data || !data->frames)
 		return;
-	std::lock_guard<std::mutex> lock(m_pushMutex);
-	if (!m_listen)
+	std::lock_guard<std::mutex> lock(l->pushMutex);
+	if (!l->source)
 		return;
-
 	obs_source_audio a = {};
-	for (uint32_t c = 0; c < m_channels && c < MAX_AV_PLANES; c++)
+	for (uint32_t c = 0; c < l->channels && c < MAX_AV_PLANES; c++)
 		a.data[c] = data->data[c];
 	a.frames = data->frames;
-	a.speakers = m_speakers;
+	a.speakers = l->speakers;
 	a.format = AUDIO_FORMAT_FLOAT_PLANAR;
-	a.samples_per_sec = m_rate;
+	a.samples_per_sec = l->rate;
 	a.timestamp = os_gettime_ns();
-	obs_source_output_audio(m_listen, &a);
-}
-
-void AudioMonitor::detach()
-{
-	if (m_bus >= 0) {
-		obs_remove_raw_audio_callback((size_t)m_bus, busAudio, this);
-		m_bus = -1;
-	}
-	if (m_captured) {
-		OBSSourceAutoRelease src = obs_weak_source_get_source(m_captured);
-		if (src)
-			obs_source_remove_audio_capture_callback(src, captureAudio, this);
-		m_captured = nullptr;
-	}
+	obs_source_output_audio(l->source, &a);
 }
 
 static OBSSource sourceForTarget(const QString &target)
@@ -162,78 +142,209 @@ static OBSSource sourceForTarget(const QString &target)
 	return OBSSource();
 }
 
+static bool targetExists(const QString &target)
+{
+	if (target.startsWith("bus:")) {
+		bool ok = false;
+		int bus = target.mid(4).toInt(&ok);
+		return ok && bus >= 0 && bus < kAudioBuses;
+	}
+	return sourceForTarget(target) != nullptr;
+}
+
+bool AudioMonitor::hook(Listener *l)
+{
+	if (l->target.startsWith("bus:")) {
+		int bus = l->target.mid(4).toInt();
+		obs_add_raw_audio_callback((size_t)bus, nullptr, busAudio, l);
+		l->bus = bus;
+		return true;
+	}
+	OBSSource src = sourceForTarget(l->target);
+	if (!src || !(obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO))
+		return false;
+	obs_source_add_audio_capture_callback(src, captureAudio, l);
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(src);
+	l->captured = weak.Get();
+	return true;
+}
+
+void AudioMonitor::unhook(Listener *l)
+{
+	/* both removals wait for a callback in progress, so l stays valid for them */
+	if (l->bus >= 0) {
+		obs_remove_raw_audio_callback((size_t)l->bus, busAudio, l);
+		l->bus = -1;
+	}
+	if (l->captured) {
+		OBSSourceAutoRelease src = obs_weak_source_get_source(l->captured);
+		if (src)
+			obs_source_remove_audio_capture_callback(src, captureAudio, l);
+		l->captured = nullptr;
+	}
+}
+
+bool AudioMonitor::start(Listener *l)
+{
+	if (!l->source) {
+		obs_audio_info ai = {};
+		if (obs_get_audio_info(&ai)) {
+			l->rate = ai.samples_per_sec;
+			l->speakers = ai.speakers;
+		}
+		l->channels = (uint32_t)get_audio_channels(l->speakers);
+		if (l->channels == 0)
+			l->channels = 2;
+		OBSSourceAutoRelease src = obs_source_create_private("openmix_listen", "OpenMix Headphones", nullptr);
+		if (!src) {
+			blog(LOG_WARNING, "[OpenMix] could not create a headphone source");
+			return false;
+		}
+		obs_source_set_audio_mixers(src, 0); /* never in a mix, only on the monitoring device */
+		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_ONLY);
+		obs_source_set_volume(src, m_volume);
+		obs_source_inc_active(src); /* the monitor only plays sources that are active */
+		l->meter = obs_volmeter_create(OBS_FADER_LOG);
+		obs_volmeter_attach_source(l->meter, src);
+		obs_volmeter_add_callback(l->meter, headphoneMeterCallback, l->levels.get());
+		std::lock_guard<std::mutex> lock(l->pushMutex);
+		l->source = src.Get();
+	}
+	hook(l);
+	m_levelTimer.start();
+	return true;
+}
+
+void AudioMonitor::stop(Listener *l)
+{
+	unhook(l);
+	OBSSource src;
+	{
+		std::lock_guard<std::mutex> lock(l->pushMutex);
+		src = l->source;
+		l->source = nullptr;
+	}
+	if (l->meter) {
+		obs_volmeter_remove_callback(l->meter, headphoneMeterCallback, l->levels.get());
+		obs_volmeter_detach_source(l->meter);
+		obs_volmeter_destroy(l->meter);
+		l->meter = nullptr;
+	}
+	if (src)
+		obs_source_dec_active(src);
+	l->levels->peakL = l->levels->peakR = l->levels->magL = l->levels->magR = -100.0f;
+}
+
+AudioMonitor::Listener *AudioMonitor::find(const QString &target) const
+{
+	for (auto &l : m_listeners)
+		if (l->target == target)
+			return l.get();
+	return nullptr;
+}
+
+/* ---------------------------------------------------------------- choosing */
+
+void AudioMonitor::setListening(const QString &target, bool on)
+{
+	m_running = true;
+	Listener *l = find(target);
+	if (on && !l && !target.isEmpty() && targetExists(target)) {
+		auto nl = std::make_unique<Listener>();
+		nl->target = target;
+		nl->levels = std::make_shared<AudioLevels>();
+		start(nl.get());
+		m_listeners.push_back(std::move(nl));
+	} else if (!on && l) {
+		stop(l);
+		for (size_t i = 0; i < m_listeners.size(); i++)
+			if (m_listeners[i].get() == l) {
+				m_listeners.erase(m_listeners.begin() + (std::ptrdiff_t)i);
+				break;
+			}
+	} else {
+		return;
+	}
+	if (m_listeners.empty())
+		m_levels->peakL = m_levels->peakR = m_levels->magL = m_levels->magR = -100.0f;
+	emit changed();
+}
+
 void AudioMonitor::listen(const QString &target)
 {
-	detach();
-	m_target.clear();
-
-	if (!target.isEmpty() && ensureSource()) {
-		if (target.startsWith("bus:")) {
-			bool ok = false;
-			int bus = target.mid(4).toInt(&ok);
-			if (ok && bus >= 0 && bus < MAX_AUDIO_MIXES) {
-				obs_add_raw_audio_callback((size_t)bus, nullptr, busAudio, this);
-				m_bus = bus;
-				m_target = target;
-			}
-		} else {
-			OBSSource src = sourceForTarget(target);
-			if (src && (obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO)) {
-				obs_source_add_audio_capture_callback(src, captureAudio, this);
-				OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(src);
-				m_captured = weak.Get();
-				m_target = target;
-			} else if (src) {
-				/* no audio: remember the choice so it comes back if the source gets audio later */
-				m_target = target;
-			}
-		}
-	}
-
-	if (m_target.isEmpty()) {
+	bool had = find(target) != nullptr;
+	QStringList others = targets();
+	others.removeAll(target);
+	const QSignalBlocker block(this);
+	for (const QString &t : others)
+		setListening(t, false);
+	if (!target.isEmpty() && !had)
+		setListening(target, true);
+	m_running = true;
+	if (m_listeners.empty())
 		m_levels->peakL = m_levels->peakR = m_levels->magL = m_levels->magR = -100.0f;
-	}
-	emit changed();
+	QMetaObject::invokeMethod(this, [this]() { emit changed(); }, Qt::QueuedConnection);
 }
 
 void AudioMonitor::toggle(const QString &target)
 {
-	listen(isListening(target) ? QString() : target);
+	setListening(target, !isListening(target));
+}
+
+void AudioMonitor::off()
+{
+	listen(QString());
+}
+
+QStringList AudioMonitor::targets() const
+{
+	QStringList list;
+	for (auto &l : m_listeners)
+		list << l->target;
+	return list;
+}
+
+bool AudioMonitor::isListening(const QString &target) const
+{
+	return !target.isEmpty() && find(target) != nullptr;
 }
 
 void AudioMonitor::reapply()
 {
-	if (m_target.isEmpty())
+	if (!m_running)
 		return;
-	if (m_target.startsWith("bus:")) {
-		if (m_bus >= 0)
-			return;
-	} else {
-		/* only re-attach if the input's source was replaced, removed or came back */
-		OBSSource src = sourceForTarget(m_target);
-		OBSSourceAutoRelease cur = m_captured ? obs_weak_source_get_source(m_captured) : nullptr;
-		if (src && cur && cur.Get() == src.Get())
-			return;
+	bool changedAny = false;
+	for (size_t i = 0; i < m_listeners.size();) {
+		Listener *l = m_listeners[i].get();
+		if (l->target.startsWith("bus:")) {
+			i++;
+			continue;
+		}
+		OBSSource src = sourceForTarget(l->target);
+		if (!src) {
+			/* the input or source was removed */
+			stop(l);
+			m_listeners.erase(m_listeners.begin() + (std::ptrdiff_t)i);
+			changedAny = true;
+			continue;
+		}
+		OBSSourceAutoRelease cur = l->captured ? obs_weak_source_get_source(l->captured) : nullptr;
+		if (!cur || cur.Get() != src.Get()) {
+			/* the input's source was replaced, or got audio */
+			unhook(l);
+			hook(l);
+		}
+		i++;
 	}
-	listen(m_target);
+	if (changedAny)
+		emit changed();
 }
 
 void AudioMonitor::shutdown()
 {
-	detach();
-	{
-		std::lock_guard<std::mutex> lock(m_pushMutex);
-		if (m_meter) {
-			obs_volmeter_remove_callback(m_meter, headphoneMeterCallback, m_levels.get());
-			obs_volmeter_detach_source(m_meter);
-			obs_volmeter_destroy(m_meter);
-			m_meter = nullptr;
-		}
-		if (m_listen) {
-			obs_source_dec_active(m_listen);
-			m_listen = nullptr;
-		}
-	}
+	for (auto &l : m_listeners)
+		stop(l.get());
+	m_running = false;
 	m_levels->peakL = m_levels->peakR = m_levels->magL = m_levels->magR = -100.0f;
 }
 
@@ -262,7 +373,14 @@ QString AudioMonitor::describe(const QString &target)
 
 QString AudioMonitor::describe() const
 {
-	return describe(m_target);
+	if (m_listeners.empty())
+		return QStringLiteral("Off");
+	if (m_listeners.size() == 1)
+		return describe(m_listeners[0]->target);
+	QStringList names;
+	for (auto &l : m_listeners)
+		names << describe(l->target).remove(" (PFL)");
+	return QStringLiteral("%1 sources: %2").arg(m_listeners.size()).arg(names.join(", "));
 }
 
 /* ---------------------------------------------------------------- level / device */
@@ -270,8 +388,9 @@ QString AudioMonitor::describe() const
 void AudioMonitor::setVolume(float mul)
 {
 	m_volume = std::clamp(mul, 0.0f, 1.0f);
-	if (m_listen)
-		obs_source_set_volume(m_listen, m_volume);
+	for (auto &l : m_listeners)
+		if (l->source)
+			obs_source_set_volume(l->source, m_volume);
 	emit changed();
 }
 
@@ -315,7 +434,13 @@ QString AudioMonitor::deviceName() const
 
 void AudioMonitor::save(obs_data_t *data) const
 {
-	obs_data_set_string(data, "listen", m_target.toUtf8().constData());
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	for (const QString &t : targets()) {
+		OBSDataAutoRelease item = obs_data_create();
+		obs_data_set_string(item, "target", t.toUtf8().constData());
+		obs_data_array_push_back(arr, item);
+	}
+	obs_data_set_array(data, "listening", arr);
 	obs_data_set_double(data, "volume", m_volume);
 	obs_data_set_string(data, "device_name", m_devName.toUtf8().constData());
 	obs_data_set_string(data, "device_id", m_devId.toUtf8().constData());
@@ -335,7 +460,25 @@ void AudioMonitor::load(obs_data_t *data)
 				break;
 			}
 	}
-	if (m_listen)
-		obs_source_set_volume(m_listen, m_volume);
-	listen(QString::fromUtf8(obs_data_get_string(data, "listen")));
+	QStringList wanted;
+	OBSDataArrayAutoRelease arr = obs_data_get_array(data, "listening");
+	for (size_t i = 0; i < obs_data_array_count(arr); i++) {
+		OBSDataAutoRelease item = obs_data_array_item(arr, i);
+		wanted << QString::fromUtf8(obs_data_get_string(item, "target"));
+	}
+	QString old = QString::fromUtf8(obs_data_get_string(data, "listen")); /* before several */
+	if (!old.isEmpty() && !wanted.contains(old))
+		wanted << old;
+
+	/* start over: the previous scene collection's listeners were stopped by shutdown() */
+	{
+		const QSignalBlocker block(this);
+		for (auto &l : m_listeners)
+			stop(l.get());
+		m_listeners.clear();
+		for (const QString &t : wanted)
+			setListening(t, true);
+	}
+	m_running = true;
+	emit changed();
 }

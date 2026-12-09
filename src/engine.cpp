@@ -26,6 +26,20 @@
 static OpenMixEngine *g_engine = nullptr;
 static const char *kMasterName = "OpenMix Program";
 
+const OverlayPreset kOverlayPresets[] = {
+	{"TopRight", "Top right", 0.66, 0.04, 0.30, 0.30},
+	{"TopLeft", "Top left", 0.04, 0.04, 0.30, 0.30},
+	{"BottomRight", "Bottom right", 0.66, 0.66, 0.30, 0.30},
+	{"BottomLeft", "Bottom left", 0.04, 0.66, 0.30, 0.30},
+	{"Center", "Centre (half size)", 0.25, 0.25, 0.50, 0.50},
+	{"LeftHalf", "Left half", 0.0, 0.0, 0.50, 1.0},
+	{"RightHalf", "Right half", 0.50, 0.0, 0.50, 1.0},
+	{"LowerThird", "Lower third strip", 0.0, 0.67, 1.0, 0.33},
+	{"SmallTopRight", "Small top right", 0.78, 0.04, 0.18, 0.18},
+	{"LargeRight", "Large right (2/3)", 0.33, 0.0, 0.67, 0.67},
+};
+const int kOverlayPresetCount = (int)(sizeof(kOverlayPresets) / sizeof(kOverlayPresets[0]));
+
 OpenMixEngine *OpenMixEngine::instance()
 {
 	if (!g_engine)
@@ -282,6 +296,8 @@ void OpenMixEngine::rebuildOverlaySource(int ch)
 	}
 	obs_sceneitem_set_visible(o.item, ch < m_overlayCount);
 	obs_sceneitem_set_visible(o.ovItem, ch < m_overlayCount);
+	applyOverlayTransform(o.item, ch);
+	applyOverlayTransform(o.ovItem, ch);
 	o.source = tr.Get();
 	if (m_initialized)
 		rebuildCustomMixes();
@@ -346,7 +362,7 @@ void OpenMixEngine::populateCustomMix(CustomMix &mix)
 
 	for (int ch = 0; ch < m_overlayCount; ch++)
 		if ((mix.mask & (1u << ch)) && m_overlays[ch].source)
-			obs_scene_add(mix.scene, m_overlays[ch].source);
+			applyOverlayTransform(obs_scene_add(mix.scene, m_overlays[ch].source), ch);
 
 	if (mix.base == "program" && m_ftbTransition)
 		obs_scene_add(mix.scene, m_ftbTransition);
@@ -739,6 +755,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		dup->layers[l].h = in->layers[l].h;
 		applyLayer(dup, l);
 	}
+	emit inputDuplicated(key, newKey);
 	return newKey;
 }
 
@@ -1110,6 +1127,87 @@ void OpenMixEngine::setOverlayChannelCount(int count)
 	emit transitionSettingsChanged();
 }
 
+void OpenMixEngine::applyOverlayTransform(obs_sceneitem_t *item, int ch)
+{
+	if (!item)
+		return;
+	const OverlayChannel &o = m_overlays[ch];
+	obs_sceneitem_defer_update_begin(item);
+	if (!o.pip) {
+		vec2 p = {0.0f, 0.0f}, sc = {1.0f, 1.0f};
+		obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
+		obs_sceneitem_set_pos(item, &p);
+		obs_sceneitem_set_scale(item, &sc);
+	} else {
+		uint32_t cx, cy;
+		canvasSize(cx, cy);
+		vec2 p = {(float)(o.x * cx), (float)(o.y * cy)};
+		vec2 b = {(float)(o.w * cx), (float)(o.h * cy)};
+		obs_sceneitem_set_alignment(item, OBS_ALIGN_TOP | OBS_ALIGN_LEFT);
+		obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+		obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+		obs_sceneitem_set_bounds(item, &b);
+		obs_sceneitem_set_pos(item, &p);
+	}
+	obs_sceneitem_defer_update_end(item);
+}
+
+void OpenMixEngine::setOverlayPosition(int ch, bool pip, double x, double y, double w, double h)
+{
+	if (ch < 0 || ch >= kMaxOverlayChannels)
+		return;
+	OverlayChannel &o = m_overlays[ch];
+	o.pip = pip;
+	o.w = std::clamp(w, 0.02, 1.0);
+	o.h = std::clamp(h, 0.02, 1.0);
+	o.x = std::clamp(x, -0.5, 1.0);
+	o.y = std::clamp(y, -0.5, 1.0);
+	applyOverlayTransform(o.item, ch);
+	applyOverlayTransform(o.ovItem, ch);
+	rebuildCustomMixes();
+	emit transitionSettingsChanged();
+}
+
+bool OpenMixEngine::setOverlayPositionByName(int ch, const QString &value)
+{
+	const QString v = value.trimmed();
+	if (v.isEmpty() || v.compare("Fullscreen", Qt::CaseInsensitive) == 0 ||
+	    v.compare("Full", Qt::CaseInsensitive) == 0) {
+		setOverlayFullscreen(ch);
+		return true;
+	}
+	if (v.compare("PIP", Qt::CaseInsensitive) == 0) {
+		const OverlayChannel &o = m_overlays[ch];
+		setOverlayPosition(ch, true, o.x, o.y, o.w, o.h);
+		return true;
+	}
+	for (int i = 0; i < kOverlayPresetCount; i++) {
+		const OverlayPreset &p = kOverlayPresets[i];
+		if (v.compare(QLatin1String(p.id), Qt::CaseInsensitive) == 0) {
+			setOverlayPosition(ch, true, p.x, p.y, p.w, p.h);
+			return true;
+		}
+	}
+	const QStringList parts = v.split(',');
+	if (parts.size() != 4)
+		return false;
+	double n[4];
+	bool percent = false;
+	for (int i = 0; i < 4; i++) {
+		bool ok = false;
+		n[i] = parts[i].trimmed().remove('%').toDouble(&ok);
+		if (!ok)
+			return false;
+		if (n[i] > 1.0)
+			percent = true;
+	}
+	if (percent)
+		for (double &d : n)
+			d /= 100.0;
+	setOverlayPosition(ch, true, n[0], n[1], n[2], n[3]);
+	return true;
+}
+
 void OpenMixEngine::overlayIn(int ch, const QString &key)
 {
 	if (ch < 0 || ch >= m_overlayCount)
@@ -1462,6 +1560,24 @@ void OpenMixEngine::mediaPrevious(const QString &key)
 /* ------------------------------------------------------------------ */
 /* tally                                                              */
 
+bool OpenMixEngine::isAudible(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	if (!in || isMuted(key))
+		return false;
+	if (in->audioAlwaysOn)
+		return true;
+	auto live = [this](const QString &k) { return k == m_programKey || isOnOverlay(k); };
+	if (live(key))
+		return true;
+	for (auto &other : m_inputs) /* a layer of something live is heard too */
+		if (live(other->key))
+			for (const auto &l : other->layers)
+				if (l.inputKey == key && l.enabled)
+					return true;
+	return false;
+}
+
 bool OpenMixEngine::isOnOverlay(const QString &key) const
 {
 	for (int ch = 0; ch < m_overlayCount; ch++)
@@ -1682,10 +1798,16 @@ void OpenMixEngine::save(obs_data_t *data) const
 		OBSDataAutoRelease o = obs_data_create();
 		obs_data_set_string(o, "type", m_overlays[ch].type.toUtf8().constData());
 		obs_data_set_int(o, "duration", m_overlays[ch].durationMs);
+		obs_data_set_bool(o, "pip", m_overlays[ch].pip);
+		obs_data_set_double(o, "x", m_overlays[ch].x);
+		obs_data_set_double(o, "y", m_overlays[ch].y);
+		obs_data_set_double(o, "w", m_overlays[ch].w);
+		obs_data_set_double(o, "h", m_overlays[ch].h);
 		obs_data_array_push_back(ovs, o);
 	}
 	obs_data_set_array(data, "overlays", ovs);
 	obs_data_set_int(data, "overlay_count", m_overlayCount);
+	obs_data_set_int(data, "overlay_count_version", 2);
 	obs_data_set_int(data, "ftb_duration", m_ftbDurationMs);
 	obs_data_set_string(data, "preview", m_previewKey.toUtf8().constData());
 	obs_data_set_string(data, "program", m_programKey.toUtf8().constData());
@@ -1728,9 +1850,17 @@ void OpenMixEngine::load(obs_data_t *data)
 			m_overlays[ch].type = QString::fromUtf8(type);
 			rebuildOverlaySource(ch);
 		}
+		if (obs_data_has_user_value(o, "w"))
+			setOverlayPosition(ch, obs_data_get_bool(o, "pip"), obs_data_get_double(o, "x"),
+					   obs_data_get_double(o, "y"), obs_data_get_double(o, "w"),
+					   obs_data_get_double(o, "h"));
 	}
-	if (obs_data_has_user_value(data, "overlay_count"))
+	/* projects saved before all 8 channels were on by default come up with 8 once;
+	 * after that the saved choice is kept */
+	if (obs_data_has_user_value(data, "overlay_count") && obs_data_get_int(data, "overlay_count_version") >= 2)
 		setOverlayChannelCount((int)obs_data_get_int(data, "overlay_count"));
+	else
+		setOverlayChannelCount(kDefaultOverlayChannels);
 	if (obs_data_has_user_value(data, "ftb_duration"))
 		m_ftbDurationMs = (int)obs_data_get_int(data, "ftb_duration");
 

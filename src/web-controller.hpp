@@ -33,6 +33,8 @@ button.ftb.on{background:#000;border-color:var(--pgm);color:var(--pgm)}
 .inp .ov span.on{background:var(--ovl);border-color:var(--ovl);color:#111}
 h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);margin:0 0 6px}
 #msg{color:var(--mut);font-size:12px;margin-left:auto}
+.inp .ov span.hp{flex:0 0 26px}.inp .ov span.hp.on{background:#c98a12;border-color:#f0b43c;color:#111}
+button.trig.off{opacity:.45}button.trig small{display:block;color:var(--mut);font-weight:400;font-size:11px}
 </style></head><body>
 <header><h1>OpenMix</h1><span id="rec" class="pill">REC</span><span id="str" class="pill">LIVE</span><span id="ext" class="pill">EXT</span><span id="msg"></span></header>
 <main>
@@ -45,6 +47,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)
 <button class="big ftb" id="ftb" onclick="fn('FadeToBlack')">FTB</button>
 </div></section>
 <section><h2>Overlays</h2><div class="row" id="ovl"></div></section>
+<section><h2>Triggers</h2><div class="row" id="trig"></div></section>
 <section><h2>Inputs <span style="text-transform:none;letter-spacing:0">(tap = preview, double-tap = cut)</span></h2><div class="grid" id="inputs"></div></section>
 </main>
 <script>
@@ -63,14 +66,22 @@ function render(d){
   el.innerHTML='<div class="n">'+n+' · '+i.getAttribute('type')+'</div><div class="t"></div><div class="ov"></div>';
   el.querySelector('.t').textContent=i.getAttribute('title');
   const ov=el.querySelector('.ov');
-  for(let c=1;c<=4;c++){const s=document.createElement('span');s.textContent=c;if(ovs[c-1]===n)s.className='on';
+  for(let c=1;c<=ovs.length;c++){const s=document.createElement('span');s.textContent=c;if(ovs[c-1]===n)s.className='on';
    s.onclick=ev=>{ev.stopPropagation();fn('OverlayInput'+c,{Input:n})};ov.appendChild(s)}
+  const hp=document.createElement('span');hp.textContent='🎧';hp.title='Headphones';
+  hp.className='hp'+(i.getAttribute('solo')==='True'?' on':'');hp.onclick=ev=>{ev.stopPropagation();fn('Solo',{Input:n})};ov.appendChild(hp);
   el.onclick=()=>tap(n);box.appendChild(el)});
  const ob=document.getElementById('ovl');ob.innerHTML='';
- ovs.slice(0,4).forEach((v,ix)=>{const b=document.createElement('button');b.textContent='OVL '+(ix+1)+(v?' ('+v+')':'');
+ ovs.forEach((v,ix)=>{const b=document.createElement('button');b.textContent='OVL '+(ix+1)+(v?' ('+v+')':'');
   if(v)b.style.background='var(--ovl)',b.style.color='#111';b.onclick=()=>fn('OverlayInput'+(ix+1)+'Out');ob.appendChild(b)});
  d.querySelectorAll('transitions > transition').forEach(t=>{const b=document.getElementById('t'+t.getAttribute('number'));
   if(b)b.textContent=t.getAttribute('effect')+' '+t.getAttribute('duration')});
+ const tb=document.getElementById('trig');tb.innerHTML='';
+ d.querySelectorAll('triggers > trigger').forEach(t=>{const b=document.createElement('button');
+  b.className='trig'+(t.getAttribute('enabled')==='True'?'':' off');b.textContent=t.textContent;
+  const sm=document.createElement('small');sm.textContent='#'+t.getAttribute('number')+(t.getAttribute('input')?' · input '+t.getAttribute('input'):'');
+  b.appendChild(sm);b.onclick=()=>fn('FireTrigger',{Value:t.getAttribute('number')});tb.appendChild(b)});
+ tb.parentElement.style.display=tb.children.length?'':'none';
  document.getElementById('ftb').classList.toggle('on',txt(d,'fadeToBlack')==='True');
  document.getElementById('rec').classList.toggle('on',txt(d,'recording')==='True');
  document.getElementById('str').classList.toggle('on',txt(d,'streaming')==='True');

@@ -91,6 +91,29 @@ TriggerManager::TriggerManager()
 void TriggerManager::connectEngine()
 {
 	auto *e = ENGINE;
+	/* a duplicated input gets copies of its own triggers */
+	connect(e, &OpenMixEngine::inputDuplicated, this, [this](const QString &from, const QString &to) {
+		std::vector<Trigger> copies;
+		for (auto &t : m_triggers)
+			if (t->input == from) {
+				Trigger c;
+				c.name = t->name;
+				c.enabled = t->enabled;
+				c.event = t->event;
+				c.input = to;
+				c.param = t->param;
+				c.param2 = t->param2;
+				c.conditions = t->conditions;
+				c.actions = t->actions;
+				copies.push_back(c);
+			}
+		Input *in = ENGINE->inputByKey(to);
+		for (auto &c : copies) {
+			if (in)
+				c.name += " (" + in->title + ")";
+			add(c);
+		}
+	});
 	connect(e, &OpenMixEngine::transitionStarted, this, [this](const QString &in, const QString &out) {
 		if (!out.isEmpty())
 			dispatch("TransitionOut", out);
@@ -268,14 +291,34 @@ void TriggerManager::clear()
 	emit triggersChanged();
 }
 
+Trigger *TriggerManager::resolve(const QString &ref)
+{
+	QString r = ref.trimmed();
+	if (Trigger *t = byId(r))
+		return t;
+	if (Trigger *t = byName(r))
+		return t;
+	bool ok = false;
+	int n = r.toInt(&ok); /* number as shown in the Triggers list, 1-based */
+	return ok ? at(n - 1) : nullptr;
+}
+
+void TriggerManager::setEnabled(const QString &id, bool on)
+{
+	Trigger *t = byId(id);
+	if (!t || t->enabled == on)
+		return;
+	Trigger copy = *t;
+	copy.enabled = on;
+	update(id, copy);
+}
+
 bool TriggerManager::fire(const QString &idOrName, const QString &inputKey)
 {
-	Trigger *t = byId(idOrName);
-	if (!t)
-		t = byName(idOrName);
+	Trigger *t = resolve(idOrName);
 	if (!t || !t->enabled)
 		return false;
-	run(t, inputKey);
+	run(t, inputKey.isEmpty() ? t->input : inputKey);
 	return true;
 }
 

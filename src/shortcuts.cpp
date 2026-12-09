@@ -37,7 +37,7 @@ void ShortcutManager::loadDefaults()
 		m_list.append({QString::number(i), "PreviewInput", QString::number(i), "", ""});
 		m_list.append({QStringLiteral("Ctrl+%1").arg(i), "CutDirect", QString::number(i), "", ""});
 	}
-	for (int ch = 1; ch <= 4; ch++)
+	for (int ch = 1; ch <= kMaxOverlayChannels; ch++)
 		m_list.append({QStringLiteral("F%1").arg(ch), QStringLiteral("OverlayInput%1").arg(ch), "", "", ""});
 	m_list.append({"Ctrl+0", "OverlayInputAllOff", "", "", ""});
 	rebind();
@@ -158,7 +158,7 @@ void ShortcutManager::registerObsHotkeys()
 	g_hotkeyDefs.append({"OpenMix.FTB", "OpenMix: Fade to Black", "FadeToBlack", ""});
 	g_hotkeyDefs.append({"OpenMix.PreviewNext", "OpenMix: Preview next input", "PreviewInputNext", ""});
 	g_hotkeyDefs.append({"OpenMix.PreviewPrev", "OpenMix: Preview previous input", "PreviewInputPrevious", ""});
-	for (int ch = 1; ch <= kDefaultOverlayChannels; ch++)
+	for (int ch = 1; ch <= kMaxOverlayChannels; ch++)
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Overlay%1").arg(ch),
 				     QStringLiteral("OpenMix: Overlay %1 toggle (preview input)").arg(ch),
 				     QStringLiteral("OverlayInput%1").arg(ch), ""});
