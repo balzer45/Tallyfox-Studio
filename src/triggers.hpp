@@ -1,0 +1,114 @@
+/*
+ * OpenMix Studio - triggers
+ *
+ * A trigger is:   WHEN <event> [for input X]  IF <conditions>  DO <actions>
+ * Actions are any registered function (see functions.hpp) with an optional
+ * delay before each step, so a single trigger can run a whole sequence.
+ */
+#pragma once
+
+#include <obs.hpp>
+#include <QObject>
+#include <QString>
+#include <QVector>
+#include <QTimer>
+#include <QTime>
+#include <QHash>
+#include <memory>
+
+struct TriggerAction {
+	int delayMs = 0; /* wait this long before running the step */
+	QString function;
+	QString input; /* may be "$trigger" = the input that fired the trigger */
+	QString value;
+	QString duration;
+};
+
+struct TriggerCondition {
+	/* ProgramIs, ProgramIsNot, PreviewIs, PreviewIsNot, OverlayActive,
+	 * OverlayInactive, Streaming, NotStreaming, Recording, NotRecording,
+	 * VariableEquals, VariableNotEquals, TimeBetween */
+	QString type;
+	QString arg1;
+	QString arg2;
+};
+
+struct Trigger {
+	QString id;
+	QString name;
+	bool enabled = true;
+	/* see TriggerManager::eventTypes() */
+	QString event = "TransitionIn";
+	QString input;  /* input key filter, empty = any input */
+	QString param;  /* event parameter: seconds, HH:mm:ss, dB, channel, variable name ... */
+	QString param2; /* secondary parameter (e.g. hold time ms) */
+	QVector<TriggerCondition> conditions;
+	QVector<TriggerAction> actions;
+
+	/* runtime */
+	obs_hotkey_id hotkey = OBS_INVALID_HOTKEY_ID;
+	QTimer *timer = nullptr;
+	qint64 lastFiredMs = 0;
+	qint64 levelSinceMs = 0;
+	bool levelLatched = false;
+	OBSDataArray hotkeyData;
+};
+
+struct EventType {
+	QString id;
+	QString label;
+	bool usesInput;
+	QString paramHint;
+	QString param2Hint;
+};
+
+class TriggerManager : public QObject {
+	Q_OBJECT
+public:
+	static TriggerManager *instance();
+	static void destroyInstance();
+
+	static QVector<EventType> eventTypes();
+	static QStringList conditionTypes();
+
+	int count() const { return (int)m_triggers.size(); }
+	Trigger *at(int i) { return (i >= 0 && i < count()) ? m_triggers[i].get() : nullptr; }
+	Trigger *byId(const QString &id);
+	Trigger *byName(const QString &name);
+
+	QString add(const Trigger &t);
+	void update(const QString &id, const Trigger &t);
+	void remove(const QString &id);
+
+	/* fire a trigger manually (FireTrigger function, UI test button) */
+	bool fire(const QString &idOrName, const QString &inputKey = QString());
+
+	/* called by the plugin for frontend events */
+	void onFrontendEvent(int event);
+	void onStartup();
+
+	void save(obs_data_t *data) const;
+	void load(obs_data_t *data);
+	void clear();
+
+signals:
+	void triggersChanged();
+	void triggerFired(const QString &id, const QString &name);
+
+private:
+	TriggerManager();
+	void connectEngine();
+	void dispatch(const QString &event, const QString &inputKey, const QString &param = QString());
+	bool conditionsMet(const Trigger &t) const;
+	void run(Trigger *t, const QString &inputKey);
+	void arm(Trigger *t);
+	void disarm(Trigger *t);
+	void pollLevels();
+
+	std::vector<std::unique_ptr<Trigger>> m_triggers;
+	QTimer m_clock;      /* 1 s: time-of-day triggers */
+	QTimer m_levelPoll;  /* 50 ms: audio level triggers */
+	QTime m_lastClock;
+};
+
+#define TRIGGERS (TriggerManager::instance())

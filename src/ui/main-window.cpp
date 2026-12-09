@@ -1,0 +1,987 @@
+/*
+ * OpenMix Studio - main switcher window
+ */
+#include "main-window.hpp"
+#include "obs-display.hpp"
+#include "dialogs.hpp"
+#include "flow-layout.hpp"
+#include "../engine.hpp"
+#include "../functions.hpp"
+#include "../outputs.hpp"
+#include "../shortcuts.hpp"
+#include "../triggers.hpp"
+#include "../api-server.hpp"
+#include "../settings.hpp"
+
+#include <obs-frontend-api.h>
+#include <util/platform.h>
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QPainter>
+#include <QPushButton>
+#include <QToolButton>
+#include <QScrollArea>
+#include <QSlider>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QScreen>
+#include <QTime>
+#include <QKeyEvent>
+#include <QStatusBar>
+#include <cmath>
+
+static const char *kStyle = R"CSS(
+QMainWindow, QWidget#omRoot { background: #1e2024; }
+QWidget { color: #e3e5e8; font-size: 12px; }
+QMenuBar { background: #2a2d33; } QMenuBar::item:selected { background: #3b4048; }
+QMenu { background: #2a2d33; border: 1px solid #3b4048; } QMenu::item:selected { background: #3b82f6; }
+QLabel#paneTitle { font-weight: 600; font-size: 12px; padding: 4px 8px; background: #2a2d33; border-top-left-radius: 4px; border-top-right-radius: 4px; }
+QLabel#paneTitle[tally="pgm"] { background: #b3261e; }
+QLabel#paneTitle[tally="pvw"] { background: #1f7a35; }
+QPushButton { background: #33373e; border: 1px solid #454a52; border-radius: 4px; padding: 6px 10px; }
+QPushButton:hover { background: #3d424a; }
+QPushButton:pressed { background: #2a2d33; }
+QPushButton:checked { background: #3b82f6; border-color: #3b82f6; }
+QPushButton#cutBtn { font-weight: 700; font-size: 14px; min-height: 36px; }
+QPushButton#transBtn { font-weight: 600; min-height: 30px; background: #2f4f7a; border-color: #3b6aa8; }
+QPushButton#quickPlay { font-weight: 600; min-height: 30px; background: #1f5e33; border-color: #2e8b4a; }
+QPushButton#ftbBtn { font-weight: 700; min-height: 30px; }
+QPushButton#ftbBtn:checked { background: #000; color: #ff4d4d; border-color: #ff4d4d; }
+QPushButton#ovBtn { min-height: 26px; }
+QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; font-weight: 600; }
+QPushButton#barBtn { min-width: 84px; font-weight: 600; }
+QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
+QToolButton { background: #33373e; border: 1px solid #454a52; border-radius: 4px; padding: 3px; }
+QSpinBox, QDoubleSpinBox, QLineEdit, QComboBox, QPlainTextEdit, QKeySequenceEdit { background: #15171a; border: 1px solid #454a52; border-radius: 3px; padding: 3px; }
+QSlider#tbar::groove:vertical { background: #15171a; width: 10px; border-radius: 5px; }
+QSlider#tbar::handle:vertical { background: #c9ced6; height: 28px; margin: 0 -10px; border-radius: 4px; }
+QFrame#tile { background: #2a2d33; border: 2px solid #2a2d33; border-radius: 5px; }
+QFrame#tile[tally="pgm"] { border-color: #e5484d; }
+QFrame#tile[tally="pvw"] { border-color: #30a46c; }
+QFrame#tile[tally="ovl"] { border-color: #f59e0b; }
+QLabel#tileTitle { font-weight: 600; padding: 2px 4px; }
+QFrame#tile[tally="pgm"] QLabel#tileTitle { background: #b3261e; }
+QFrame#tile[tally="pvw"] QLabel#tileTitle { background: #1f7a35; }
+QFrame#tile[tally="ovl"] QLabel#tileTitle { background: #b45309; }
+QPushButton#tileBtn { padding: 2px 4px; min-width: 18px; font-size: 11px; }
+QPushButton#tileBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; }
+QPushButton#tileBtn[muted="true"] { background: #7a1f1f; border-color: #b3261e; }
+QFrame#strip { background: #25282e; border-radius: 4px; }
+QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
+QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
+QScrollArea { border: none; background: transparent; }
+QTableWidget, QListWidget, QTreeWidget { background: #15171a; alternate-background-color: #1b1e22; gridline-color: #33373e; border: 1px solid #33373e; }
+QHeaderView::section { background: #2a2d33; padding: 4px; border: none; border-right: 1px solid #3b4048; }
+QTabWidget::pane { border: 1px solid #33373e; } QTabBar::tab { background: #2a2d33; padding: 6px 12px; } QTabBar::tab:selected { background: #3b82f6; }
+QGroupBox { border: 1px solid #3b4048; border-radius: 4px; margin-top: 14px; padding-top: 6px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; color: #9aa1ab; }
+QStatusBar { background: #2a2d33; }
+)CSS";
+
+static void setProp(QWidget *w, const char *name, const QVariant &v)
+{
+	if (w->property(name) == v)
+		return;
+	w->setProperty(name, v);
+	w->style()->unpolish(w);
+	w->style()->polish(w);
+}
+
+static QString fmtTime(int64_t ms)
+{
+	if (ms < 0)
+		ms = 0;
+	int64_t s = ms / 1000;
+	return QStringLiteral("%1:%2").arg(s / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0'));
+}
+
+/* ------------------------------------------------------------------ */
+/* LevelMeter                                                         */
+
+LevelMeter::LevelMeter(QWidget *parent) : QWidget(parent)
+{
+	setMinimumWidth(10);
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+}
+
+void LevelMeter::tick()
+{
+	if (!m_levels)
+		return;
+	auto decay = [](float cur, float target) { return target > cur ? target : std::max(target, cur - 1.5f); };
+	m_l = decay(m_l, std::max(-60.0f, m_levels->peakL.load()));
+	m_r = decay(m_r, std::max(-60.0f, m_levels->peakR.load()));
+	if (m_l > m_holdL || m_r > m_holdR || ++m_holdTicks > 40) {
+		m_holdL = std::max(m_l, m_holdTicks > 40 ? m_l : m_holdL);
+		m_holdR = std::max(m_r, m_holdTicks > 40 ? m_r : m_holdR);
+		m_holdTicks = 0;
+	}
+	update();
+}
+
+void LevelMeter::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.fillRect(rect(), QColor(16, 17, 19));
+	int w = (width() - 1) / 2;
+	auto bar = [&](int x, float db, float hold) {
+		float f = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+		int h = (int)(f * height());
+		QLinearGradient g(0, height(), 0, 0);
+		g.setColorAt(0.0, QColor(48, 164, 108));
+		g.setColorAt(0.75, QColor(48, 164, 108));
+		g.setColorAt(0.85, QColor(245, 158, 11));
+		g.setColorAt(1.0, QColor(229, 72, 77));
+		p.fillRect(QRect(x, height() - h, w, h), g);
+		float hf = std::clamp((hold + 60.0f) / 60.0f, 0.0f, 1.0f);
+		int hy = height() - (int)(hf * height());
+		p.fillRect(QRect(x, hy, w, 2), QColor(220, 220, 220));
+	};
+	bar(0, m_l, m_holdL);
+	bar(w + 1, m_r, m_holdR);
+}
+
+/* ------------------------------------------------------------------ */
+/* InputTile                                                          */
+
+InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
+{
+	setObjectName("tile");
+	setFixedWidth(220);
+	auto *v = new QVBoxLayout(this);
+	v->setContentsMargins(2, 2, 2, 2);
+	v->setSpacing(2);
+
+	auto *head = new QHBoxLayout();
+	m_title = new QLabel(this);
+	m_title->setObjectName("tileTitle");
+	m_media = new QLabel(this);
+	m_media->setStyleSheet("color:#9aa1ab;font-size:10px;");
+	head->addWidget(m_title, 1);
+	head->addWidget(m_media);
+	v->addLayout(head);
+
+	m_display = new OMDisplay(this);
+	m_display->setFixedHeight(118);
+	v->addWidget(m_display);
+	connect(m_display, &OMDisplay::clicked, this, [this]() { ENGINE->setPreview(m_key); });
+	connect(m_display, &OMDisplay::doubleClicked, this, [this]() { emit settingsRequested(m_key); });
+	connect(m_display, &OMDisplay::rightClicked, this, [this](const QPoint &p) { contextMenu(p); });
+
+	auto *row = new QHBoxLayout();
+	row->setSpacing(2);
+	auto *row2 = new QHBoxLayout();
+	row2->setSpacing(2);
+	auto mk = [this](QHBoxLayout *r, const QString &txt, const QString &tip) {
+		auto *b = new QPushButton(txt, this);
+		b->setObjectName("tileBtn");
+		b->setToolTip(tip);
+		b->setFocusPolicy(Qt::NoFocus);
+		r->addWidget(b);
+		return b;
+	};
+	QPushButton *close = mk(row, "✕", "Remove input");
+	close->setFixedWidth(22);
+	connect(close, &QPushButton::clicked, this, [this]() {
+		Input *in = ENGINE->inputByKey(m_key);
+		if (!in)
+			return;
+		if (QMessageBox::question(this, "Remove input", "Remove input \"" + in->title + "\"?") ==
+		    QMessageBox::Yes)
+			ENGINE->removeInput(m_key);
+	});
+	QPushButton *qp = mk(row, "Quick Play", "Preview this input and run transition 1");
+	connect(qp, &QPushButton::clicked, this, [this]() { ENGINE->quickPlay(m_key); });
+	QPushButton *cut = mk(row, "Cut", "Cut this input straight to program");
+	connect(cut, &QPushButton::clicked, this, [this]() { ENGINE->cutDirect(m_key); });
+	m_loop = mk(row, "Loop", "Loop media");
+	m_loop->setCheckable(true);
+	connect(m_loop, &QPushButton::clicked, this,
+		[this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
+	m_audio = mk(row, "Audio", "Mute / unmute");
+	connect(m_audio, &QPushButton::clicked, this,
+		[this]() { ENGINE->setMuted(m_key, !ENGINE->isMuted(m_key)); });
+	auto *ovLabel = new QLabel("Overlay", this);
+	ovLabel->setStyleSheet("color:#9aa1ab;font-size:10px;");
+	row2->addWidget(ovLabel);
+	for (int i = 0; i < 4; i++) {
+		m_ov[i] = mk(row2, QString::number(i + 1), QStringLiteral("Toggle on overlay channel %1").arg(i + 1));
+		connect(m_ov[i], &QPushButton::clicked, this, [this, i]() { ENGINE->overlayToggle(i, m_key); });
+	}
+	v->addLayout(row);
+	v->addLayout(row2);
+
+	Input *in = ENGINE->inputByKey(key);
+	if (in)
+		m_display->setSource(in->sceneSource());
+	refresh();
+}
+
+void InputTile::refresh()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	int n = ENGINE->indexOf(m_key) + 1;
+	m_title->setText(QStringLiteral("%1  %2").arg(n).arg(in->title));
+	m_title->setToolTip(in->title);
+	bool hasAudio = obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO;
+	m_audio->setVisible(hasAudio);
+	setProp(m_audio, "muted", ENGINE->isMuted(m_key));
+	m_audio->setText(ENGINE->isMuted(m_key) ? "Muted" : "Audio");
+	QString t = in->typeId();
+	bool media = t == "ffmpeg_source" || t == "vlc_source";
+	m_loop->setVisible(media);
+	m_loop->setChecked(in->loop);
+	m_media->setVisible(media);
+	for (int i = 0; i < 4; i++)
+		m_ov[i]->setVisible(i < ENGINE->overlayChannelCount());
+	refreshTally();
+}
+
+void InputTile::refreshTally()
+{
+	Tally t = ENGINE->tallyOf(m_key);
+	QString tally = t == Tally::Program ? "pgm" : t == Tally::Preview ? "pvw" : "";
+	if (tally.isEmpty() && ENGINE->isOnOverlay(m_key))
+		tally = "ovl";
+	setProp(this, "tally", tally);
+	setProp(m_title, "dummy", tally); /* repolish child */
+	for (int i = 0; i < 4; i++)
+		setProp(m_ov[i], "active", ENGINE->overlay(i).inputKey == m_key);
+}
+
+void InputTile::refreshMedia()
+{
+	if (!m_media->isVisible())
+		return;
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	int64_t dur = obs_source_media_get_duration(in->source);
+	int64_t pos = obs_source_media_get_time(in->source);
+	m_media->setText(dur > 0 ? fmtTime(dur - pos) : QString());
+}
+
+void InputTile::contextMenu(const QPoint &pos)
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	QMenu m;
+	m.addAction("Input Settings / Layers…", [this]() { emit settingsRequested(m_key); });
+	m.addAction("Source Properties…", [in]() { obs_frontend_open_source_properties(in->source); });
+	m.addAction("Filters (colour, chroma key, LUT…)…", [in]() { obs_frontend_open_source_filters(in->source); });
+	m.addAction("Rename…", [this, in]() {
+		bool ok = false;
+		QString t = QInputDialog::getText(this, "Rename input", "Title:", QLineEdit::Normal, in->title, &ok);
+		if (ok && !t.isEmpty())
+			ENGINE->renameInput(m_key, t);
+	});
+	m.addSeparator();
+	m.addAction("Send to Preview", [this]() { ENGINE->setPreview(m_key); });
+	m.addAction("Cut to Program", [this]() { ENGINE->cutDirect(m_key); });
+	QMenu *ov = m.addMenu("Overlay");
+	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++)
+		ov->addAction(QStringLiteral("Overlay %1").arg(ch + 1), [this, ch]() { ENGINE->overlayIn(ch, m_key); });
+	QMenu *media = m.addMenu("Media");
+	media->addAction("Play / Pause", [this]() { ENGINE->mediaPlayPause(m_key); });
+	media->addAction("Restart", [this]() { ENGINE->mediaRestart(m_key); });
+	media->addAction("Stop", [this]() { ENGINE->mediaStop(m_key); });
+	QMenu *audio = m.addMenu("Audio");
+	QAction *afv = audio->addAction("Audio follows video", [this]() { ENGINE->setAudioAlwaysOn(m_key, false); });
+	afv->setCheckable(true);
+	afv->setChecked(!in->audioAlwaysOn);
+	QAction *on = audio->addAction("Audio always on", [this]() { ENGINE->setAudioAlwaysOn(m_key, true); });
+	on->setCheckable(true);
+	on->setChecked(in->audioAlwaysOn);
+	m.addSeparator();
+	int idx = ENGINE->indexOf(m_key);
+	m.addAction("Move Left", [this, idx]() { ENGINE->moveInput(m_key, idx - 1); })->setEnabled(idx > 0);
+	m.addAction("Move Right", [this, idx]() { ENGINE->moveInput(m_key, idx + 1); })
+		->setEnabled(idx < ENGINE->inputCount() - 1);
+	m.addAction("Duplicate", [this]() { ENGINE->duplicateInput(m_key); });
+	m.addAction("Snapshot", [in]() { obs_frontend_take_source_screenshot(in->sceneSource()); });
+	m.addSeparator();
+	m.addAction("Remove", [this]() { ENGINE->removeInput(m_key); });
+	m.exec(pos);
+}
+
+/* ------------------------------------------------------------------ */
+/* MixerStrip                                                         */
+
+MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
+{
+	setObjectName("strip");
+	setFixedWidth(74);
+	auto *v = new QVBoxLayout(this);
+	v->setContentsMargins(4, 4, 4, 4);
+	v->setSpacing(3);
+	m_name = new QLabel(this);
+	m_name->setAlignment(Qt::AlignCenter);
+	m_name->setStyleSheet("font-size:10px;");
+	v->addWidget(m_name);
+
+	auto *h = new QHBoxLayout();
+	m_meter = new LevelMeter(this);
+	m_fader = new QSlider(Qt::Vertical, this);
+	m_fader->setRange(0, 100);
+	h->addWidget(m_meter);
+	h->addWidget(m_fader);
+	v->addLayout(h, 1);
+
+	m_mute = new QPushButton("M", this);
+	m_mute->setObjectName("muteBtn");
+	m_mute->setCheckable(true);
+	m_mute->setToolTip("Mute");
+	m_afv = new QPushButton("AFV", this);
+	m_afv->setObjectName("afvBtn");
+	m_afv->setCheckable(true);
+	m_afv->setToolTip("Checked: audio follows video. Unchecked: audio always on.");
+	v->addWidget(m_mute);
+	v->addWidget(m_afv);
+
+	if (Input *in = ENGINE->inputByKey(key))
+		m_meter->setLevels(in->levels);
+
+	connect(m_fader, &QSlider::valueChanged, this, [this](int val) {
+		if (!m_updating)
+			ENGINE->setVolume(m_key, val);
+	});
+	connect(m_mute, &QPushButton::clicked, this, [this](bool on) { ENGINE->setMuted(m_key, on); });
+	connect(m_afv, &QPushButton::clicked, this, [this](bool on) { ENGINE->setAudioAlwaysOn(m_key, !on); });
+	refresh();
+}
+
+void MixerStrip::refresh()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	m_updating = true;
+	m_name->setText(QStringLiteral("%1\n%2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title.left(12)));
+	m_fader->setValue((int)std::lround(ENGINE->volumePercent(m_key)));
+	m_mute->setChecked(ENGINE->isMuted(m_key));
+	m_afv->setChecked(!in->audioAlwaysOn);
+	m_updating = false;
+}
+
+void MixerStrip::tick()
+{
+	m_meter->tick();
+}
+
+/* ------------------------------------------------------------------ */
+/* ProjectorWindow                                                    */
+
+ProjectorWindow::ProjectorWindow(const QString &feed, int screen, QWidget *parent)
+	: QWidget(parent, Qt::Window), m_feed(feed)
+{
+	setAttribute(Qt::WA_DeleteOnClose);
+	setWindowTitle("OpenMix - " + ExternalOutputManager::feedLabel(feed));
+	auto *l = new QVBoxLayout(this);
+	l->setContentsMargins(0, 0, 0, 0);
+	m_display = new OMDisplay(this);
+	m_display->setBackground(0x000000);
+	l->addWidget(m_display);
+	connect(m_display, &OMDisplay::doubleClicked, this, [this]() {
+		isFullScreen() ? showNormal() : showFullScreen();
+	});
+	refreshSource();
+	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ProjectorWindow::refreshSource);
+	QList<QScreen *> screens = QGuiApplication::screens();
+	if (screen >= 0 && screen < screens.size()) {
+		setGeometry(screens[screen]->geometry());
+		showFullScreen();
+	} else {
+		resize(960, 540);
+		show();
+	}
+}
+
+void ProjectorWindow::refreshSource()
+{
+	obs_source_t *src = nullptr;
+	if (m_feed == "program")
+		src = ENGINE->masterSource();
+	else if (m_feed == "clean")
+		src = ENGINE->cleanSource();
+	else if (m_feed == "preview")
+		src = ENGINE->previewSource();
+	else if (m_feed == "multiview")
+		src = ENGINE->multiviewSource();
+	else if (m_feed == "overlays")
+		src = ENGINE->overlaysSource();
+	else if (m_feed.startsWith("input:")) {
+		Input *in = ENGINE->inputByKey(m_feed.mid(6));
+		src = in ? in->sceneSource() : nullptr;
+	}
+	m_display->setSource(src);
+}
+
+void ProjectorWindow::keyPressEvent(QKeyEvent *e)
+{
+	if (e->key() == Qt::Key_Escape)
+		close();
+	else
+		QWidget::keyPressEvent(e);
+}
+
+void ProjectorWindow::mouseDoubleClickEvent(QMouseEvent *)
+{
+	isFullScreen() ? showNormal() : showFullScreen();
+}
+
+/* ------------------------------------------------------------------ */
+/* OpenMixWindow                                                      */
+
+OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
+{
+	setWindowTitle("OpenMix Studio");
+	setObjectName("OpenMixWindow");
+	setStyleSheet(kStyle);
+	resize(1600, 960);
+
+	auto *root = new QWidget(this);
+	root->setObjectName("omRoot");
+	setCentralWidget(root);
+	auto *rootLayout = new QVBoxLayout(root);
+	rootLayout->setContentsMargins(6, 6, 6, 6);
+	rootLayout->setSpacing(6);
+
+	/* ---- top: preview | transitions | program ---- */
+	auto *top = new QWidget(root);
+	auto *topLayout = new QHBoxLayout(top);
+	topLayout->setContentsMargins(0, 0, 0, 0);
+	topLayout->setSpacing(6);
+
+	auto paneWith = [&](const QString &title, OMDisplay *&disp, QLabel *&label) {
+		auto *pane = new QWidget(top);
+		auto *pl = new QVBoxLayout(pane);
+		pl->setContentsMargins(0, 0, 0, 0);
+		pl->setSpacing(0);
+		label = new QLabel(title, pane);
+		label->setObjectName("paneTitle");
+		disp = new OMDisplay(pane);
+		disp->setMinimumSize(320, 180);
+		disp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		pl->addWidget(label);
+		pl->addWidget(disp, 1);
+		return pane;
+	};
+	QWidget *pvPane = paneWith("PREVIEW", m_preview, m_previewLabel);
+	QWidget *pgPane = paneWith("OUTPUT", m_program, m_programLabel);
+	setProp(m_previewLabel, "tally", "pvw");
+	setProp(m_programLabel, "tally", "pgm");
+	connect(m_program, &OMDisplay::rightClicked, this, [this](const QPoint &p) {
+		QMenu m;
+		m.addAction("Snapshot", []() { FUNCTIONS.execute("Snapshot"); });
+		QMenu *proj = m.addMenu("Fullscreen Output");
+		QList<QScreen *> screens = QGuiApplication::screens();
+		for (int i = 0; i < screens.size(); i++)
+			proj->addAction(QStringLiteral("Screen %1 (%2)").arg(i + 1).arg(screens[i]->name()),
+					[this, i]() { openProjector("program", i); });
+		m.addAction("Windowed Output", [this]() { openProjector("program", -1); });
+		m.exec(p);
+	});
+	connect(m_preview, &OMDisplay::doubleClicked, this, [this]() {
+		if (!ENGINE->previewKey().isEmpty())
+			showInputSettings(ENGINE->previewKey());
+	});
+
+	topLayout->addWidget(pvPane, 5);
+	topLayout->addWidget(buildTransitionPanel(), 0);
+	topLayout->addWidget(pgPane, 5);
+
+	/* ---- overlay channel row ---- */
+	auto *ovRow = new QWidget(root);
+	m_ovLayout = new QHBoxLayout(ovRow);
+	m_ovLayout->setContentsMargins(0, 0, 0, 0);
+	m_ovLayout->setSpacing(4);
+	auto *ovLabel = new QLabel("OVERLAY", ovRow);
+	ovLabel->setStyleSheet("color:#9aa1ab;font-weight:600;");
+	m_ovLayout->addWidget(ovLabel);
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		m_ovBtn[ch] = new QPushButton(QString::number(ch + 1), ovRow);
+		m_ovBtn[ch]->setObjectName("ovBtn");
+		m_ovBtn[ch]->setFocusPolicy(Qt::NoFocus);
+		m_ovBtn[ch]->setToolTip("Click: toggle the preview input on this overlay. Right-click: settings.");
+		m_ovBtn[ch]->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(m_ovBtn[ch], &QPushButton::clicked, this, [ch]() {
+			OverlayChannel &o = ENGINE->overlay(ch);
+			if (!o.inputKey.isEmpty())
+				ENGINE->overlayOut(ch);
+			else
+				ENGINE->overlayToggle(ch, ENGINE->previewKey());
+		});
+		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this, [this, ch](const QPoint &p) {
+			QMenu m;
+			OverlayChannel &o = ENGINE->overlay(ch);
+			QMenu *eff = m.addMenu("Effect");
+			for (auto &t : OpenMixEngine::availableTransitions()) {
+				QAction *a = eff->addAction(t.second, [ch, id = t.first]() {
+					ENGINE->setOverlayEffect(ch, id, ENGINE->overlay(ch).durationMs);
+				});
+				a->setCheckable(true);
+				a->setChecked(t.first == o.type);
+			}
+			m.addAction(QStringLiteral("Duration (%1 ms)…").arg(o.durationMs), [this, ch]() {
+				bool ok = false;
+				int ms = QInputDialog::getInt(this, "Overlay duration", "Milliseconds:",
+							      ENGINE->overlay(ch).durationMs, 0, 60000, 50, &ok);
+				if (ok)
+					ENGINE->setOverlayEffect(ch, ENGINE->overlay(ch).type, ms);
+			});
+			m.addAction("Take out", [ch]() { ENGINE->overlayOut(ch); });
+			m.exec(m_ovBtn[ch]->mapToGlobal(p));
+		});
+		m_ovLayout->addWidget(m_ovBtn[ch], 1);
+	}
+	auto *allOff = new QPushButton("All Off", ovRow);
+	allOff->setFocusPolicy(Qt::NoFocus);
+	connect(allOff, &QPushButton::clicked, this, []() { ENGINE->overlayAllOff(); });
+	m_ovLayout->addWidget(allOff);
+
+	/* ---- bottom: inputs | mixer ---- */
+	auto *split = new QSplitter(Qt::Horizontal, root);
+	m_inputScroll = new QScrollArea(split);
+	m_inputScroll->setWidgetResizable(true);
+	m_inputContainer = new QWidget();
+	m_inputContainer->setObjectName("omRoot");
+	auto *flow = new FlowLayout(m_inputContainer, 4, 6, 6);
+	m_inputGrid = nullptr;
+	m_inputContainer->setLayout(flow);
+	m_inputScroll->setWidget(m_inputContainer);
+
+	auto *mixerScroll = new QScrollArea(split);
+	mixerScroll->setWidgetResizable(true);
+	m_mixerContainer = new QWidget();
+	m_mixerContainer->setObjectName("omRoot");
+	m_mixerLayout = new QHBoxLayout(m_mixerContainer);
+	m_mixerLayout->setContentsMargins(4, 4, 4, 4);
+	m_mixerLayout->setSpacing(4);
+	{
+		auto *master = new QFrame(m_mixerContainer);
+		master->setObjectName("strip");
+		master->setFixedWidth(60);
+		auto *mv = new QVBoxLayout(master);
+		mv->setContentsMargins(4, 4, 4, 4);
+		auto *ml = new QLabel("MASTER", master);
+		ml->setAlignment(Qt::AlignCenter);
+		ml->setStyleSheet("font-size:10px;font-weight:600;");
+		m_masterMeter = new LevelMeter(master);
+		m_masterMeter->setLevels(ENGINE->masterLevels());
+		m_masterMeter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		mv->addWidget(ml);
+		mv->addWidget(m_masterMeter, 1);
+		m_mixerLayout->addWidget(master);
+	}
+	m_mixerLayout->addStretch(1);
+	mixerScroll->setWidget(m_mixerContainer);
+	split->addWidget(m_inputScroll);
+	split->addWidget(mixerScroll);
+	split->setStretchFactor(0, 4);
+	split->setStretchFactor(1, 1);
+	split->setSizes({1200, 400});
+
+	rootLayout->addWidget(top, 5);
+	rootLayout->addWidget(ovRow, 0);
+	rootLayout->addWidget(split, 4);
+	rootLayout->addWidget(buildBottomBar(), 0);
+
+	buildMenus();
+
+	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &OpenMixWindow::rebuildInputs);
+	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &OpenMixWindow::refreshTally);
+	connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, this, &OpenMixWindow::refreshTransitions);
+	connect(ENGINE, &OpenMixEngine::inputUpdated, this, [this](const QString &key) {
+		for (auto *t : m_tiles)
+			if (t->key() == key)
+				t->refresh();
+		for (auto *s : m_strips)
+			if (s->key() == key)
+				s->refresh();
+		refreshTally();
+	});
+	connect(ENGINE, &OpenMixEngine::ftbChanged, this, [this](bool on) {
+		m_ftb->blockSignals(true);
+		m_ftb->setChecked(on);
+		m_ftb->blockSignals(false);
+	});
+	connect(ENGINE, &OpenMixEngine::tbarChanged, this, [this](double pos) {
+		if (m_tbarUpdating)
+			return;
+		/* external T-bar moves (API SetFader) */
+		m_tbarUpdating = true;
+		int v = (int)(pos * 1000);
+		m_tbar->setValue(m_tbarInverted ? 1000 - v : v);
+		m_tbarUpdating = false;
+	});
+	connect(OUTPUTS, &ExternalOutputManager::outputStateChanged, this, &OpenMixWindow::refreshStatus);
+
+	m_timer.setInterval(33);
+	connect(&m_timer, &QTimer::timeout, this, &OpenMixWindow::tick);
+	m_timer.start();
+
+	SHORTCUTS->attach(this);
+	rebuildInputs();
+	refreshTransitions();
+	refreshStatus();
+}
+
+OpenMixWindow::~OpenMixWindow()
+{
+	for (auto &p : m_projectors)
+		if (p)
+			p->close();
+	SHORTCUTS->attach(nullptr);
+}
+
+void OpenMixWindow::closeEvent(QCloseEvent *e)
+{
+	/* closing just hides; OpenMix keeps running inside OBS */
+	OpenMixSettings::get().windowGeometry = saveGeometry();
+	OpenMixSettings::get().save();
+	e->accept();
+}
+
+void OpenMixWindow::buildMenus()
+{
+	QMenu *file = menuBar()->addMenu("&Inputs");
+	file->addAction("Add Input…", QKeySequence("Ctrl+I"), this, &OpenMixWindow::showAddInput);
+	file->addAction("Input Settings (preview)…", this, [this]() {
+		if (!ENGINE->previewKey().isEmpty())
+			showInputSettings(ENGINE->previewKey());
+	});
+	file->addSeparator();
+	file->addAction("Show OBS Window", []() {
+		auto *w = static_cast<QWidget *>(obs_frontend_get_main_window());
+		w->show();
+		w->raise();
+	});
+
+	QMenu *out = menuBar()->addMenu("&Outputs");
+	out->addAction("External Outputs (SDI / NDI)…", this, &OpenMixWindow::showOutputs);
+	QMenu *proj = out->addMenu("Fullscreen Multiview");
+	QList<QScreen *> screens = QGuiApplication::screens();
+	for (int i = 0; i < screens.size(); i++)
+		proj->addAction(QStringLiteral("Screen %1 (%2)").arg(i + 1).arg(screens[i]->name()),
+				[this, i]() { openProjector("multiview", i); });
+	out->addAction("Windowed Multiview", [this]() { openProjector("multiview", -1); });
+	out->addAction("Windowed Program", [this]() { openProjector("program", -1); });
+	out->addSeparator();
+	out->addAction("Take Over OBS Program", []() { ENGINE->takeOverProgram(); });
+
+	QMenu *tools = menuBar()->addMenu("&Automation");
+	tools->addAction("Triggers…", QKeySequence("Ctrl+T"), this, &OpenMixWindow::showTriggers);
+	tools->addAction("Shortcuts…", QKeySequence("Ctrl+K"), this, &OpenMixWindow::showShortcuts);
+	tools->addAction("Function Reference…", this, &OpenMixWindow::showFunctionReference);
+
+	QMenu *settings = menuBar()->addMenu("&Settings");
+	settings->addAction("Settings…", QKeySequence("Ctrl+,"), this, &OpenMixWindow::showSettings);
+}
+
+QWidget *OpenMixWindow::buildTransitionPanel()
+{
+	auto *panel = new QWidget(this);
+	panel->setFixedWidth(230);
+	auto *v = new QVBoxLayout(panel);
+	v->setContentsMargins(0, 0, 0, 0);
+	v->setSpacing(4);
+
+	auto *h = new QHBoxLayout();
+	auto *col = new QVBoxLayout();
+	col->setSpacing(4);
+
+	auto *quick = new QPushButton("Quick Play", panel);
+	quick->setObjectName("quickPlay");
+	quick->setToolTip("Transition 1 from the preview input");
+	connect(quick, &QPushButton::clicked, this, []() { ENGINE->transition(0); });
+	col->addWidget(quick);
+
+	auto *cut = new QPushButton("CUT", panel);
+	cut->setObjectName("cutBtn");
+	connect(cut, &QPushButton::clicked, this, []() { ENGINE->cut(); });
+	col->addWidget(cut);
+
+	for (int i = 0; i < kTransitionButtons; i++) {
+		auto *row = new QHBoxLayout();
+		row->setSpacing(2);
+		m_transBtn[i] = new QPushButton(panel);
+		m_transBtn[i]->setObjectName("transBtn");
+		m_transBtn[i]->setFocusPolicy(Qt::NoFocus);
+		connect(m_transBtn[i], &QPushButton::clicked, this, [i]() { ENGINE->transition(i); });
+		m_transMenuBtn[i] = new QToolButton(panel);
+		m_transMenuBtn[i]->setText("▾");
+		m_transMenuBtn[i]->setPopupMode(QToolButton::InstantPopup);
+		auto *menu = new QMenu(m_transMenuBtn[i]);
+		connect(menu, &QMenu::aboutToShow, this, [menu, i]() {
+			menu->clear();
+			QString cur = ENGINE->transitionSlot(i).type;
+			for (auto &t : OpenMixEngine::availableTransitions()) {
+				QAction *a = menu->addAction(t.second, [i, id = t.first]() {
+					ENGINE->setTransitionEffect(i, id);
+				});
+				a->setCheckable(true);
+				a->setChecked(t.first == cur);
+			}
+			menu->addSeparator();
+			menu->addAction("Effect Properties (stinger file, colour…)…",
+					[i]() { ENGINE->openTransitionProperties(i); });
+		});
+		m_transMenuBtn[i]->setMenu(menu);
+		m_transDur[i] = new QSpinBox(panel);
+		m_transDur[i]->setRange(0, 60000);
+		m_transDur[i]->setSingleStep(100);
+		m_transDur[i]->setSuffix(" ms");
+		m_transDur[i]->setFixedWidth(78);
+		connect(m_transDur[i], &QSpinBox::valueChanged, this, [i](int ms) {
+			if (ENGINE->transitionSlot(i).durationMs != ms)
+				ENGINE->setTransitionDuration(i, ms);
+		});
+		row->addWidget(m_transBtn[i], 1);
+		row->addWidget(m_transMenuBtn[i]);
+		row->addWidget(m_transDur[i]);
+		col->addLayout(row);
+	}
+
+	m_ftb = new QPushButton("FTB", panel);
+	m_ftb->setObjectName("ftbBtn");
+	m_ftb->setCheckable(true);
+	m_ftb->setToolTip("Fade to black");
+	connect(m_ftb, &QPushButton::clicked, this, [this]() {
+		ENGINE->fadeToBlack();
+		m_ftb->setChecked(ENGINE->isFadedToBlack());
+	});
+	col->addWidget(m_ftb);
+	col->addStretch(1);
+
+	m_tbar = new QSlider(Qt::Vertical, panel);
+	m_tbar->setObjectName("tbar");
+	m_tbar->setRange(0, 1000);
+	m_tbar->setInvertedAppearance(true);
+	m_tbar->setToolTip("T-bar (manual transition 1)");
+	connect(m_tbar, &QSlider::valueChanged, this, &OpenMixWindow::onTBar);
+
+	h->addLayout(col, 1);
+	h->addWidget(m_tbar);
+	v->addLayout(h, 1);
+	return panel;
+}
+
+void OpenMixWindow::onTBar(int value)
+{
+	if (m_tbarUpdating)
+		return;
+	double pos = value / 1000.0;
+	if (m_tbarInverted)
+		pos = 1.0 - pos;
+	m_tbarUpdating = true;
+	ENGINE->setTBar(pos);
+	if (pos >= 1.0) /* completed: the bar stays put, next move goes the other way */
+		m_tbarInverted = !m_tbarInverted;
+	m_tbarUpdating = false;
+}
+
+QWidget *OpenMixWindow::buildBottomBar()
+{
+	auto *bar = new QWidget(this);
+	auto *h = new QHBoxLayout(bar);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(6);
+	auto mk = [&](const QString &t) {
+		auto *b = new QPushButton(t, bar);
+		b->setObjectName("barBtn");
+		b->setFocusPolicy(Qt::NoFocus);
+		h->addWidget(b);
+		return b;
+	};
+	QPushButton *add = mk("Add Input");
+	connect(add, &QPushButton::clicked, this, &OpenMixWindow::showAddInput);
+	m_recBtn = mk("Record");
+	connect(m_recBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopRecording"); });
+	m_extBtn = mk("External");
+	m_extBtn->setToolTip("Start/stop all SDI & NDI outputs. Right-click to configure.");
+	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_extBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopExternal"); });
+	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
+	m_streamBtn = mk("Stream");
+	connect(m_streamBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopStreaming"); });
+	m_vcamBtn = mk("Virtual Cam");
+	connect(m_vcamBtn, &QPushButton::clicked, this, []() {
+		obs_frontend_virtualcam_active() ? obs_frontend_stop_virtualcam() : obs_frontend_start_virtualcam();
+	});
+	QPushButton *mv = mk("Multiview");
+	connect(mv, &QPushButton::clicked, this, [this]() { openProjector("multiview", -1); });
+	QPushButton *trig = mk("Triggers");
+	connect(trig, &QPushButton::clicked, this, &OpenMixWindow::showTriggers);
+	QPushButton *settings = mk("Settings");
+	connect(settings, &QPushButton::clicked, this, &OpenMixWindow::showSettings);
+	h->addStretch(1);
+	m_stats = new QLabel(bar);
+	m_stats->setStyleSheet("color:#9aa1ab;font-family:monospace;");
+	h->addWidget(m_stats);
+	m_clock = new QLabel(bar);
+	m_clock->setStyleSheet("font-weight:600;font-size:14px;padding:0 6px;");
+	h->addWidget(m_clock);
+	return bar;
+}
+
+void OpenMixWindow::rebuildInputs()
+{
+	for (auto *t : m_tiles)
+		t->deleteLater();
+	m_tiles.clear();
+	for (auto *s : m_strips)
+		s->deleteLater();
+	m_strips.clear();
+
+	auto *flow = static_cast<FlowLayout *>(m_inputContainer->layout());
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		auto *tile = new InputTile(in->key, m_inputContainer);
+		connect(tile, &InputTile::settingsRequested, this, &OpenMixWindow::showInputSettings);
+		flow->addWidget(tile);
+		m_tiles.append(tile);
+		if (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO) {
+			auto *strip = new MixerStrip(in->key, m_mixerContainer);
+			m_mixerLayout->insertWidget(m_mixerLayout->count() - 1, strip);
+			m_strips.append(strip);
+		}
+	}
+	refreshTally();
+}
+
+void OpenMixWindow::refreshTally()
+{
+	m_preview->setSource(ENGINE->isInitialized() ? ENGINE->previewSource() : nullptr);
+	m_program->setSource(ENGINE->isInitialized() ? ENGINE->masterSource() : nullptr);
+	Input *pv = ENGINE->inputByKey(ENGINE->previewKey());
+	Input *pg = ENGINE->inputByKey(ENGINE->programKey());
+	m_previewLabel->setText(pv ? QStringLiteral("PREVIEW   %1  %2").arg(ENGINE->indexOf(pv->key) + 1).arg(pv->title)
+				   : QStringLiteral("PREVIEW"));
+	m_programLabel->setText(pg ? QStringLiteral("OUTPUT   %1  %2").arg(ENGINE->indexOf(pg->key) + 1).arg(pg->title)
+				   : QStringLiteral("OUTPUT"));
+	for (auto *t : m_tiles)
+		t->refreshTally();
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		bool visible = ch < ENGINE->overlayChannelCount();
+		m_ovBtn[ch]->setVisible(visible);
+		Input *in = ENGINE->inputByKey(ENGINE->overlay(ch).inputKey);
+		m_ovBtn[ch]->setText(in ? QStringLiteral("%1: %2").arg(ch + 1).arg(in->title) : QString::number(ch + 1));
+		setProp(m_ovBtn[ch], "active", in != nullptr);
+	}
+	m_ftb->setChecked(ENGINE->isFadedToBlack());
+}
+
+void OpenMixWindow::refreshTransitions()
+{
+	for (int i = 0; i < kTransitionButtons; i++) {
+		TransitionSlot &t = ENGINE->transitionSlot(i);
+		m_transBtn[i]->setText(OpenMixEngine::transitionDisplayName(t.type));
+		m_transDur[i]->blockSignals(true);
+		m_transDur[i]->setValue(t.durationMs);
+		m_transDur[i]->blockSignals(false);
+	}
+	for (auto *t : m_tiles)
+		t->refresh();
+	refreshTally();
+}
+
+void OpenMixWindow::refreshStatus()
+{
+	setProp(m_recBtn, "active", obs_frontend_recording_active());
+	setProp(m_streamBtn, "active", obs_frontend_streaming_active());
+	setProp(m_vcamBtn, "active", obs_frontend_virtualcam_active());
+	setProp(m_extBtn, "active", OUTPUTS->anyActive());
+	int n = OUTPUTS->count();
+	int active = 0;
+	for (int i = 0; i < n; i++)
+		if (OUTPUTS->isActive(OUTPUTS->at(i)->id))
+			active++;
+	m_extBtn->setText(n ? QStringLiteral("External %1/%2").arg(active).arg(n) : QStringLiteral("External"));
+}
+
+void OpenMixWindow::tick()
+{
+	m_masterMeter->tick();
+	for (auto *s : m_strips)
+		s->tick();
+	if (++m_tickCount % 10 == 0) {
+		for (auto *t : m_tiles)
+			t->refreshMedia();
+		refreshStatus();
+		double fps = obs_get_active_fps();
+		double renderMs = obs_get_average_frame_time_ns() / 1000000.0;
+		uint32_t lagged = obs_get_lagged_frames(), total = obs_get_total_frames();
+		m_stats->setText(QStringLiteral("FPS %1  Render %2 ms  Dropped %3/%4")
+					 .arg(fps, 0, 'f', 2)
+					 .arg(renderMs, 0, 'f', 2)
+					 .arg(lagged)
+					 .arg(total));
+		m_clock->setText(QTime::currentTime().toString("HH:mm:ss"));
+	}
+}
+
+void OpenMixWindow::openProjector(const QString &feed, int screen)
+{
+	auto *p = new ProjectorWindow(feed, screen, nullptr);
+	m_projectors.append(p);
+}
+
+/* ---- dialogs ---- */
+
+void OpenMixWindow::showAddInput()
+{
+	AddInputDialog dlg(this);
+	dlg.exec();
+}
+
+void OpenMixWindow::showInputSettings(const QString &key)
+{
+	auto *dlg = new InputSettingsDialog(key, this);
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->show();
+}
+
+void OpenMixWindow::showOutputs()
+{
+	OutputsDialog dlg(this);
+	dlg.exec();
+	refreshStatus();
+}
+
+void OpenMixWindow::showTriggers()
+{
+	TriggersDialog dlg(this);
+	dlg.exec();
+}
+
+void OpenMixWindow::showShortcuts()
+{
+	ShortcutsDialog dlg(this);
+	dlg.exec();
+}
+
+void OpenMixWindow::showSettings()
+{
+	SettingsDialog dlg(this);
+	dlg.exec();
+	refreshTally();
+	for (auto *t : m_tiles)
+		t->refresh();
+}
+
+void OpenMixWindow::showFunctionReference()
+{
+	FunctionReferenceDialog dlg(this);
+	dlg.exec();
+}

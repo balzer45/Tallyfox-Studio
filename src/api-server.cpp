@@ -1,0 +1,743 @@
+/*
+ * OpenMix Studio - HTTP/TCP remote control API
+ */
+#include "api-server.hpp"
+#include "engine.hpp"
+#include "functions.hpp"
+#include "outputs.hpp"
+#include "plugin-support.h"
+#include "web-controller.hpp"
+
+#include <obs-frontend-api.h>
+#include <QUrl>
+#include <QUrlQuery>
+#include <QPointer>
+#include <future>
+#include <chrono>
+#include <cstring>
+#include <cmath>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using socklen_t = int;
+static void closeSock(intptr_t fd)
+{
+	closesocket((SOCKET)fd);
+}
+static void setNonBlocking(intptr_t fd)
+{
+	u_long m = 1;
+	ioctlsocket((SOCKET)fd, FIONBIO, &m);
+}
+#define SEND_FLAGS 0
+#else
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+static void closeSock(intptr_t fd)
+{
+	::close((int)fd);
+}
+static void setNonBlocking(intptr_t fd)
+{
+	int fl = fcntl((int)fd, F_GETFL, 0);
+	fcntl((int)fd, F_SETFL, fl | O_NONBLOCK);
+}
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
+#endif
+
+static ApiServer *g_api = nullptr;
+
+ApiServer *ApiServer::instance()
+{
+	if (!g_api)
+		g_api = new ApiServer();
+	return g_api;
+}
+
+void ApiServer::destroyInstance()
+{
+	if (g_api) {
+		g_api->stop();
+		delete g_api;
+		g_api = nullptr;
+	}
+}
+
+ApiServer::ApiServer()
+{
+#ifdef _WIN32
+	WSADATA wsa;
+	WSAStartup(MAKEWORD(2, 2), &wsa);
+#elif defined(__APPLE__)
+	signal(SIGPIPE, SIG_IGN);
+#endif
+	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ApiServer::onTally);
+	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ApiServer::onTally);
+}
+
+ApiServer::~ApiServer()
+{
+	stop();
+}
+
+void ApiServer::setSettings(const Settings &s)
+{
+	bool restart = m_running;
+	stop();
+	m_settings = s;
+	FUNCTIONS.allowRemoteLocalOnly = s.allowLocalOnlyFunctions;
+	if (restart || s.httpEnabled || s.tcpEnabled)
+		start();
+}
+
+intptr_t ApiServer::openListener(int port, bool localhostOnly, QString &err)
+{
+	intptr_t fd = (intptr_t)socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fd < 0) {
+		err = "socket() failed";
+		return -1;
+	}
+	int yes = 1;
+	setsockopt((decltype(socket(0, 0, 0)))fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+	sockaddr_in addr = {};
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16_t)port);
+	addr.sin_addr.s_addr = htonl(localhostOnly ? INADDR_LOOPBACK : INADDR_ANY);
+	if (bind((decltype(socket(0, 0, 0)))fd, (sockaddr *)&addr, sizeof(addr)) != 0) {
+		err = QStringLiteral("Port %1 is already in use").arg(port);
+		closeSock(fd);
+		return -1;
+	}
+	if (listen((decltype(socket(0, 0, 0)))fd, 16) != 0) {
+		err = QStringLiteral("listen() failed on port %1").arg(port);
+		closeSock(fd);
+		return -1;
+	}
+	setNonBlocking(fd);
+	return fd;
+}
+
+void ApiServer::start()
+{
+	if (m_running)
+		return;
+	m_lastError.clear();
+	FUNCTIONS.allowRemoteLocalOnly = m_settings.allowLocalOnlyFunctions;
+	if (m_settings.httpEnabled) {
+		m_httpFd = openListener(m_settings.httpPort, m_settings.localhostOnly, m_lastError);
+		if (m_httpFd >= 0)
+			obs_log(LOG_INFO, "Web API listening on port %d", m_settings.httpPort);
+		else
+			obs_log(LOG_WARNING, "Web API: %s", m_lastError.toUtf8().constData());
+	}
+	if (m_settings.tcpEnabled) {
+		QString err;
+		m_tcpFd = openListener(m_settings.tcpPort, m_settings.localhostOnly, err);
+		if (m_tcpFd >= 0)
+			obs_log(LOG_INFO, "TCP API listening on port %d", m_settings.tcpPort);
+		else {
+			obs_log(LOG_WARNING, "TCP API: %s", err.toUtf8().constData());
+			m_lastError = m_lastError.isEmpty() ? err : m_lastError + "; " + err;
+		}
+	}
+	if (m_httpFd < 0 && m_tcpFd < 0) {
+		emit statusChanged();
+		return;
+	}
+	m_running = true;
+	m_thread = std::thread([this]() { loop(); });
+	emit statusChanged();
+}
+
+void ApiServer::stop()
+{
+	if (m_running) {
+		m_running = false;
+		if (m_thread.joinable())
+			m_thread.join();
+	}
+	for (auto &c : m_clients)
+		closeSock(c.fd);
+	m_clients.clear();
+	if (m_httpFd >= 0)
+		closeSock(m_httpFd);
+	if (m_tcpFd >= 0)
+		closeSock(m_tcpFd);
+	m_httpFd = m_tcpFd = -1;
+	emit statusChanged();
+}
+
+static bool sendAll(intptr_t fd, const std::string &data)
+{
+	size_t sent = 0;
+	int spins = 0;
+	while (sent < data.size()) {
+		auto n = send((decltype(socket(0, 0, 0)))fd, data.data() + sent, (int)(data.size() - sent), SEND_FLAGS);
+		if (n > 0) {
+			sent += (size_t)n;
+			continue;
+		}
+		/* non-blocking socket with a full buffer: brief back-off */
+		if (++spins > 200)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return true;
+}
+
+std::string ApiServer::runOnMain(const std::function<std::string()> &fn)
+{
+	auto promise = std::make_shared<std::promise<std::string>>();
+	std::future<std::string> fut = promise->get_future();
+	QMetaObject::invokeMethod(
+		this, [promise, fn]() { promise->set_value(fn()); }, Qt::QueuedConnection);
+	if (fut.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+		return std::string();
+	return fut.get();
+}
+
+void ApiServer::loop()
+{
+	while (m_running) {
+		fd_set rfds;
+		FD_ZERO(&rfds);
+		intptr_t maxfd = -1;
+		auto addFd = [&](intptr_t fd) {
+			if (fd < 0)
+				return;
+			FD_SET((decltype(socket(0, 0, 0)))fd, &rfds);
+			maxfd = std::max(maxfd, fd);
+		};
+		addFd(m_httpFd);
+		addFd(m_tcpFd);
+		for (auto &c : m_clients)
+			addFd(c.fd);
+
+		timeval tv = {0, 50000};
+		int r = select((int)(maxfd + 1), &rfds, nullptr, nullptr, &tv);
+
+		/* broadcast queued pushes (tally / activators) */
+		{
+			std::vector<Push> pushes;
+			{
+				std::lock_guard<std::mutex> lock(m_pushMutex);
+				pushes.swap(m_pushes);
+			}
+			for (auto &p : pushes)
+				for (auto &c : m_clients)
+					if (c.kind == Kind::Tcp && ((p.tally && c.tally) || (!p.tally && c.acts)))
+						sendAll(c.fd, p.text);
+		}
+		if (r <= 0)
+			continue;
+
+		auto acceptOn = [&](intptr_t lfd, Kind kind) {
+			if (lfd < 0 || !FD_ISSET((decltype(socket(0, 0, 0)))lfd, &rfds))
+				return;
+			sockaddr_in addr;
+			socklen_t len = sizeof(addr);
+			intptr_t cfd = (intptr_t)accept((decltype(socket(0, 0, 0)))lfd, (sockaddr *)&addr, &len);
+			if (cfd < 0)
+				return;
+			setNonBlocking(cfd);
+#ifdef SO_NOSIGPIPE
+			int one = 1;
+			setsockopt((int)cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+			int nd = 1;
+			setsockopt((decltype(socket(0, 0, 0)))cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof(nd));
+			if (m_clients.size() > 64) {
+				closeSock(cfd);
+				return;
+			}
+			m_clients.push_back({cfd, kind, std::string()});
+		};
+		acceptOn(m_httpFd, Kind::Http);
+		acceptOn(m_tcpFd, Kind::Tcp);
+
+		for (size_t i = 0; i < m_clients.size();) {
+			Client &c = m_clients[i];
+			bool drop = false;
+			if (FD_ISSET((decltype(socket(0, 0, 0)))c.fd, &rfds)) {
+				char buf[4096];
+				auto n = recv((decltype(socket(0, 0, 0)))c.fd, buf, sizeof(buf), 0);
+				if (n <= 0) {
+					drop = true;
+				} else {
+					c.buffer.append(buf, (size_t)n);
+					if (c.buffer.size() > 1024 * 1024)
+						drop = true;
+				}
+			}
+			if (!drop && c.kind == Kind::Http) {
+				size_t hdrEnd = c.buffer.find("\r\n\r\n");
+				if (hdrEnd != std::string::npos) {
+					/* wait for a POST body if one is announced */
+					size_t bodyLen = 0;
+					std::string lower = c.buffer.substr(0, hdrEnd);
+					for (auto &ch : lower)
+						ch = (char)tolower((unsigned char)ch);
+					size_t cl = lower.find("content-length:");
+					if (cl != std::string::npos)
+						bodyLen = (size_t)strtoul(lower.c_str() + cl + 15, nullptr, 10);
+					if (c.buffer.size() >= hdrEnd + 4 + bodyLen) {
+						std::string resp = handleHttp(c.buffer);
+						sendAll(c.fd, resp);
+						drop = true;
+					}
+				}
+			} else if (!drop && c.kind == Kind::Tcp) {
+				size_t nl;
+				while (!drop && (nl = c.buffer.find('\n')) != std::string::npos) {
+					std::string line = c.buffer.substr(0, nl);
+					c.buffer.erase(0, nl + 1);
+					if (!line.empty() && line.back() == '\r')
+						line.pop_back();
+					if (line.empty())
+						continue;
+					bool quit = false;
+					std::string resp = handleTcpLine(c, line, quit);
+					if (!resp.empty())
+						sendAll(c.fd, resp);
+					if (quit)
+						drop = true;
+				}
+			}
+			if (drop) {
+				closeSock(c.fd);
+				m_clients.erase(m_clients.begin() + i);
+			} else {
+				i++;
+			}
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* state                                                              */
+
+static QString esc(const QString &s)
+{
+	return s.toHtmlEscaped();
+}
+
+static QString inputTypeName(Input *in)
+{
+	QString t = in->typeId();
+	if (t == "ndi_source")
+		return "NDI";
+	if (t == "ffmpeg_source" || t == "vlc_source")
+		return "Video";
+	if (t == "image_source" || t.startsWith("slideshow"))
+		return "Image";
+	if (t == "browser_source")
+		return "Browser";
+	if (t.startsWith("color_source"))
+		return "Colour";
+	if (t.startsWith("text_"))
+		return "GT";
+	if (t.startsWith("decklink"))
+		return "Capture";
+	if (t.contains("capture") || t.contains("v4l2") || t.contains("dshow"))
+		return "Capture";
+	if (t.contains("audio") || t.contains("wasapi") || t.contains("pulse") || t.contains("coreaudio"))
+		return "Audio";
+	return t;
+}
+
+static QString mediaStateName(obs_media_state s)
+{
+	switch (s) {
+	case OBS_MEDIA_STATE_PLAYING:
+		return "Running";
+	case OBS_MEDIA_STATE_PAUSED:
+		return "Paused";
+	case OBS_MEDIA_STATE_BUFFERING:
+	case OBS_MEDIA_STATE_OPENING:
+		return "Opening";
+	case OBS_MEDIA_STATE_ENDED:
+	case OBS_MEDIA_STATE_STOPPED:
+		return "Completed";
+	default:
+		return "Running";
+	}
+}
+
+static QString boolStr(bool b)
+{
+	return b ? "True" : "False";
+}
+
+QString ApiServer::stateXml()
+{
+	auto *e = ENGINE;
+	QString x;
+	x.reserve(4096);
+	/* Root element / version follow the vMix API schema so existing
+	 * control surfaces parse it. */
+	x += "<vmix><version>27.0.0.0</version><edition>OpenMix Studio</edition><preset></preset><inputs>";
+	for (int i = 0; i < e->inputCount(); i++) {
+		Input *in = e->inputAt(i);
+		obs_media_state ms = obs_source_media_get_state(in->source);
+		int64_t pos = obs_source_media_get_time(in->source);
+		int64_t dur = obs_source_media_get_duration(in->source);
+		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
+				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
+				    "volume=\"%10\" balance=\"0\" solo=\"False\" audiobusses=\"M\" "
+				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"0\">")
+			     .arg(in->key)
+			     .arg(i + 1)
+			     .arg(inputTypeName(in))
+			     .arg(esc(in->title))
+			     .arg(mediaStateName(ms))
+			     .arg(pos)
+			     .arg(dur)
+			     .arg(boolStr(in->loop))
+			     .arg(boolStr(e->isMuted(in->key)))
+			     .arg(e->volumePercent(in->key), 0, 'f', 2)
+			     .arg(std::pow(10.0, in->levels->peakL.load() / 20.0), 0, 'f', 4)
+			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4);
+		x += esc(in->title);
+		for (int l = 0; l < kMaxLayers; l++) {
+			const InputLayer &L = in->layers[l];
+			Input *li = e->inputByKey(L.inputKey);
+			if (!li)
+				continue;
+			x += QStringLiteral("<overlay index=\"%1\" key=\"%2\"/>").arg(l).arg(li->key);
+		}
+		OBSDataAutoRelease s = obs_source_get_settings(in->source);
+		if (obs_data_has_user_value(s, "text"))
+			x += QStringLiteral("<text index=\"0\" name=\"Text\">%1</text>")
+				     .arg(esc(QString::fromUtf8(obs_data_get_string(s, "text"))));
+		x += "</input>";
+	}
+	x += "</inputs><overlays>";
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		int n = ch < e->overlayChannelCount() ? e->indexOf(e->overlay(ch).inputKey) + 1 : 0;
+		x += n > 0 ? QStringLiteral("<overlay number=\"%1\">%2</overlay>").arg(ch + 1).arg(n)
+			   : QStringLiteral("<overlay number=\"%1\" />").arg(ch + 1);
+	}
+	x += "</overlays>";
+	x += QStringLiteral("<preview>%1</preview><active>%2</active>")
+		     .arg(e->indexOf(e->previewKey()) + 1)
+		     .arg(e->indexOf(e->programKey()) + 1);
+	x += QStringLiteral("<fadeToBlack>%1</fadeToBlack>").arg(boolStr(e->isFadedToBlack()));
+	x += "<transitions>";
+	for (int i = 0; i < kTransitionButtons; i++) {
+		TransitionSlot &t = e->transitionSlot(i);
+		x += QStringLiteral("<transition number=\"%1\" effect=\"%2\" duration=\"%3\"/>")
+			     .arg(i + 1)
+			     .arg(esc(OpenMixEngine::transitionDisplayName(t.type)))
+			     .arg(t.durationMs);
+	}
+	x += "</transitions>";
+	x += QStringLiteral("<recording>%1</recording><external>%2</external><streaming>%3</streaming>")
+		     .arg(boolStr(obs_frontend_recording_active()))
+		     .arg(boolStr(OUTPUTS->anyActive()))
+		     .arg(boolStr(obs_frontend_streaming_active()));
+	x += "<playList>False</playList><multiCorder>False</multiCorder><fullscreen>False</fullscreen>";
+	auto ml = ENGINE->masterLevels();
+	x += QStringLiteral("<audio><master volume=\"100\" muted=\"False\" meterF1=\"%1\" meterF2=\"%2\" "
+			    "headphonesVolume=\"100\"/></audio>")
+		     .arg(std::pow(10.0, ml->peakL.load() / 20.0), 0, 'f', 4)
+		     .arg(std::pow(10.0, ml->peakR.load() / 20.0), 0, 'f', 4);
+	x += "<dynamic>";
+	for (int i = 1; i <= 4; i++)
+		x += QStringLiteral("<value%1>%2</value%1>").arg(i).arg(esc(e->variable(QStringLiteral("DynamicValue%1").arg(i))));
+	x += "</dynamic>";
+	x += "<variables>";
+	for (auto it = e->variables().begin(); it != e->variables().end(); ++it)
+		x += QStringLiteral("<variable name=\"%1\">%2</variable>").arg(esc(it.key()), esc(it.value()));
+	x += "</variables>";
+	x += "</vmix>";
+	return x;
+}
+
+QString ApiServer::tallyString()
+{
+	QString t;
+	for (int i = 0; i < ENGINE->inputCount(); i++)
+		t += QString::number((int)ENGINE->tallyOf(ENGINE->inputAt(i)->key));
+	return t;
+}
+
+void ApiServer::onTally()
+{
+	if (!m_running)
+		return;
+	QString tally = tallyString();
+	if (tally != m_lastTally) {
+		m_lastTally = tally;
+		pushTally();
+	}
+	QString pg = QString::number(ENGINE->indexOf(ENGINE->programKey()) + 1);
+	QString pv = QString::number(ENGINE->indexOf(ENGINE->previewKey()) + 1);
+	if (pg != m_lastProgram) {
+		if (!m_lastProgram.isEmpty() && m_lastProgram != "0")
+			pushAct("Input " + m_lastProgram + " 0");
+		if (pg != "0")
+			pushAct("Input " + pg + " 1");
+		m_lastProgram = pg;
+	}
+	if (pv != m_lastPreview) {
+		if (!m_lastPreview.isEmpty() && m_lastPreview != "0")
+			pushAct("InputPreview " + m_lastPreview + " 0");
+		if (pv != "0")
+			pushAct("InputPreview " + pv + " 1");
+		m_lastPreview = pv;
+	}
+	QStringList ovs;
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++)
+		ovs << QString::number(ENGINE->indexOf(ENGINE->overlay(ch).inputKey) + 1);
+	for (int ch = 0; ch < ovs.size(); ch++) {
+		QString old = m_lastOverlays.value(ch, "0");
+		if (ovs[ch] != old) {
+			if (old != "0")
+				pushAct(QStringLiteral("Overlay%1 %2 0").arg(ch + 1).arg(old));
+			if (ovs[ch] != "0")
+				pushAct(QStringLiteral("Overlay%1 %2 1").arg(ch + 1).arg(ovs[ch]));
+		}
+	}
+	m_lastOverlays = ovs;
+}
+
+void ApiServer::pushTally()
+{
+	std::lock_guard<std::mutex> lock(m_pushMutex);
+	m_pushes.push_back({("TALLY OK " + m_lastTally + "\r\n").toStdString(), true});
+}
+
+void ApiServer::pushAct(const QString &act)
+{
+	std::lock_guard<std::mutex> lock(m_pushMutex);
+	m_pushes.push_back({("ACTS OK " + act + "\r\n").toStdString(), false});
+}
+
+/* ------------------------------------------------------------------ */
+/* protocol handlers (network thread; state access via runOnMain)    */
+
+static FunctionCall callFromQuery(const QUrlQuery &q)
+{
+	FunctionCall c;
+	for (auto &item : q.queryItems(QUrl::FullyDecoded)) {
+		QString k = item.first.toLower();
+		if (k == "function")
+			c.name = item.second;
+		else if (k == "input")
+			c.input = item.second;
+		else if (k == "value")
+			c.value = item.second;
+		else if (k == "duration")
+			c.duration = item.second;
+		else if (k == "selectedname")
+			c.selectedName = item.second;
+		else if (k == "selectedindex")
+			c.selectedIndex = item.second;
+		else
+			c.extra.insert(item.first, item.second);
+	}
+	return c;
+}
+
+static std::string httpResponse(int code, const char *status, const std::string &type, const std::string &body)
+{
+	std::string r = "HTTP/1.1 " + std::to_string(code) + " " + status + "\r\n";
+	r += "Content-Type: " + type + "\r\n";
+	r += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+	r += "Access-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+	return r + body;
+}
+
+std::string ApiServer::handleHttp(const std::string &request)
+{
+	size_t lineEnd = request.find("\r\n");
+	std::string first = request.substr(0, lineEnd);
+	size_t sp1 = first.find(' '), sp2 = first.rfind(' ');
+	if (sp1 == std::string::npos || sp2 <= sp1)
+		return httpResponse(400, "Bad Request", "text/plain", "Bad request");
+	std::string method = first.substr(0, sp1);
+	std::string target = first.substr(sp1 + 1, sp2 - sp1 - 1);
+
+	/* form encoding: '+' means space (a literal plus arrives as %2B) */
+	for (auto &ch : target)
+		if (ch == '+')
+			ch = ' ';
+	QUrl url(QStringLiteral("http://localhost") + QString::fromStdString(target));
+	QString path = url.path().toLower();
+	QUrlQuery query(url);
+	if (method == "POST") {
+		size_t hdrEnd = request.find("\r\n\r\n");
+		std::string body = request.substr(hdrEnd + 4);
+		for (auto &ch : body)
+			if (ch == '+')
+				ch = ' ';
+		QUrlQuery bodyQuery(QString::fromStdString(body));
+		for (auto &item : bodyQuery.queryItems(QUrl::FullyDecoded))
+			query.addQueryItem(item.first, item.second);
+	}
+
+	if (path == "/" || path == "/index.html" || path == "/controller") {
+		return httpResponse(200, "OK", "text/html; charset=utf-8", webControllerHtml());
+	}
+	if (path == "/api" || path == "/api/") {
+		FunctionCall call = callFromQuery(query);
+		std::string out = runOnMain([call]() -> std::string {
+			if (call.name.isEmpty())
+				return "X" + ApiServer::stateXml().toStdString();
+			FunctionResult r = FUNCTIONS.execute(call, CallOrigin::Remote);
+			return (r.ok ? "O" : "E") + r.message.toStdString();
+		});
+		if (out.empty())
+			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
+		char kind = out[0];
+		out.erase(0, 1);
+		if (kind == 'X')
+			return httpResponse(200, "OK", "text/xml; charset=utf-8",
+					    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" + out);
+		if (kind == 'E')
+			return httpResponse(500, "Internal Server Error", "text/plain", out);
+		return httpResponse(200, "OK", "text/plain", out);
+	}
+	if (path == "/tallyupdate" || path == "/tallyupdate/") {
+		QString key = query.queryItemValue("key");
+		std::string out = runOnMain([key]() -> std::string {
+			Input *in = ENGINE->resolveInput(key);
+			Tally t = in ? ENGINE->tallyOf(in->key) : Tally::Off;
+			const char *col = t == Tally::Program ? "#ff0000" : t == Tally::Preview ? "#00ff00" : "#000000";
+			return std::string("tallyChange(\"") + col + "\");";
+		});
+		return httpResponse(200, "OK", "text/javascript", out);
+	}
+	if (path == "/tally" || path == "/tally/") {
+		std::string out = runOnMain([]() { return ApiServer::tallyString().toStdString(); });
+		return httpResponse(200, "OK", "text/plain", out);
+	}
+	if (path == "/functions" || path == "/functions/") {
+		std::string out = runOnMain([]() {
+			QString s;
+			for (const QString &cat : FUNCTIONS.categories()) {
+				s += "## " + cat + "\n";
+				for (auto *f : FUNCTIONS.inCategory(cat))
+					s += f->name + (f->usesInput ? " [Input]" : "") +
+					     (f->valueHint.isEmpty() ? "" : " [Value: " + f->valueHint + "]") + " - " +
+					     f->description + "\n";
+				s += "\n";
+			}
+			return s.toStdString();
+		});
+		return httpResponse(200, "OK", "text/plain; charset=utf-8", out);
+	}
+	return httpResponse(404, "Not Found", "text/plain", "Not found");
+}
+
+std::string ApiServer::handleTcpLine(Client &client, const std::string &lineIn, bool &quit)
+{
+	QString line = QString::fromStdString(lineIn).trimmed();
+	QString cmd = line.section(' ', 0, 0).toUpper();
+	QString rest = line.section(' ', 1);
+
+	if (cmd == "QUIT") {
+		quit = true;
+		return "QUIT OK Bye\r\n";
+	}
+	if (cmd == "VERSION")
+		return "VERSION OK 27.0.0.0\r\n";
+	if (cmd == "XML") {
+		std::string xml = runOnMain([]() { return ApiServer::stateXml().toStdString(); });
+		return "XML " + std::to_string(xml.size()) + "\r\n" + xml;
+	}
+	if (cmd == "TALLY") {
+		std::string t = runOnMain([]() { return ApiServer::tallyString().toStdString(); });
+		return "TALLY OK " + t + "\r\n";
+	}
+	if (cmd == "SUBSCRIBE" || cmd == "UNSUBSCRIBE") {
+		bool on = cmd == "SUBSCRIBE";
+		QString what = rest.trimmed().toUpper();
+		if (what == "TALLY") {
+			client.tally = on;
+			std::string resp = cmd.toStdString() + " OK TALLY\r\n";
+			if (on) {
+				std::string t = runOnMain([]() { return ApiServer::tallyString().toStdString(); });
+				resp += "TALLY OK " + t + "\r\n";
+			}
+			return resp;
+		}
+		if (what == "ACTS") {
+			client.acts = on;
+			return cmd.toStdString() + " OK ACTS\r\n";
+		}
+		return cmd.toStdString() + " ER Unknown subscription\r\n";
+	}
+	if (cmd == "FUNCTION") {
+		QString name = rest.section(' ', 0, 0);
+		QString q = rest.section(' ', 1);
+		q.replace('+', ' ');
+		QUrlQuery query(q);
+		FunctionCall call = callFromQuery(query);
+		call.name = name;
+		std::string out = runOnMain([call]() -> std::string {
+			FunctionResult r = FUNCTIONS.execute(call, CallOrigin::Remote);
+			return (r.ok ? "O" : "E") + r.message.toStdString();
+		});
+		if (out.empty())
+			return "FUNCTION ER Timeout\r\n";
+		if (out[0] == 'O')
+			return "FUNCTION OK Completed\r\n";
+		return "FUNCTION ER " + out.substr(1) + "\r\n";
+	}
+	return cmd.toStdString() + " ER Unknown command\r\n";
+}
+
+/* ------------------------------------------------------------------ */
+
+void ApiServer::save(obs_data_t *data) const
+{
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_bool(d, "http_enabled", m_settings.httpEnabled);
+	obs_data_set_int(d, "http_port", m_settings.httpPort);
+	obs_data_set_bool(d, "tcp_enabled", m_settings.tcpEnabled);
+	obs_data_set_int(d, "tcp_port", m_settings.tcpPort);
+	obs_data_set_bool(d, "localhost_only", m_settings.localhostOnly);
+	obs_data_set_bool(d, "allow_local_only", m_settings.allowLocalOnlyFunctions);
+	obs_data_set_obj(data, "api", d);
+}
+
+void ApiServer::load(obs_data_t *data)
+{
+	OBSDataAutoRelease d = obs_data_get_obj(data, "api");
+	Settings s;
+	if (d) {
+		s.httpEnabled = obs_data_get_bool(d, "http_enabled");
+		s.httpPort = (int)obs_data_get_int(d, "http_port");
+		s.tcpEnabled = obs_data_get_bool(d, "tcp_enabled");
+		s.tcpPort = (int)obs_data_get_int(d, "tcp_port");
+		s.localhostOnly = obs_data_get_bool(d, "localhost_only");
+		s.allowLocalOnlyFunctions = obs_data_get_bool(d, "allow_local_only");
+		if (s.httpPort <= 0)
+			s.httpPort = 8088;
+		if (s.tcpPort <= 0)
+			s.tcpPort = 8099;
+	}
+	bool same = s.httpEnabled == m_settings.httpEnabled && s.httpPort == m_settings.httpPort &&
+		    s.tcpEnabled == m_settings.tcpEnabled && s.tcpPort == m_settings.tcpPort &&
+		    s.localhostOnly == m_settings.localhostOnly;
+	m_settings = s;
+	FUNCTIONS.allowRemoteLocalOnly = s.allowLocalOnlyFunctions;
+	if (!same || !m_running) {
+		stop();
+		start();
+	}
+}

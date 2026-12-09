@@ -1,0 +1,266 @@
+/*
+ * OpenMix Studio - a vMix-style live production switcher built on OBS
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+#pragma once
+
+#include <obs.hpp>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QHash>
+#include <QTimer>
+#include <atomic>
+#include <memory>
+#include <vector>
+
+constexpr int kMaxLayers = 10;
+constexpr int kTransitionButtons = 4;
+constexpr int kDefaultOverlayChannels = 4;
+constexpr int kMaxOverlayChannels = 8;
+
+enum class Tally { Off = 0, Program = 1, Preview = 2 };
+
+/* A layer of an input: another input composited on top, vMix multiview-layer style */
+struct InputLayer {
+	QString inputKey; /* empty = unused */
+	bool enabled = true;
+	/* normalized rect in canvas units 0..1 */
+	double x = 0.0, y = 0.0, w = 1.0, h = 1.0;
+	double cropL = 0, cropT = 0, cropR = 0, cropB = 0; /* pixels */
+	obs_sceneitem_t *item = nullptr;                   /* runtime */
+};
+
+struct AudioLevels {
+	std::atomic<float> peakL{-100.0f};
+	std::atomic<float> peakR{-100.0f};
+	std::atomic<float> magL{-100.0f};
+	std::atomic<float> magR{-100.0f};
+};
+
+struct Input {
+	QString key;   /* stable id (uuid) */
+	QString title; /* user-visible name */
+	OBSSource source; /* the primary source (camera, NDI, media...) */
+	OBSScene scene;   /* composite: source + layers */
+	obs_sceneitem_t *mainItem = nullptr;
+	obs_sceneitem_t *busItem = nullptr; /* item in the audio bus scene */
+	InputLayer layers[kMaxLayers];
+	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
+	bool loop = false;
+	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
+	obs_volmeter_t *volmeter = nullptr;
+	std::shared_ptr<AudioLevels> levels = std::make_shared<AudioLevels>();
+	OBSSignal mediaEndedSignal;
+	OBSSignal mediaStartedSignal;
+
+	obs_source_t *sceneSource() const { return obs_scene_get_source(scene); }
+	QString typeId() const { return QString::fromUtf8(obs_source_get_unversioned_id(source)); }
+};
+
+struct TransitionSlot {
+	QString type = "fade_transition"; /* obs transition type id */
+	int durationMs = 500;
+	OBSSource source;                 /* private transition source */
+	obs_sceneitem_t *item = nullptr;      /* in master scene */
+	obs_sceneitem_t *cleanItem = nullptr; /* in clean-feed scene */
+};
+
+struct OverlayChannel {
+	QString type = "fade_transition";
+	int durationMs = 500;
+	OBSSource source;
+	obs_sceneitem_t *item = nullptr;
+	obs_sceneitem_t *ovItem = nullptr; /* in overlays-only scene */
+	QString inputKey; /* currently shown input, empty if none */
+};
+
+class OpenMixEngine : public QObject {
+	Q_OBJECT
+
+public:
+	static OpenMixEngine *instance();
+	static void destroyInstance();
+
+	/* lifecycle */
+	void initialize();                 /* builds master scene etc. */
+	void shutdown();                   /* releases all OBS objects */
+	bool isInitialized() const { return m_initialized; }
+	void load(obs_data_t *data);       /* from scene collection */
+	void save(obs_data_t *data) const; /* into scene collection */
+	void takeOverProgram();            /* make OBS program show our master */
+
+	/* inputs */
+	int inputCount() const { return (int)m_inputs.size(); }
+	Input *inputAt(int index) const;
+	Input *inputByKey(const QString &key) const;
+	int indexOf(const QString &key) const;
+	Input *resolveInput(const QString &ref) const; /* number, key or title */
+	QString addInput(obs_source_t *source, const QString &title = QString(), const QString &key = QString());
+	QString createInput(const QString &typeId, const QString &title, obs_data_t *settings = nullptr);
+	void removeInput(const QString &key);
+	void moveInput(const QString &key, int newIndex);
+	void renameInput(const QString &key, const QString &title);
+	QString duplicateInput(const QString &key);
+
+	/* layers */
+	void setLayer(const QString &inputKey, int layer, const QString &layerInputKey);
+	void setLayerEnabled(const QString &inputKey, int layer, bool enabled);
+	void setLayerRect(const QString &inputKey, int layer, double x, double y, double w, double h);
+	void setLayerCrop(const QString &inputKey, int layer, double l, double t, double r, double b);
+	void setInputZoomPan(const QString &inputKey, double zoom, double panX, double panY);
+
+	/* switching */
+	QString previewKey() const { return m_previewKey; }
+	QString programKey() const { return m_programKey; }
+	void setPreview(const QString &key);
+	void cut();                      /* preview -> program, instantly */
+	void cutDirect(const QString &key); /* key straight to program */
+	void transition(int button);     /* 0..3, uses that button's effect */
+	void transitionWith(const QString &type, int durationMs);
+	void quickPlay(const QString &key);
+	bool isTransitioning() const;
+	void setTBar(double position); /* 0..1 manual transition */
+	double tBar() const { return m_tbar; }
+
+	TransitionSlot &transitionSlot(int i) { return m_transitions[i]; }
+	void setTransitionEffect(int button, const QString &type);
+	void setTransitionDuration(int button, int ms);
+	void openTransitionProperties(int button);
+
+	/* overlays */
+	int overlayChannelCount() const { return m_overlayCount; }
+	void setOverlayChannelCount(int count);
+	OverlayChannel &overlay(int ch) { return m_overlays[ch]; }
+	void overlayIn(int ch, const QString &key);
+	void overlayOut(int ch);
+	void overlayToggle(int ch, const QString &key);
+	void overlayAllOff();
+	void setOverlayEffect(int ch, const QString &type, int durationMs);
+
+	/* fade to black */
+	void fadeToBlack(int durationMs = -1);
+	bool isFadedToBlack() const { return m_ftb; }
+
+	/* audio */
+	void setAudioAlwaysOn(const QString &key, bool on);
+	void setVolume(const QString &key, double percent);
+	void fadeVolume(const QString &key, double percent, int ms);
+	void setMuted(const QString &key, bool muted);
+	double volumePercent(const QString &key) const;
+	bool isMuted(const QString &key) const;
+	std::shared_ptr<AudioLevels> masterLevels() const { return m_masterLevels; }
+
+	/* media */
+	void mediaPlay(const QString &key);
+	void mediaPause(const QString &key);
+	void mediaPlayPause(const QString &key);
+	void mediaRestart(const QString &key);
+	void mediaStop(const QString &key);
+	void mediaSetLoop(const QString &key, bool loop);
+	void mediaSeek(const QString &key, int64_t ms);
+	void mediaNext(const QString &key);
+	void mediaPrevious(const QString &key);
+
+	/* tally */
+	Tally tallyOf(const QString &key) const;
+	bool isOnOverlay(const QString &key) const;
+
+	/* sources used by external outputs & multiview */
+	obs_source_t *masterSource() const { return obs_scene_get_source(m_master); }
+	obs_source_t *cleanSource() const { return obs_scene_get_source(m_clean); }
+	obs_source_t *multiviewSource() const { return obs_scene_get_source(m_multiview); }
+	obs_source_t *overlaysSource() const { return obs_scene_get_source(m_overlayOnly); }
+	obs_source_t *previewSource() const;
+
+	/* dynamic variables (usable by triggers/conditions) */
+	QString variable(const QString &name) const { return m_variables.value(name); }
+	void setVariable(const QString &name, const QString &value);
+	const QHash<QString, QString> &variables() const { return m_variables; }
+
+	/* misc settings */
+	int ftbDurationMs() const { return m_ftbDurationMs; }
+	void setFtbDuration(int ms) { m_ftbDurationMs = ms; }
+	bool tbarActive() const { return m_tbarActive; }
+
+	/* transition types available on this system */
+	static QVector<QPair<QString, QString>> availableTransitions();
+	static QString transitionDisplayName(const QString &type);
+
+signals:
+	void inputsChanged();
+	void inputUpdated(const QString &key);
+	void tallyChanged();
+	void transitionStarted(const QString &newProgram, const QString &oldProgram);
+	void overlayChanged(int channel, const QString &inputKey, bool in);
+	void ftbChanged(bool on);
+	void tbarChanged(double pos);
+	void transitionSettingsChanged();
+	void mediaEnded(const QString &key);
+	void mediaStarted(const QString &key);
+	void stateLoaded();
+	void variableChanged(const QString &name, const QString &value);
+
+private:
+	OpenMixEngine();
+	~OpenMixEngine() override;
+
+	void buildMaster();
+	void rebuildTransitionSource(int i);
+	void rebuildOverlaySource(int ch);
+	void showTransitionSlot(int i);
+	void startTransition(int slot, const QString &type, int durationMs, obs_source_t *dest);
+	void applyLayer(Input *in, int layer);
+	void applyMainTransform(Input *in);
+	void refreshAudioBus();
+	void attachInputRuntime(Input *in);
+	void detachInputRuntime(Input *in);
+	void removeLayersReferencing(const QString &key);
+	void rebuildMultiview();
+	void updateMultiviewLabels();
+	void swapAfterTransition(const QString &newProgram);
+	void canvasSize(uint32_t &cx, uint32_t &cy) const;
+	obs_source_t *createPrivateTransition(const QString &type, const char *name);
+
+	bool m_initialized = false;
+	std::vector<std::unique_ptr<Input>> m_inputs;
+	QString m_previewKey, m_programKey;
+
+	OBSScene m_master;    /* public "OpenMix Program" scene */
+	OBSScene m_clean;     /* program without overlays */
+	OBSScene m_empty;     /* nothing */
+	OBSScene m_audioBus;  /* always-on audio inputs */
+	OBSScene m_multiview; /* multiview composition */
+	OBSScene m_overlayOnly; /* overlay channels only, transparent elsewhere */
+	OBSSource m_black;
+	OBSSource m_ftbTransition;
+	obs_sceneitem_t *m_ftbItem = nullptr;
+	obs_sceneitem_t *m_ftbCleanItem = nullptr;
+	obs_sceneitem_t *m_busItem = nullptr;
+	bool m_ftb = false;
+	int m_ftbDurationMs = 1000;
+
+	TransitionSlot m_transitions[kTransitionButtons + 1]; /* [4] = ad-hoc slot */
+	int m_activeSlot = 0;
+	OverlayChannel m_overlays[kMaxOverlayChannels];
+	int m_overlayCount = kDefaultOverlayChannels;
+
+	double m_tbar = 0.0;
+	bool m_tbarActive = false;
+	QString m_tbarDest;
+
+	std::vector<OBSSource> m_mvLabels;
+	std::shared_ptr<AudioLevels> m_masterLevels = std::make_shared<AudioLevels>();
+	QHash<QString, QString> m_variables;
+	QHash<QString, QTimer *> m_volumeFades;
+	QTimer m_mvTimer;
+	static void masterAudioCallback(void *param, size_t mix_idx, struct audio_data *data);
+};
+
+#define ENGINE (OpenMixEngine::instance())
