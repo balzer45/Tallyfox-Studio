@@ -149,6 +149,10 @@ QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, 
 	/* a return feed is for the guest to follow the show, not broadcast quality */
 	obs_data_set_int(o->settings, "bitrate", 2500);
 	obs_data_set_int(o->settings, "keyint_sec", 1);
+	/* 720p: lighter for the guest's browser and connection, and plenty to follow the show */
+	obs_data_set_int(o->settings, "scale_cx", 1280);
+	obs_data_set_int(o->settings, "scale_cy", 720);
+	obs_data_set_int(o->settings, "call_defaults", 2);
 	obs_data_set_bool(o->settings, "reconnect", true);
 	om->setFeed(id, feed.isEmpty() ? QStringLiteral("program") : feed);
 
@@ -281,6 +285,12 @@ void startWatchdog()
 			ExternalOutput *o = c.returnOutput.isEmpty() ? nullptr : om->byId(c.returnOutput);
 			if (!o || !obs_data_get_bool(o->settings, "call_armed") || om->isActive(o->id))
 				continue;
+			if (obs_data_get_int(o->settings, "call_defaults") < 2) {
+				/* return feeds made before the 720p default */
+				obs_data_set_int(o->settings, "scale_cx", 1280);
+				obs_data_set_int(o->settings, "scale_cy", 720);
+				obs_data_set_int(o->settings, "call_defaults", 2);
+			}
 			/* calls made before this fix saved the bare relay URL */
 			const QByteArray want = returnPublishUrl(c).toUtf8();
 			if (strcmp(obs_data_get_string(o->settings, "server"), want.constData()) != 0)

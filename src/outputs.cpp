@@ -527,6 +527,21 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 	QByteArray vidU = vid.toUtf8();
 	QByteArray vname = QStringLiteral("OpenMix %1 %2video").arg(o->name, suffix).toUtf8();
 	OBSDataAutoRelease vs = buildVideoEncoderSettings(vidU.constData(), s);
+	if (o->kind == "stream" &&
+	    QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).compare("whip", Qt::CaseInsensitive) == 0) {
+		/* What OBS's own WHIP service applies to its encoders "for maximum compatibility with
+		 * webrtc peers": SPS/PPS before every keyframe (hardware decoders in browsers and
+		 * Safari need them to pick up the stream again; without them the picture can play for
+		 * one keyframe interval and freeze) and no B-frames. */
+		obs_data_set_bool(vs, "repeat_headers", true);
+		obs_data_set_int(vs, "bf", 0);
+		if (obs_data_get_bool(o->settings, "call_return")) {
+			/* a call return is interactive: no look-ahead delay (NVENC) */
+			obs_data_set_bool(vs, "lookahead", false);
+		}
+		obs_log(LOG_INFO, "Output '%s': WebRTC encoder settings (SPS/PPS on every keyframe, no B-frames%s)",
+			o->name.toUtf8().constData(), obs_data_get_bool(o->settings, "call_return") ? ", no look-ahead" : "");
+	}
 	OBSEncoderAutoRelease venc = obs_video_encoder_create(vidU.constData(), vname.constData(), vs, nullptr);
 	if (!venc) {
 		error = "Could not create the video encoder " + vid;

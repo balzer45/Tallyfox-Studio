@@ -370,6 +370,13 @@ fragment"). The invite link of a password call now ends in `&unsafe`, which lets
 accept the return feed. The guest's camera still needs the password: a viewer with a wrong
 password or none got no video in the test.
 
+If the return feed plays for about a second and then freezes in the guest's browser, the
+encoder was not repeating its SPS/PPS headers before each keyframe (OBS's NVENC default).
+Browsers decoding on the GPU and Safari need them, and OBS's own WHIP service turns them on.
+OpenMix now does the same for every WHIP output (plus no B-frames, and no look-ahead on call
+returns); the OBS log shows "WebRTC encoder settings" when the output starts. Return feeds now
+default to 1280×720 (Output settings → scale), which is lighter for the guest.
+
 "The guest's page did not take the return feed…" on the return feed means OBS got no usable
 answer for that token. Either no page was open (the relay waits 10 s and OBS gives up after 8),
 or the guest has an older link: one from before the return feed existed has no `&whip=` part,
