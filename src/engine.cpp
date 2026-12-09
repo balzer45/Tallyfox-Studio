@@ -1,0 +1,1828 @@
+/*
+ * OpenMix Studio - switching engine
+ *
+ * Signal flow (bottom to top of the master "OpenMix Program" scene):
+ *   [audio bus]  off-canvas scene holding "Always On" audio inputs
+ *   [T1..T4,TX]  one transition source per transition button; only the
+ *                active one is visible. Each holds the program input's
+ *                composite scene (input source + its layers).
+ *   [OV1..OVn]   overlay channels, each a transition source between
+ *                "empty" and an input composite.
+ *   [FTB]        fade-to-black transition between "empty" and black.
+ *
+ * A second "clean" scene shares the T1..T4 transitions + FTB without
+ * overlays, giving a clean program feed for external outputs.
+ */
+#include "engine.hpp"
+#include "plugin-support.h"
+
+#include <obs-frontend-api.h>
+#include <util/platform.h>
+#include <QUuid>
+#include <QPointer>
+#include <cmath>
+#include <algorithm>
+
+static OpenMixEngine *g_engine = nullptr;
+static const char *kMasterName = "OpenMix Program";
+
+OpenMixEngine *OpenMixEngine::instance()
+{
+	if (!g_engine)
+		g_engine = new OpenMixEngine();
+	return g_engine;
+}
+
+void OpenMixEngine::destroyInstance()
+{
+	if (g_engine) {
+		g_engine->shutdown();
+		delete g_engine;
+		g_engine = nullptr;
+	}
+}
+
+OpenMixEngine::OpenMixEngine()
+{
+	m_transitions[0].type = "fade_transition";
+	m_transitions[0].durationMs = 500;
+	m_transitions[1].type = "swipe_transition";
+	m_transitions[1].durationMs = 1000;
+	m_transitions[2].type = "slide_transition";
+	m_transitions[2].durationMs = 1000;
+	m_transitions[3].type = "wipe_transition";
+	m_transitions[3].durationMs = 1000;
+	m_transitions[4].type = "fade_transition";
+
+	m_mvTimer.setSingleShot(true);
+	m_mvTimer.setInterval(50);
+	connect(&m_mvTimer, &QTimer::timeout, this, &OpenMixEngine::rebuildMultiview);
+	connect(this, &OpenMixEngine::inputsChanged, this, [this]() { m_mvTimer.start(); });
+	connect(this, &OpenMixEngine::tallyChanged, this, &OpenMixEngine::updateMultiviewLabels);
+}
+
+OpenMixEngine::~OpenMixEngine() = default;
+
+void OpenMixEngine::canvasSize(uint32_t &cx, uint32_t &cy) const
+{
+	obs_video_info ovi = {};
+	if (obs_get_video_info(&ovi)) {
+		cx = ovi.base_width;
+		cy = ovi.base_height;
+	} else {
+		cx = 1920;
+		cy = 1080;
+	}
+}
+
+QVector<QPair<QString, QString>> OpenMixEngine::availableTransitions()
+{
+	QVector<QPair<QString, QString>> list;
+	const char *id;
+	for (size_t i = 0; obs_enum_transition_types(i, &id); i++) {
+		const char *name = obs_source_get_display_name(id);
+		if (!name)
+			continue;
+		uint32_t caps = obs_get_source_output_flags(id);
+		if (caps & OBS_SOURCE_DEPRECATED)
+			continue;
+		list.append({QString::fromUtf8(id), QString::fromUtf8(name)});
+	}
+	return list;
+}
+
+QString OpenMixEngine::transitionDisplayName(const QString &type)
+{
+	const char *name = obs_source_get_display_name(type.toUtf8().constData());
+	return name ? QString::fromUtf8(name) : type;
+}
+
+obs_source_t *OpenMixEngine::createPrivateTransition(const QString &type, const char *name)
+{
+	QByteArray t = type.toUtf8();
+	if (!obs_source_get_display_name(t.constData()))
+		t = "fade_transition";
+	obs_source_t *tr = obs_source_create_private(t.constData(), name, nullptr);
+	if (!tr)
+		tr = obs_source_create_private("fade_transition", name, nullptr);
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+	obs_transition_set_size(tr, cx, cy);
+	obs_transition_set_alignment(tr, OBS_ALIGN_CENTER);
+	obs_transition_set_scale_type(tr, OBS_TRANSITION_SCALE_ASPECT);
+	return tr;
+}
+
+/* ------------------------------------------------------------------ */
+/* lifecycle                                                          */
+
+void OpenMixEngine::initialize()
+{
+	if (m_initialized)
+		return;
+
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+
+	/* master scene: reuse the public one from the scene collection if present */
+	OBSSourceAutoRelease existing = obs_get_source_by_name(kMasterName);
+	if (existing && obs_scene_from_source(existing)) {
+		m_master = obs_scene_from_source(existing);
+		/* wipe whatever OBS restored - we rebuild every item ourselves */
+		obs_scene_enum_items(
+			m_master,
+			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+				obs_sceneitem_remove(item);
+				return true;
+			},
+			nullptr);
+	} else {
+		OBSSceneAutoRelease s = obs_scene_create(kMasterName);
+		m_master = s.Get();
+	}
+
+	OBSSceneAutoRelease clean = obs_scene_create_private("OpenMix Clean Program");
+	m_clean = clean.Get();
+	OBSSceneAutoRelease empty = obs_scene_create_private("OpenMix Empty");
+	m_empty = empty.Get();
+	OBSSceneAutoRelease bus = obs_scene_create_private("OpenMix Audio Bus");
+	m_audioBus = bus.Get();
+	OBSSceneAutoRelease mv = obs_scene_create_private("OpenMix Multiview");
+	m_multiview = mv.Get();
+	OBSSceneAutoRelease ovo = obs_scene_create_private("OpenMix Overlays Only");
+	m_overlayOnly = ovo.Get();
+
+	OBSDataAutoRelease blackSettings = obs_data_create();
+	obs_data_set_int(blackSettings, "color", 0xFF000000);
+	obs_data_set_int(blackSettings, "width", cx);
+	obs_data_set_int(blackSettings, "height", cy);
+	OBSSourceAutoRelease black = obs_source_create_private("color_source_v3", "OpenMix Black", blackSettings);
+	if (!black)
+		black = obs_source_create_private("color_source", "OpenMix Black", blackSettings);
+	m_black = black.Get();
+
+	buildMaster();
+
+	for (int b = 0; b < kAudioBuses; b++)
+		obs_add_raw_audio_callback((size_t)b, nullptr, masterAudioCallback, m_busLevels[b].get());
+
+	m_initialized = true;
+	rebuildMultiview();
+}
+
+void OpenMixEngine::buildMaster()
+{
+	/* audio bus, parked off canvas so only its audio matters */
+	m_busItem = obs_scene_add(m_master, obs_scene_get_source(m_audioBus));
+	vec2 off = {-100000.0f, -100000.0f};
+	obs_sceneitem_set_pos(m_busItem, &off);
+	obs_sceneitem_set_locked(m_busItem, true);
+
+	for (int i = 0; i <= kTransitionButtons; i++)
+		rebuildTransitionSource(i);
+	showTransitionSlot(0);
+
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++)
+		rebuildOverlaySource(ch);
+
+	OBSSourceAutoRelease ftb = createPrivateTransition("fade_transition", "OpenMix FTB");
+	m_ftbTransition = ftb.Get();
+	obs_transition_set(m_ftbTransition, obs_scene_get_source(m_empty));
+	m_ftbItem = obs_scene_add(m_master, m_ftbTransition);
+	m_ftbCleanItem = obs_scene_add(m_clean, m_ftbTransition);
+}
+
+static void transitionStopSignal(void *data, calldata_t *)
+{
+	auto *engine = static_cast<OpenMixEngine *>(data);
+	QMetaObject::invokeMethod(engine, [engine]() { emit engine->tallyChanged(); }, Qt::QueuedConnection);
+}
+
+void OpenMixEngine::rebuildTransitionSource(int i)
+{
+	TransitionSlot &t = m_transitions[i];
+	obs_source_t *current = nullptr;
+	if (t.source)
+		current = obs_transition_get_active_source(t.source);
+
+	QByteArray name = QStringLiteral("OpenMix Transition %1").arg(i + 1).toUtf8();
+	OBSSourceAutoRelease tr = createPrivateTransition(t.type, name.constData());
+	t.type = QString::fromUtf8(obs_source_get_unversioned_id(tr));
+	signal_handler_connect(obs_source_get_signal_handler(tr), "transition_stop", transitionStopSignal, this);
+
+	bool wasVisible = t.item ? obs_sceneitem_visible(t.item) : (i == m_activeSlot);
+	obs_transition_set(tr, current ? current : obs_scene_get_source(m_empty));
+	if (current)
+		obs_source_release(current);
+
+	/* insert at the same stacking position */
+	if (t.item) {
+		int order = obs_sceneitem_get_order_position(t.item);
+		obs_sceneitem_t *newItem = obs_scene_add(m_master, tr);
+		obs_sceneitem_set_order_position(newItem, order);
+		obs_sceneitem_set_visible(newItem, wasVisible);
+		obs_sceneitem_remove(t.item);
+		t.item = newItem;
+
+		int cleanOrder = obs_sceneitem_get_order_position(t.cleanItem);
+		obs_sceneitem_t *newClean = obs_scene_add(m_clean, tr);
+		obs_sceneitem_set_order_position(newClean, cleanOrder);
+		obs_sceneitem_set_visible(newClean, wasVisible);
+		obs_sceneitem_remove(t.cleanItem);
+		t.cleanItem = newClean;
+	} else {
+		t.item = obs_scene_add(m_master, tr);
+		t.cleanItem = obs_scene_add(m_clean, tr);
+		obs_sceneitem_set_visible(t.item, wasVisible);
+		obs_sceneitem_set_visible(t.cleanItem, wasVisible);
+	}
+	if (t.source)
+		signal_handler_disconnect(obs_source_get_signal_handler(t.source), "transition_stop",
+					  transitionStopSignal, this);
+	t.source = tr.Get();
+	if (m_initialized)
+		rebuildCustomMixes();
+}
+
+void OpenMixEngine::rebuildOverlaySource(int ch)
+{
+	OverlayChannel &o = m_overlays[ch];
+	QByteArray name = QStringLiteral("OpenMix Overlay %1").arg(ch + 1).toUtf8();
+	OBSSourceAutoRelease tr = createPrivateTransition(o.type, name.constData());
+	o.type = QString::fromUtf8(obs_source_get_unversioned_id(tr));
+	Input *in = inputByKey(o.inputKey);
+	obs_transition_set(tr, in ? in->sceneSource() : obs_scene_get_source(m_empty));
+
+	if (o.item) {
+		int order = obs_sceneitem_get_order_position(o.item);
+		obs_sceneitem_t *newItem = obs_scene_add(m_master, tr);
+		obs_sceneitem_set_order_position(newItem, order);
+		obs_sceneitem_remove(o.item);
+		o.item = newItem;
+		int ovOrder = obs_sceneitem_get_order_position(o.ovItem);
+		obs_sceneitem_t *newOv = obs_scene_add(m_overlayOnly, tr);
+		obs_sceneitem_set_order_position(newOv, ovOrder);
+		obs_sceneitem_remove(o.ovItem);
+		o.ovItem = newOv;
+	} else {
+		o.item = obs_scene_add(m_master, tr);
+		o.ovItem = obs_scene_add(m_overlayOnly, tr);
+	}
+	obs_sceneitem_set_visible(o.item, ch < m_overlayCount);
+	obs_sceneitem_set_visible(o.ovItem, ch < m_overlayCount);
+	o.source = tr.Get();
+	if (m_initialized)
+		rebuildCustomMixes();
+}
+
+void OpenMixEngine::showTransitionSlot(int i)
+{
+	/* show the new one first so the program never drops out */
+	obs_sceneitem_set_visible(m_transitions[i].item, true);
+	obs_sceneitem_set_visible(m_transitions[i].cleanItem, true);
+	for (int j = 0; j <= kTransitionButtons; j++) {
+		if (j == i)
+			continue;
+		obs_sceneitem_set_visible(m_transitions[j].item, false);
+		obs_sceneitem_set_visible(m_transitions[j].cleanItem, false);
+		obs_transition_set(m_transitions[j].source, obs_scene_get_source(m_empty));
+	}
+	for (auto it = m_mixes.begin(); it != m_mixes.end(); ++it) {
+		if (it->trans[i])
+			obs_sceneitem_set_visible(it->trans[i], true);
+		for (int j = 0; j <= kTransitionButtons; j++)
+			if (j != i && it->trans[j])
+				obs_sceneitem_set_visible(it->trans[j], false);
+	}
+	m_activeSlot = i;
+}
+
+/* ------------------------------------------------------------------ */
+/* per-output custom mixes                                            */
+
+void OpenMixEngine::populateCustomMix(CustomMix &mix)
+{
+	obs_scene_enum_items(
+		mix.scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	for (auto &t : mix.trans)
+		t = nullptr;
+
+	if (mix.base == "program") {
+		for (int j = 0; j <= kTransitionButtons; j++) {
+			if (!m_transitions[j].source)
+				continue;
+			mix.trans[j] = obs_scene_add(mix.scene, m_transitions[j].source);
+			obs_sceneitem_set_visible(mix.trans[j], j == m_activeSlot);
+		}
+	} else if (mix.base.startsWith("input:")) {
+		if (Input *in = inputByKey(mix.base.mid(6)))
+			obs_scene_add(mix.scene, in->sceneSource());
+	} else if (mix.base.startsWith("obs:")) {
+		OBSSourceAutoRelease src = obs_get_source_by_uuid(mix.base.mid(4).toUtf8().constData());
+		if (src && src.Get() != obs_scene_get_source(mix.scene)) {
+			obs_sceneitem_t *item = obs_scene_add(mix.scene, src);
+			if (item && !obs_scene_from_source(src)) {
+				/* a plain source (camera, media...) - fit it to the canvas like an input */
+				uint32_t cx, cy;
+				canvasSize(cx, cy);
+				vec2 bounds = {(float)cx, (float)cy};
+				obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+				obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+				obs_sceneitem_set_bounds(item, &bounds);
+			}
+		}
+	}
+
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		if ((mix.mask & (1u << ch)) && m_overlays[ch].source)
+			obs_scene_add(mix.scene, m_overlays[ch].source);
+
+	if (mix.base == "program" && m_ftbTransition)
+		obs_scene_add(mix.scene, m_ftbTransition);
+}
+
+void OpenMixEngine::rebuildCustomMixes()
+{
+	for (auto it = m_mixes.begin(); it != m_mixes.end(); ++it)
+		populateCustomMix(*it);
+}
+
+obs_source_t *OpenMixEngine::customMix(const QString &id, const QString &base, uint32_t mask)
+{
+	if (!m_initialized)
+		return nullptr;
+	auto it = m_mixes.find(id);
+	if (it == m_mixes.end()) {
+		CustomMix mix;
+		QByteArray name = QStringLiteral("OpenMix Output Mix %1").arg(id.left(8)).toUtf8();
+		OBSSceneAutoRelease scene = obs_scene_create_private(name.constData());
+		mix.scene = scene.Get();
+		mix.base = base;
+		mix.mask = mask;
+		populateCustomMix(mix);
+		it = m_mixes.insert(id, mix);
+	} else if (it->base != base || it->mask != mask) {
+		it->base = base;
+		it->mask = mask;
+		populateCustomMix(*it);
+	}
+	return obs_scene_get_source(it->scene);
+}
+
+void OpenMixEngine::releaseCustomMix(const QString &id)
+{
+	auto it = m_mixes.find(id);
+	if (it == m_mixes.end())
+		return;
+	obs_scene_enum_items(
+		it->scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	m_mixes.erase(it);
+}
+
+void OpenMixEngine::shutdown()
+{
+	if (!m_initialized)
+		return;
+	m_initialized = false;
+
+	for (int b = 0; b < kAudioBuses; b++)
+		obs_remove_raw_audio_callback((size_t)b, masterAudioCallback, m_busLevels[b].get());
+
+	for (auto *t : m_volumeFades)
+		t->deleteLater();
+	m_volumeFades.clear();
+
+	for (const QString &id : m_mixes.keys())
+		releaseCustomMix(id);
+
+	for (int i = 0; i <= kTransitionButtons; i++) {
+		TransitionSlot &t = m_transitions[i];
+		if (t.source) {
+			signal_handler_disconnect(obs_source_get_signal_handler(t.source), "transition_stop",
+						  transitionStopSignal, this);
+			obs_transition_clear(t.source);
+		}
+		t.source = nullptr;
+		t.item = t.cleanItem = nullptr;
+	}
+	for (auto &o : m_overlays) {
+		if (o.source)
+			obs_transition_clear(o.source);
+		o.source = nullptr;
+		o.item = nullptr;
+		o.ovItem = nullptr;
+		o.inputKey.clear();
+	}
+	if (m_ftbTransition)
+		obs_transition_clear(m_ftbTransition);
+	m_ftbTransition = nullptr;
+	m_ftbItem = m_ftbCleanItem = m_busItem = nullptr;
+	m_ftb = false;
+
+	for (auto &in : m_inputs)
+		detachInputRuntime(in.get());
+	m_inputs.clear();
+
+	m_mvLabels.clear();
+	if (m_master) {
+		obs_scene_enum_items(
+			m_master,
+			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+				obs_sceneitem_remove(item);
+				return true;
+			},
+			nullptr);
+	}
+	m_master = nullptr;
+	m_clean = nullptr;
+	m_empty = nullptr;
+	m_audioBus = nullptr;
+	m_multiview = nullptr;
+	m_overlayOnly = nullptr;
+	m_black = nullptr;
+	m_previewKey.clear();
+	m_programKey.clear();
+	m_tbar = 0;
+	m_tbarActive = false;
+	m_variables.clear();
+	emit inputsChanged();
+	emit tallyChanged();
+}
+
+void OpenMixEngine::takeOverProgram()
+{
+	if (!m_master)
+		return;
+	obs_source_t *src = obs_scene_get_source(m_master);
+	if (obs_frontend_preview_program_mode_active())
+		obs_frontend_set_preview_program_mode(false);
+	obs_frontend_set_current_scene(src);
+}
+
+/* ------------------------------------------------------------------ */
+/* inputs                                                             */
+
+Input *OpenMixEngine::inputAt(int index) const
+{
+	if (index < 0 || index >= (int)m_inputs.size())
+		return nullptr;
+	return m_inputs[index].get();
+}
+
+Input *OpenMixEngine::inputByKey(const QString &key) const
+{
+	if (key.isEmpty())
+		return nullptr;
+	for (auto &in : m_inputs)
+		if (in->key == key)
+			return in.get();
+	return nullptr;
+}
+
+int OpenMixEngine::indexOf(const QString &key) const
+{
+	for (int i = 0; i < (int)m_inputs.size(); i++)
+		if (m_inputs[i]->key == key)
+			return i;
+	return -1;
+}
+
+Input *OpenMixEngine::resolveInput(const QString &refIn) const
+{
+	QString ref = refIn.trimmed();
+	if (ref.isEmpty())
+		return nullptr;
+	bool ok = false;
+	int n = ref.toInt(&ok);
+	if (ok)
+		return inputAt(n - 1);
+	if (Input *in = inputByKey(ref))
+		return in;
+	for (auto &in : m_inputs)
+		if (in->title.compare(ref, Qt::CaseInsensitive) == 0)
+			return in.get();
+	return nullptr;
+}
+
+static void volmeterCallback(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+			     const float peak[MAX_AUDIO_CHANNELS], const float[MAX_AUDIO_CHANNELS])
+{
+	auto *lv = static_cast<AudioLevels *>(param);
+	lv->peakL = peak[0];
+	lv->peakR = peak[1];
+	lv->magL = magnitude[0];
+	lv->magR = magnitude[1];
+}
+
+static void mediaEndedSignal(void *data, calldata_t *cd)
+{
+	auto *engine = static_cast<OpenMixEngine *>(data);
+	obs_source_t *src = (obs_source_t *)calldata_ptr(cd, "source");
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(src);
+	QPointer<OpenMixEngine> guard(engine);
+	QMetaObject::invokeMethod(
+		engine,
+		[guard, w = OBSWeakSource(weak.Get())]() {
+			if (!guard)
+				return;
+			OBSSourceAutoRelease s = obs_weak_source_get_source(w);
+			for (int i = 0; i < guard->inputCount(); i++) {
+				Input *in = guard->inputAt(i);
+				if (in->source.Get() == s.Get()) {
+					emit guard->mediaEnded(in->key);
+					break;
+				}
+			}
+		},
+		Qt::QueuedConnection);
+}
+
+static void mediaStartedSignal(void *data, calldata_t *cd)
+{
+	auto *engine = static_cast<OpenMixEngine *>(data);
+	obs_source_t *src = (obs_source_t *)calldata_ptr(cd, "source");
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(src);
+	QPointer<OpenMixEngine> guard(engine);
+	QMetaObject::invokeMethod(
+		engine,
+		[guard, w = OBSWeakSource(weak.Get())]() {
+			if (!guard)
+				return;
+			OBSSourceAutoRelease s = obs_weak_source_get_source(w);
+			for (int i = 0; i < guard->inputCount(); i++) {
+				Input *in = guard->inputAt(i);
+				if (in->source.Get() == s.Get()) {
+					emit guard->mediaStarted(in->key);
+					break;
+				}
+			}
+		},
+		Qt::QueuedConnection);
+}
+
+void OpenMixEngine::attachInputRuntime(Input *in)
+{
+	uint32_t flags = obs_source_get_output_flags(in->source);
+	if (flags & OBS_SOURCE_AUDIO) {
+		in->volmeter = obs_volmeter_create(OBS_FADER_LOG);
+		obs_volmeter_attach_source(in->volmeter, in->source);
+		obs_volmeter_add_callback(in->volmeter, volmeterCallback, in->levels.get());
+	}
+	signal_handler_t *sh = obs_source_get_signal_handler(in->source);
+	in->mediaEndedSignal.Connect(sh, "media_ended", mediaEndedSignal, this);
+	in->mediaStartedSignal.Connect(sh, "media_started", mediaStartedSignal, this);
+
+	in->busItem = obs_scene_add(m_audioBus, in->source);
+	obs_sceneitem_set_visible(in->busItem, false);
+	obs_source_set_audio_mixers(in->source, in->audioBuses);
+}
+
+void OpenMixEngine::detachInputRuntime(Input *in)
+{
+	in->mediaEndedSignal.Disconnect();
+	in->mediaStartedSignal.Disconnect();
+	if (in->volmeter) {
+		obs_volmeter_remove_callback(in->volmeter, volmeterCallback, in->levels.get());
+		obs_volmeter_detach_source(in->volmeter);
+		obs_volmeter_destroy(in->volmeter);
+		in->volmeter = nullptr;
+	}
+	if (in->busItem)
+		obs_sceneitem_remove(in->busItem);
+	in->busItem = nullptr;
+	if (in->scene) {
+		obs_scene_enum_items(
+			in->scene,
+			[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+				obs_sceneitem_remove(item);
+				return true;
+			},
+			nullptr);
+	}
+	in->mainItem = nullptr;
+	for (auto &l : in->layers)
+		l.item = nullptr;
+}
+
+QString OpenMixEngine::addInput(obs_source_t *source, const QString &title, const QString &keyIn)
+{
+	if (!source || !m_initialized)
+		return QString();
+
+	auto in = std::make_unique<Input>();
+	in->key = keyIn.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : keyIn;
+	in->title = title.isEmpty() ? QString::fromUtf8(obs_source_get_name(source)) : title;
+	in->source = source;
+
+	QByteArray sceneName = QStringLiteral("OpenMix Input: %1").arg(in->title).toUtf8();
+	OBSSceneAutoRelease scene = obs_scene_create_private(sceneName.constData());
+	in->scene = scene.Get();
+	in->mainItem = obs_scene_add(in->scene, source);
+	applyMainTransform(in.get());
+	attachInputRuntime(in.get());
+
+	QString key = in->key;
+	m_inputs.push_back(std::move(in));
+
+	if (m_previewKey.isEmpty())
+		setPreview(key);
+	emit inputsChanged();
+	return key;
+}
+
+QString OpenMixEngine::createInput(const QString &typeId, const QString &title, obs_data_t *settings)
+{
+	QByteArray id = typeId.toUtf8();
+	QByteArray name = title.toUtf8();
+	OBSSourceAutoRelease src = obs_source_create_private(id.constData(), name.constData(), settings);
+	if (!src)
+		return QString();
+	return addInput(src, title);
+}
+
+void OpenMixEngine::removeLayersReferencing(const QString &key)
+{
+	for (auto &in : m_inputs) {
+		for (int l = 0; l < kMaxLayers; l++) {
+			if (in->layers[l].inputKey == key) {
+				in->layers[l].inputKey.clear();
+				applyLayer(in.get(), l);
+			}
+		}
+	}
+}
+
+void OpenMixEngine::removeInput(const QString &key)
+{
+	int idx = indexOf(key);
+	if (idx < 0)
+		return;
+
+	if (m_programKey == key)
+		cutDirect(QString());
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		if (m_overlays[ch].inputKey == key) {
+			obs_transition_set(m_overlays[ch].source, obs_scene_get_source(m_empty));
+			m_overlays[ch].inputKey.clear();
+			emit overlayChanged(ch, key, false);
+		}
+	}
+	if (m_previewKey == key)
+		m_previewKey.clear();
+	if (m_tbarDest == key)
+		m_tbarDest.clear();
+	removeLayersReferencing(key);
+
+	Input *in = m_inputs[idx].get();
+	detachInputRuntime(in);
+	obs_source_remove(in->source);
+	m_inputs.erase(m_inputs.begin() + idx);
+	rebuildCustomMixes();
+
+	if (m_previewKey.isEmpty() && !m_inputs.empty())
+		m_previewKey = m_inputs[std::min(idx, (int)m_inputs.size() - 1)]->key;
+
+	emit inputsChanged();
+	emit tallyChanged();
+}
+
+void OpenMixEngine::moveInput(const QString &key, int newIndex)
+{
+	int idx = indexOf(key);
+	if (idx < 0)
+		return;
+	newIndex = std::clamp(newIndex, 0, (int)m_inputs.size() - 1);
+	if (idx == newIndex)
+		return;
+	auto ptr = std::move(m_inputs[idx]);
+	m_inputs.erase(m_inputs.begin() + idx);
+	m_inputs.insert(m_inputs.begin() + newIndex, std::move(ptr));
+	emit inputsChanged();
+}
+
+void OpenMixEngine::renameInput(const QString &key, const QString &title)
+{
+	Input *in = inputByKey(key);
+	if (!in || title.isEmpty())
+		return;
+	in->title = title;
+	obs_source_set_name(in->source, title.toUtf8().constData());
+	emit inputUpdated(key);
+	m_mvTimer.start();
+}
+
+QString OpenMixEngine::duplicateInput(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return QString();
+	QString title = in->title + " (copy)";
+	OBSDataAutoRelease settings = obs_source_get_settings(in->source);
+	OBSDataAutoRelease copy = obs_data_create();
+	obs_data_apply(copy, settings);
+	/* versioned id (e.g. color_source_v3), not the unversioned one */
+	QString newKey = createInput(QString::fromUtf8(obs_source_get_id(in->source)), title, copy);
+	Input *dup = inputByKey(newKey);
+	if (!dup)
+		return newKey;
+	obs_source_copy_filters(dup->source, in->source);
+	dup->audioAlwaysOn = in->audioAlwaysOn;
+	setAudioBuses(dup->key, in->audioBuses);
+	dup->zoom = in->zoom;
+	dup->panX = in->panX;
+	dup->panY = in->panY;
+	applyMainTransform(dup);
+	for (int l = 0; l < kMaxLayers; l++) {
+		dup->layers[l].inputKey = in->layers[l].inputKey;
+		dup->layers[l].enabled = in->layers[l].enabled;
+		dup->layers[l].x = in->layers[l].x;
+		dup->layers[l].y = in->layers[l].y;
+		dup->layers[l].w = in->layers[l].w;
+		dup->layers[l].h = in->layers[l].h;
+		applyLayer(dup, l);
+	}
+	return newKey;
+}
+
+/* ------------------------------------------------------------------ */
+/* layers & transforms                                                */
+
+void OpenMixEngine::applyMainTransform(Input *in)
+{
+	if (!in->mainItem)
+		return;
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+	/* Titles/text keep their natural size and sit in the lower third
+	 * (like a GT title); everything else is scaled to fill the frame. */
+	bool isText = in->typeId().startsWith("text_");
+	obs_sceneitem_set_alignment(in->mainItem, OBS_ALIGN_CENTER);
+	obs_sceneitem_set_bounds_type(in->mainItem, isText ? OBS_BOUNDS_MAX_ONLY : OBS_BOUNDS_SCALE_INNER);
+	obs_sceneitem_set_bounds_alignment(in->mainItem, OBS_ALIGN_CENTER);
+	vec2 bounds = {(float)(cx * in->zoom), (float)(cy * in->zoom)};
+	if (isText)
+		bounds = {(float)(cx * 0.9 * in->zoom), (float)(cy * 0.3 * in->zoom)};
+	obs_sceneitem_set_bounds(in->mainItem, &bounds);
+	if (isText && in->zoom != 1.0) {
+		vec2 sc = {(float)in->zoom, (float)in->zoom};
+		obs_sceneitem_set_scale(in->mainItem, &sc);
+	}
+	double baseY = isText ? cy * 0.82 : cy / 2.0;
+	vec2 pos = {(float)(cx / 2.0 + in->panX * cx / 2.0), (float)(baseY - in->panY * cy / 2.0)};
+	obs_sceneitem_set_pos(in->mainItem, &pos);
+}
+
+void OpenMixEngine::applyLayer(Input *in, int layer)
+{
+	InputLayer &l = in->layers[layer];
+	if (l.item) {
+		obs_sceneitem_remove(l.item);
+		l.item = nullptr;
+	}
+	Input *src = inputByKey(l.inputKey);
+	if (!src || src == in)
+		return;
+
+	/* reference the layer input's *primary source* (not its composite)
+	 * so layers can never recurse */
+	l.item = obs_scene_add(in->scene, src->source);
+	if (!l.item)
+		return;
+
+	/* keep stacking order: main item at bottom, then layers 1..10 */
+	int pos = 1;
+	for (int i = 0; i < layer; i++)
+		if (in->layers[i].item)
+			pos++;
+	obs_sceneitem_set_order_position(l.item, pos);
+
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+	obs_sceneitem_set_alignment(l.item, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
+	obs_sceneitem_set_bounds_type(l.item, OBS_BOUNDS_SCALE_INNER);
+	obs_sceneitem_set_bounds_alignment(l.item, OBS_ALIGN_CENTER);
+	vec2 p = {(float)(l.x * cx), (float)(l.y * cy)};
+	vec2 b = {(float)(l.w * cx), (float)(l.h * cy)};
+	obs_sceneitem_set_pos(l.item, &p);
+	obs_sceneitem_set_bounds(l.item, &b);
+	obs_sceneitem_crop crop = {(int)l.cropL, (int)l.cropT, (int)l.cropR, (int)l.cropB};
+	obs_sceneitem_set_crop(l.item, &crop);
+	obs_sceneitem_set_visible(l.item, l.enabled);
+}
+
+void OpenMixEngine::setLayer(const QString &inputKey, int layer, const QString &layerInputKey)
+{
+	Input *in = inputByKey(inputKey);
+	if (!in || layer < 0 || layer >= kMaxLayers)
+		return;
+	in->layers[layer].inputKey = layerInputKey;
+	/* re-add all layers above so stacking stays correct */
+	for (int l = layer; l < kMaxLayers; l++)
+		applyLayer(in, l);
+	emit inputUpdated(inputKey);
+	emit tallyChanged();
+}
+
+void OpenMixEngine::setLayerEnabled(const QString &inputKey, int layer, bool enabled)
+{
+	Input *in = inputByKey(inputKey);
+	if (!in || layer < 0 || layer >= kMaxLayers)
+		return;
+	in->layers[layer].enabled = enabled;
+	if (in->layers[layer].item)
+		obs_sceneitem_set_visible(in->layers[layer].item, enabled);
+	emit inputUpdated(inputKey);
+	emit tallyChanged();
+}
+
+void OpenMixEngine::setLayerRect(const QString &inputKey, int layer, double x, double y, double w, double h)
+{
+	Input *in = inputByKey(inputKey);
+	if (!in || layer < 0 || layer >= kMaxLayers)
+		return;
+	InputLayer &l = in->layers[layer];
+	l.x = x;
+	l.y = y;
+	l.w = std::max(0.001, w);
+	l.h = std::max(0.001, h);
+	if (l.item) {
+		uint32_t cx, cy;
+		canvasSize(cx, cy);
+		vec2 p = {(float)(l.x * cx), (float)(l.y * cy)};
+		vec2 b = {(float)(l.w * cx), (float)(l.h * cy)};
+		obs_sceneitem_set_pos(l.item, &p);
+		obs_sceneitem_set_bounds(l.item, &b);
+	}
+	emit inputUpdated(inputKey);
+}
+
+void OpenMixEngine::setLayerCrop(const QString &inputKey, int layer, double cl, double ct, double cr, double cb)
+{
+	Input *in = inputByKey(inputKey);
+	if (!in || layer < 0 || layer >= kMaxLayers)
+		return;
+	InputLayer &l = in->layers[layer];
+	l.cropL = cl;
+	l.cropT = ct;
+	l.cropR = cr;
+	l.cropB = cb;
+	if (l.item) {
+		obs_sceneitem_crop crop = {(int)cl, (int)ct, (int)cr, (int)cb};
+		obs_sceneitem_set_crop(l.item, &crop);
+	}
+	emit inputUpdated(inputKey);
+}
+
+void OpenMixEngine::setInputZoomPan(const QString &inputKey, double zoom, double panX, double panY)
+{
+	Input *in = inputByKey(inputKey);
+	if (!in)
+		return;
+	in->zoom = std::clamp(zoom, 0.0, 5.0);
+	in->panX = std::clamp(panX, -2.0, 2.0);
+	in->panY = std::clamp(panY, -2.0, 2.0);
+	applyMainTransform(in);
+	emit inputUpdated(inputKey);
+}
+
+/* ------------------------------------------------------------------ */
+/* switching                                                          */
+
+obs_source_t *OpenMixEngine::previewSource() const
+{
+	Input *in = inputByKey(m_previewKey);
+	return in ? in->sceneSource() : obs_scene_get_source(m_empty);
+}
+
+void OpenMixEngine::setPreview(const QString &key)
+{
+	if (m_tbarActive)
+		return; /* vMix locks preview while the T-bar is mid-way */
+	if (!key.isEmpty() && !inputByKey(key))
+		return;
+	if (m_previewKey == key)
+		return;
+	m_previewKey = key;
+	emit tallyChanged();
+}
+
+void OpenMixEngine::swapAfterTransition(const QString &newProgram)
+{
+	QString oldProgram = m_programKey;
+	m_programKey = newProgram;
+	/* vMix behaviour: the old program goes back to preview */
+	if (!oldProgram.isEmpty() && inputByKey(oldProgram))
+		m_previewKey = oldProgram;
+	else if (m_previewKey == newProgram)
+		m_previewKey = oldProgram;
+	refreshAudioBus();
+	emit transitionStarted(newProgram, oldProgram);
+	emit tallyChanged();
+}
+
+void OpenMixEngine::startTransition(int slot, const QString &type, int durationMs, obs_source_t *dest)
+{
+	if (slot == kTransitionButtons) {
+		TransitionSlot &adhoc = m_transitions[kTransitionButtons];
+		if (adhoc.type != type) {
+			adhoc.type = type;
+			rebuildTransitionSource(kTransitionButtons);
+		}
+	}
+	TransitionSlot &t = m_transitions[slot];
+	Input *prog = inputByKey(m_programKey);
+	obs_source_t *progSrc = prog ? prog->sceneSource() : obs_scene_get_source(m_empty);
+	if (slot != m_activeSlot) {
+		obs_transition_set(t.source, progSrc);
+		showTransitionSlot(slot);
+	}
+	if (durationMs <= 0 || t.type == "cut_transition")
+		obs_transition_set(t.source, dest);
+	else
+		obs_transition_start(t.source, OBS_TRANSITION_MODE_AUTO, (uint32_t)durationMs, dest);
+}
+
+void OpenMixEngine::cut()
+{
+	if (m_tbarActive)
+		return;
+	Input *pv = inputByKey(m_previewKey);
+	if (!pv || m_previewKey == m_programKey)
+		return;
+	obs_transition_set(m_transitions[m_activeSlot].source, pv->sceneSource());
+	swapAfterTransition(pv->key);
+}
+
+void OpenMixEngine::cutDirect(const QString &key)
+{
+	if (m_tbarActive)
+		return;
+	Input *in = inputByKey(key);
+	obs_source_t *dest = in ? in->sceneSource() : obs_scene_get_source(m_empty);
+	obs_transition_set(m_transitions[m_activeSlot].source, dest);
+	QString old = m_programKey;
+	m_programKey = in ? in->key : QString();
+	if (m_previewKey == m_programKey && !old.isEmpty())
+		m_previewKey = old;
+	refreshAudioBus();
+	emit transitionStarted(m_programKey, old);
+	emit tallyChanged();
+}
+
+void OpenMixEngine::transition(int button)
+{
+	if (button < 0 || button >= kTransitionButtons || m_tbarActive)
+		return;
+	Input *pv = inputByKey(m_previewKey);
+	if (!pv || m_previewKey == m_programKey)
+		return;
+	TransitionSlot &t = m_transitions[button];
+	startTransition(button, t.type, t.durationMs, pv->sceneSource());
+	swapAfterTransition(pv->key);
+}
+
+void OpenMixEngine::transitionWith(const QString &type, int durationMs)
+{
+	if (m_tbarActive)
+		return;
+	Input *pv = inputByKey(m_previewKey);
+	if (!pv || m_previewKey == m_programKey)
+		return;
+	/* use a button slot if one already has this effect, else the ad-hoc slot */
+	int slot = kTransitionButtons;
+	for (int i = 0; i < kTransitionButtons; i++)
+		if (m_transitions[i].type == type)
+			slot = i;
+	startTransition(slot, type, durationMs, pv->sceneSource());
+	swapAfterTransition(pv->key);
+}
+
+void OpenMixEngine::quickPlay(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (!in || m_tbarActive)
+		return;
+	m_previewKey = key;
+	transition(0);
+}
+
+bool OpenMixEngine::isTransitioning() const
+{
+	obs_source_t *t = m_transitions[m_activeSlot].source;
+	if (!t)
+		return false;
+	float time = obs_transition_get_time(t);
+	return time > 0.0f && time < 1.0f;
+}
+
+void OpenMixEngine::setTBar(double position)
+{
+	position = std::clamp(position, 0.0, 1.0);
+	TransitionSlot &t = m_transitions[0];
+
+	if (!m_tbarActive) {
+		if (position <= 0.0) {
+			m_tbar = 0.0;
+			return;
+		}
+		Input *pv = inputByKey(m_previewKey);
+		if (!pv || m_previewKey == m_programKey) {
+			m_tbar = 0.0;
+			emit tbarChanged(0.0);
+			return;
+		}
+		Input *prog = inputByKey(m_programKey);
+		obs_source_t *progSrc = prog ? prog->sceneSource() : obs_scene_get_source(m_empty);
+		if (m_activeSlot != 0) {
+			obs_transition_set(t.source, progSrc);
+			showTransitionSlot(0);
+		}
+		obs_transition_set_manual_torque(t.source, 8.0f, 0.05f);
+		obs_transition_start(t.source, OBS_TRANSITION_MODE_MANUAL, 0, pv->sceneSource());
+		m_tbarActive = true;
+		m_tbarDest = pv->key;
+	}
+
+	m_tbar = position;
+	obs_transition_set_manual_time(t.source, (float)position);
+	emit tbarChanged(position);
+
+	if (position >= 1.0) {
+		/* completed: commit */
+		m_tbarActive = false;
+		m_tbar = 0.0;
+		QString dest = m_tbarDest;
+		m_tbarDest.clear();
+		obs_transition_set(t.source, inputByKey(dest) ? inputByKey(dest)->sceneSource()
+							      : obs_scene_get_source(m_empty));
+		swapAfterTransition(dest);
+		emit tbarChanged(0.0);
+	} else if (position <= 0.0) {
+		/* pulled all the way back: cancel */
+		m_tbarActive = false;
+		m_tbarDest.clear();
+		Input *prog = inputByKey(m_programKey);
+		obs_transition_set(t.source, prog ? prog->sceneSource() : obs_scene_get_source(m_empty));
+		emit tallyChanged();
+	}
+}
+
+void OpenMixEngine::setTransitionEffect(int button, const QString &type)
+{
+	if (button < 0 || button >= kTransitionButtons)
+		return;
+	if (m_transitions[button].type == type)
+		return;
+	m_transitions[button].type = type;
+	rebuildTransitionSource(button);
+	emit transitionSettingsChanged();
+}
+
+void OpenMixEngine::setTransitionDuration(int button, int ms)
+{
+	if (button < 0 || button >= kTransitionButtons)
+		return;
+	m_transitions[button].durationMs = std::clamp(ms, 0, 60000);
+	emit transitionSettingsChanged();
+}
+
+void OpenMixEngine::openTransitionProperties(int button)
+{
+	if (button < 0 || button >= kTransitionButtons)
+		return;
+	if (obs_source_configurable(m_transitions[button].source))
+		obs_frontend_open_source_properties(m_transitions[button].source);
+}
+
+/* ------------------------------------------------------------------ */
+/* overlays                                                           */
+
+void OpenMixEngine::setOverlayChannelCount(int count)
+{
+	m_overlayCount = std::clamp(count, 1, kMaxOverlayChannels);
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		if (m_overlays[ch].item)
+			obs_sceneitem_set_visible(m_overlays[ch].item, ch < m_overlayCount);
+		if (m_overlays[ch].ovItem)
+			obs_sceneitem_set_visible(m_overlays[ch].ovItem, ch < m_overlayCount);
+		if (ch >= m_overlayCount && !m_overlays[ch].inputKey.isEmpty())
+			overlayOut(ch);
+	}
+	rebuildCustomMixes();
+	emit transitionSettingsChanged();
+}
+
+void OpenMixEngine::overlayIn(int ch, const QString &key)
+{
+	if (ch < 0 || ch >= m_overlayCount)
+		return;
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	/* an input can only live on one overlay channel at a time */
+	for (int other = 0; other < m_overlayCount; other++) {
+		if (other != ch && m_overlays[other].inputKey == key)
+			overlayOut(other);
+	}
+	OverlayChannel &o = m_overlays[ch];
+	QString previous = o.inputKey;
+	o.inputKey = key;
+	if (o.durationMs <= 0 || o.type == "cut_transition")
+		obs_transition_set(o.source, in->sceneSource());
+	else
+		obs_transition_start(o.source, OBS_TRANSITION_MODE_AUTO, o.durationMs, in->sceneSource());
+	if (!previous.isEmpty() && previous != key)
+		emit overlayChanged(ch, previous, false);
+	emit overlayChanged(ch, key, true);
+	refreshAudioBus();
+	emit tallyChanged();
+}
+
+void OpenMixEngine::overlayOut(int ch)
+{
+	if (ch < 0 || ch >= kMaxOverlayChannels)
+		return;
+	OverlayChannel &o = m_overlays[ch];
+	if (o.inputKey.isEmpty())
+		return;
+	QString previous = o.inputKey;
+	o.inputKey.clear();
+	if (o.durationMs <= 0 || o.type == "cut_transition")
+		obs_transition_set(o.source, obs_scene_get_source(m_empty));
+	else
+		obs_transition_start(o.source, OBS_TRANSITION_MODE_AUTO, o.durationMs,
+				     obs_scene_get_source(m_empty));
+	emit overlayChanged(ch, previous, false);
+	refreshAudioBus();
+	emit tallyChanged();
+}
+
+void OpenMixEngine::overlayToggle(int ch, const QString &key)
+{
+	if (ch < 0 || ch >= m_overlayCount)
+		return;
+	QString k = key.isEmpty() ? m_previewKey : key;
+	if (m_overlays[ch].inputKey == k || k.isEmpty())
+		overlayOut(ch);
+	else
+		overlayIn(ch, k);
+}
+
+void OpenMixEngine::overlayAllOff()
+{
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++)
+		overlayOut(ch);
+}
+
+void OpenMixEngine::setOverlayEffect(int ch, const QString &type, int durationMs)
+{
+	if (ch < 0 || ch >= kMaxOverlayChannels)
+		return;
+	OverlayChannel &o = m_overlays[ch];
+	o.durationMs = std::clamp(durationMs, 0, 60000);
+	if (o.type != type) {
+		o.type = type;
+		rebuildOverlaySource(ch);
+	}
+	emit transitionSettingsChanged();
+}
+
+/* ------------------------------------------------------------------ */
+/* fade to black                                                      */
+
+void OpenMixEngine::fadeToBlack(int durationMs)
+{
+	if (!m_ftbTransition)
+		return;
+	int ms = durationMs >= 0 ? durationMs : m_ftbDurationMs;
+	m_ftb = !m_ftb;
+	obs_source_t *dest = m_ftb ? m_black.Get() : obs_scene_get_source(m_empty);
+	if (ms <= 0)
+		obs_transition_set(m_ftbTransition, dest);
+	else
+		obs_transition_start(m_ftbTransition, OBS_TRANSITION_MODE_AUTO, ms, dest);
+	emit ftbChanged(m_ftb);
+}
+
+/* ------------------------------------------------------------------ */
+/* audio                                                              */
+
+void OpenMixEngine::refreshAudioBus()
+{
+	/* Always-On inputs are heard through the bus unless they are already
+	 * live in program/overlay (avoids playing the same audio twice). */
+	for (auto &in : m_inputs) {
+		if (!in->busItem)
+			continue;
+		bool live = (in->key == m_programKey) || isOnOverlay(in->key);
+		bool want = in->audioAlwaysOn && !live;
+		if (obs_sceneitem_visible(in->busItem) != want)
+			obs_sceneitem_set_visible(in->busItem, want);
+	}
+}
+
+QString OpenMixEngine::busName(int bus)
+{
+	return bus <= 0 ? QStringLiteral("M") : QString(QChar('A' + (bus - 1)));
+}
+
+QString OpenMixEngine::busLongName(int bus)
+{
+	return bus <= 0 ? QStringLiteral("Master") : QStringLiteral("Bus ") + busName(bus);
+}
+
+int OpenMixEngine::busIndex(const QString &nameIn)
+{
+	QString n = nameIn.trimmed().toUpper();
+	if (n.startsWith("BUS"))
+		n = n.mid(3).trimmed();
+	if (n == "M" || n == "MASTER" || n == "0")
+		return 0;
+	if (n.size() == 1 && n[0] >= 'A' && n[0] < QChar('A' + (kAudioBuses - 1)))
+		return n[0].unicode() - 'A' + 1;
+	bool ok = false;
+	int track = n.toInt(&ok); /* OBS track numbers 1-6 */
+	if (ok && track >= 1 && track <= kAudioBuses)
+		return track - 1;
+	return -1;
+}
+
+QString OpenMixEngine::busMaskString(uint32_t mask)
+{
+	QStringList l;
+	for (int b = 0; b < kAudioBuses; b++)
+		if (mask & (1u << b))
+			l << busName(b);
+	return l.join(',');
+}
+
+void OpenMixEngine::setAudioBuses(const QString &key, uint32_t mask)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	in->audioBuses = mask & kAllAudioBuses;
+	obs_source_set_audio_mixers(in->source, in->audioBuses);
+	emit inputUpdated(key);
+}
+
+void OpenMixEngine::setAudioBus(const QString &key, int bus, bool on)
+{
+	Input *in = inputByKey(key);
+	if (!in || bus < 0 || bus >= kAudioBuses)
+		return;
+	setAudioBuses(key, on ? (in->audioBuses | (1u << bus)) : (in->audioBuses & ~(1u << bus)));
+}
+
+void OpenMixEngine::setAudioAlwaysOn(const QString &key, bool on)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	in->audioAlwaysOn = on;
+	refreshAudioBus();
+	emit inputUpdated(key);
+}
+
+static float percentToMul(double p)
+{
+	p = std::clamp(p, 0.0, 100.0) / 100.0;
+	return (float)(p * p * p); /* cubic taper: 100 = 0 dB, 50 ~ -18 dB */
+}
+
+static double mulToPercent(float mul)
+{
+	return std::cbrt(std::max(0.0f, mul)) * 100.0;
+}
+
+void OpenMixEngine::setVolume(const QString &key, double percent)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	if (QTimer *t = m_volumeFades.take(key)) {
+		t->stop();
+		t->deleteLater();
+	}
+	obs_source_set_volume(in->source, percentToMul(percent));
+	emit inputUpdated(key);
+}
+
+void OpenMixEngine::fadeVolume(const QString &key, double percent, int ms)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	if (QTimer *t = m_volumeFades.take(key)) {
+		t->stop();
+		t->deleteLater();
+	}
+	double start = volumePercent(key);
+	if (ms <= 0) {
+		setVolume(key, percent);
+		return;
+	}
+	auto *timer = new QTimer(this);
+	timer->setInterval(20);
+	uint64_t t0 = os_gettime_ns();
+	connect(timer, &QTimer::timeout, this, [this, key, start, percent, ms, t0, timer]() {
+		Input *in = inputByKey(key);
+		double f = (double)(os_gettime_ns() - t0) / 1e6 / ms;
+		if (!in) {
+			m_volumeFades.remove(key);
+			timer->deleteLater();
+			return;
+		}
+		if (f >= 1.0) {
+			obs_source_set_volume(in->source, percentToMul(percent));
+			m_volumeFades.remove(key);
+			timer->stop();
+			timer->deleteLater();
+		} else {
+			obs_source_set_volume(in->source, percentToMul(start + (percent - start) * f));
+		}
+		emit inputUpdated(key);
+	});
+	m_volumeFades.insert(key, timer);
+	timer->start();
+}
+
+void OpenMixEngine::setMuted(const QString &key, bool muted)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	obs_source_set_muted(in->source, muted);
+	emit inputUpdated(key);
+}
+
+double OpenMixEngine::volumePercent(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in ? mulToPercent(obs_source_get_volume(in->source)) : 0.0;
+}
+
+bool OpenMixEngine::isMuted(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in ? obs_source_muted(in->source) : true;
+}
+
+void OpenMixEngine::masterAudioCallback(void *param, size_t, struct audio_data *data)
+{
+	auto *lv = static_cast<AudioLevels *>(param);
+	float peak[2] = {0, 0};
+	for (int ch = 0; ch < 2; ch++) {
+		const float *s = (const float *)data->data[ch];
+		if (!s)
+			continue;
+		for (uint32_t i = 0; i < data->frames; i++)
+			peak[ch] = std::max(peak[ch], std::fabs(s[i]));
+	}
+	auto toDb = [](float v) { return v > 0.0f ? 20.0f * std::log10(v) : -100.0f; };
+	lv->peakL = toDb(peak[0]);
+	lv->peakR = toDb(peak[1]);
+}
+
+/* ------------------------------------------------------------------ */
+/* media                                                              */
+
+void OpenMixEngine::mediaPlay(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_play_pause(in->source, false);
+}
+
+void OpenMixEngine::mediaPause(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_play_pause(in->source, true);
+}
+
+void OpenMixEngine::mediaPlayPause(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	obs_media_state s = obs_source_media_get_state(in->source);
+	if (s == OBS_MEDIA_STATE_PLAYING)
+		obs_source_media_play_pause(in->source, true);
+	else if (s == OBS_MEDIA_STATE_ENDED || s == OBS_MEDIA_STATE_STOPPED)
+		obs_source_media_restart(in->source);
+	else
+		obs_source_media_play_pause(in->source, false);
+}
+
+void OpenMixEngine::mediaRestart(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_restart(in->source);
+}
+
+void OpenMixEngine::mediaStop(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_stop(in->source);
+}
+
+void OpenMixEngine::mediaSetLoop(const QString &key, bool loop)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	in->loop = loop;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	QString t = in->typeId();
+	if (t == "ffmpeg_source")
+		obs_data_set_bool(s, "looping", loop);
+	else if (t == "vlc_source")
+		obs_data_set_bool(s, "loop", loop);
+	else if (t.startsWith("slideshow"))
+		obs_data_set_bool(s, "loop", loop);
+	obs_source_update(in->source, s);
+	emit inputUpdated(key);
+}
+
+void OpenMixEngine::mediaSeek(const QString &key, int64_t ms)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_set_time(in->source, ms);
+}
+
+void OpenMixEngine::mediaNext(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_next(in->source);
+}
+
+void OpenMixEngine::mediaPrevious(const QString &key)
+{
+	if (Input *in = inputByKey(key))
+		obs_source_media_previous(in->source);
+}
+
+/* ------------------------------------------------------------------ */
+/* tally                                                              */
+
+bool OpenMixEngine::isOnOverlay(const QString &key) const
+{
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		if (m_overlays[ch].inputKey == key)
+			return true;
+	return false;
+}
+
+Tally OpenMixEngine::tallyOf(const QString &key) const
+{
+	auto contains = [this](const QString &top, const QString &k) {
+		if (top == k)
+			return true;
+		Input *in = inputByKey(top);
+		if (!in)
+			return false;
+		for (const auto &l : in->layers)
+			if (l.enabled && l.inputKey == k)
+				return true;
+		return false;
+	};
+	if (contains(m_programKey, key))
+		return Tally::Program;
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		if (contains(m_overlays[ch].inputKey, key))
+			return Tally::Program;
+	if (m_tbarActive && contains(m_tbarDest, key))
+		return Tally::Program;
+	if (contains(m_previewKey, key))
+		return Tally::Preview;
+	return Tally::Off;
+}
+
+void OpenMixEngine::setVariable(const QString &name, const QString &value)
+{
+	if (m_variables.value(name) == value && m_variables.contains(name))
+		return;
+	m_variables.insert(name, value);
+	emit variableChanged(name, value);
+}
+
+/* ------------------------------------------------------------------ */
+/* multiview                                                          */
+
+static const char *textSourceId()
+{
+	static const char *candidates[] = {"text_ft2_source_v2", "text_gdiplus_v3", "text_gdiplus_v2",
+					   "text_gdiplus", "text_ft2_source"};
+	for (const char *c : candidates)
+		if (obs_source_get_display_name(c))
+			return c;
+	return nullptr;
+}
+
+static obs_source_t *makeLabel(const QString &text, int size)
+{
+	const char *id = textSourceId();
+	if (!id)
+		return nullptr;
+	OBSDataAutoRelease s = obs_data_create();
+	OBSDataAutoRelease font = obs_data_create();
+	obs_data_set_string(font, "face", "Arial");
+	obs_data_set_int(font, "size", size);
+	obs_data_set_obj(s, "font", font);
+	obs_data_set_string(s, "text", text.toUtf8().constData());
+	obs_data_set_bool(s, "outline", true);
+	obs_data_set_bool(s, "drop_shadow", true);
+	return obs_source_create_private(id, "OpenMix MV Label", s);
+}
+
+static obs_source_t *makeColor(uint32_t abgr, uint32_t w, uint32_t h)
+{
+	OBSDataAutoRelease s = obs_data_create();
+	obs_data_set_int(s, "color", abgr);
+	obs_data_set_int(s, "width", w);
+	obs_data_set_int(s, "height", h);
+	return obs_source_create_private("color_source_v3", "OpenMix MV Box", s);
+}
+
+static void addCell(obs_scene_t *scene, obs_source_t *src, float x, float y, float w, float h)
+{
+	obs_sceneitem_t *it = obs_scene_add(scene, src);
+	if (!it)
+		return;
+	obs_sceneitem_set_alignment(it, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
+	obs_sceneitem_set_bounds_type(it, OBS_BOUNDS_SCALE_INNER);
+	obs_sceneitem_set_bounds_alignment(it, OBS_ALIGN_CENTER);
+	vec2 p = {x, y}, b = {w, h};
+	obs_sceneitem_set_pos(it, &p);
+	obs_sceneitem_set_bounds(it, &b);
+}
+
+void OpenMixEngine::rebuildMultiview()
+{
+	if (!m_multiview)
+		return;
+	obs_scene_enum_items(
+		m_multiview,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *) {
+			obs_sceneitem_remove(item);
+			return true;
+		},
+		nullptr);
+	m_mvLabels.clear();
+
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+	float W = (float)cx, H = (float)cy, pad = std::max(2.0f, W / 480.0f);
+	int labelSize = std::max(12, (int)(H / 36));
+
+	OBSSourceAutoRelease bg = makeColor(0xFF161616, cx, cy);
+	addCell(m_multiview, bg, 0, 0, W, H);
+
+	/* preview (top-left) + program (top-right) */
+	struct Cell {
+		float x, y, w, h;
+	};
+	Cell pv = {0, 0, W / 2, H / 2}, pg = {W / 2, 0, W / 2, H / 2};
+	OBSSourceAutoRelease pvBorder = makeColor(0xFF00C000, (uint32_t)pv.w, (uint32_t)pv.h);
+	OBSSourceAutoRelease pgBorder = makeColor(0xFF0000E0, (uint32_t)pg.w, (uint32_t)pg.h);
+	addCell(m_multiview, pvBorder, pv.x, pv.y, pv.w, pv.h);
+	addCell(m_multiview, pgBorder, pg.x, pg.y, pg.w, pg.h);
+	addCell(m_multiview, previewSource(), pv.x + pad, pv.y + pad, pv.w - 2 * pad, pv.h - 2 * pad);
+	addCell(m_multiview, masterSource(), pg.x + pad, pg.y + pad, pg.w - 2 * pad, pg.h - 2 * pad);
+
+	auto label = [&](const QString &txt, float x, float y) {
+		OBSSourceAutoRelease l = makeLabel(txt, labelSize);
+		if (!l)
+			return;
+		obs_sceneitem_t *it = obs_scene_add(m_multiview, l);
+		vec2 p = {x + pad * 3, y + pad * 2};
+		obs_sceneitem_set_pos(it, &p);
+		m_mvLabels.push_back(l.Get());
+	};
+	Input *pvIn = inputByKey(m_previewKey);
+	Input *pgIn = inputByKey(m_programKey);
+	label(QStringLiteral("PREVIEW  %1").arg(pvIn ? pvIn->title : QString()), pv.x, pv.y);
+	label(QStringLiteral("PROGRAM  %1").arg(pgIn ? pgIn->title : QString()), pg.x, pg.y);
+
+	/* inputs grid in the bottom half, cells keep the canvas aspect ratio */
+	int n = (int)m_inputs.size();
+	if (n > 0) {
+		int cols = n <= 4 ? 4 : (n <= 8 ? 4 : (n <= 18 ? 6 : 8));
+		int rows = (n + cols - 1) / cols;
+		float cw = W / cols;
+		float ch = std::min((H / 2) / rows, cw * H / W);
+		float gridW = cw * cols, gridH = ch * rows;
+		float ox = (W - gridW) / 2, oy = H / 2 + ((H / 2) - gridH) / 2;
+		for (int i = 0; i < n; i++) {
+			Input *in = m_inputs[i].get();
+			float x = ox + (i % cols) * cw, y = oy + (i / cols) * ch;
+			Tally t = tallyOf(in->key);
+			uint32_t color = t == Tally::Program ? 0xFF0000E0
+						: (t == Tally::Preview ? 0xFF00C000 : 0xFF3A3A3A);
+			OBSSourceAutoRelease border = makeColor(color, (uint32_t)(cw - pad), (uint32_t)(ch - pad));
+			addCell(m_multiview, border, x + pad / 2, y + pad / 2, cw - pad, ch - pad);
+			addCell(m_multiview, in->sceneSource(), x + pad * 1.5f, y + pad * 1.5f, cw - 3 * pad,
+				ch - 3 * pad);
+			label(QStringLiteral("%1  %2").arg(i + 1).arg(in->title), x, y);
+		}
+	}
+}
+
+void OpenMixEngine::updateMultiviewLabels()
+{
+	/* tally colours and the preview cell change often; a full rebuild
+	 * is cheap (a few dozen scene items) and keeps the code simple. */
+	m_mvTimer.start();
+}
+
+/* ------------------------------------------------------------------ */
+/* persistence                                                        */
+
+void OpenMixEngine::save(obs_data_t *data) const
+{
+	OBSDataArrayAutoRelease inputs = obs_data_array_create();
+	for (auto &in : m_inputs) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "key", in->key.toUtf8().constData());
+		obs_data_set_string(o, "title", in->title.toUtf8().constData());
+		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
+		obs_data_set_int(o, "audio_buses", in->audioBuses);
+		obs_data_set_bool(o, "loop", in->loop);
+		obs_data_set_double(o, "zoom", in->zoom);
+		obs_data_set_double(o, "pan_x", in->panX);
+		obs_data_set_double(o, "pan_y", in->panY);
+		OBSDataAutoRelease src = obs_save_source(in->source);
+		obs_data_set_obj(o, "source", src);
+		OBSDataArrayAutoRelease layers = obs_data_array_create();
+		for (const auto &l : in->layers) {
+			OBSDataAutoRelease lo = obs_data_create();
+			obs_data_set_string(lo, "input", l.inputKey.toUtf8().constData());
+			obs_data_set_bool(lo, "enabled", l.enabled);
+			obs_data_set_double(lo, "x", l.x);
+			obs_data_set_double(lo, "y", l.y);
+			obs_data_set_double(lo, "w", l.w);
+			obs_data_set_double(lo, "h", l.h);
+			obs_data_set_double(lo, "crop_l", l.cropL);
+			obs_data_set_double(lo, "crop_t", l.cropT);
+			obs_data_set_double(lo, "crop_r", l.cropR);
+			obs_data_set_double(lo, "crop_b", l.cropB);
+			obs_data_array_push_back(layers, lo);
+		}
+		obs_data_set_array(o, "layers", layers);
+		obs_data_array_push_back(inputs, o);
+	}
+	obs_data_set_array(data, "inputs", inputs);
+
+	OBSDataArrayAutoRelease trans = obs_data_array_create();
+	for (int i = 0; i < kTransitionButtons; i++) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "type", m_transitions[i].type.toUtf8().constData());
+		obs_data_set_int(o, "duration", m_transitions[i].durationMs);
+		if (m_transitions[i].source) {
+			OBSDataAutoRelease s = obs_source_get_settings(m_transitions[i].source);
+			obs_data_set_obj(o, "settings", s);
+		}
+		obs_data_array_push_back(trans, o);
+	}
+	obs_data_set_array(data, "transitions", trans);
+
+	OBSDataArrayAutoRelease ovs = obs_data_array_create();
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		OBSDataAutoRelease o = obs_data_create();
+		obs_data_set_string(o, "type", m_overlays[ch].type.toUtf8().constData());
+		obs_data_set_int(o, "duration", m_overlays[ch].durationMs);
+		obs_data_array_push_back(ovs, o);
+	}
+	obs_data_set_array(data, "overlays", ovs);
+	obs_data_set_int(data, "overlay_count", m_overlayCount);
+	obs_data_set_int(data, "ftb_duration", m_ftbDurationMs);
+	obs_data_set_string(data, "preview", m_previewKey.toUtf8().constData());
+	obs_data_set_string(data, "program", m_programKey.toUtf8().constData());
+
+	OBSDataAutoRelease vars = obs_data_create();
+	for (auto it = m_variables.begin(); it != m_variables.end(); ++it)
+		obs_data_set_string(vars, it.key().toUtf8().constData(), it.value().toUtf8().constData());
+	obs_data_set_obj(data, "variables", vars);
+}
+
+void OpenMixEngine::load(obs_data_t *data)
+{
+	if (!m_initialized)
+		initialize();
+	if (!data) {
+		emit stateLoaded();
+		return;
+	}
+
+	OBSDataArrayAutoRelease trans = obs_data_get_array(data, "transitions");
+	for (int i = 0; i < kTransitionButtons && i < (int)obs_data_array_count(trans); i++) {
+		OBSDataAutoRelease o = obs_data_array_item(trans, i);
+		const char *type = obs_data_get_string(o, "type");
+		if (type && *type && m_transitions[i].type != type) {
+			m_transitions[i].type = QString::fromUtf8(type);
+			rebuildTransitionSource(i);
+		}
+		m_transitions[i].durationMs = (int)obs_data_get_int(o, "duration");
+		OBSDataAutoRelease s = obs_data_get_obj(o, "settings");
+		if (s && m_transitions[i].source)
+			obs_source_update(m_transitions[i].source, s);
+	}
+
+	OBSDataArrayAutoRelease ovs = obs_data_get_array(data, "overlays");
+	for (int ch = 0; ch < kMaxOverlayChannels && ch < (int)obs_data_array_count(ovs); ch++) {
+		OBSDataAutoRelease o = obs_data_array_item(ovs, ch);
+		const char *type = obs_data_get_string(o, "type");
+		m_overlays[ch].durationMs = (int)obs_data_get_int(o, "duration");
+		if (type && *type && m_overlays[ch].type != type) {
+			m_overlays[ch].type = QString::fromUtf8(type);
+			rebuildOverlaySource(ch);
+		}
+	}
+	if (obs_data_has_user_value(data, "overlay_count"))
+		setOverlayChannelCount((int)obs_data_get_int(data, "overlay_count"));
+	if (obs_data_has_user_value(data, "ftb_duration"))
+		m_ftbDurationMs = (int)obs_data_get_int(data, "ftb_duration");
+
+	OBSDataArrayAutoRelease inputs = obs_data_get_array(data, "inputs");
+	size_t count = obs_data_array_count(inputs);
+	std::vector<OBSDataAutoRelease> pendingLayers;
+	for (size_t i = 0; i < count; i++) {
+		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
+		OBSDataAutoRelease srcData = obs_data_get_obj(o, "source");
+		OBSSourceAutoRelease src = obs_load_private_source(srcData);
+		if (!src) {
+			obs_log(LOG_WARNING, "Could not restore input '%s'", obs_data_get_string(o, "title"));
+			continue;
+		}
+		obs_source_load2(src);
+		QString key = addInput(src, QString::fromUtf8(obs_data_get_string(o, "title")),
+				       QString::fromUtf8(obs_data_get_string(o, "key")));
+		Input *in = inputByKey(key);
+		if (!in)
+			continue;
+		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
+		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
+					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
+					 : 1u;
+		obs_source_set_audio_mixers(in->source, in->audioBuses);
+		in->loop = obs_data_get_bool(o, "loop");
+		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
+		in->panX = obs_data_get_double(o, "pan_x");
+		in->panY = obs_data_get_double(o, "pan_y");
+		applyMainTransform(in);
+	}
+	/* layers second pass (they reference other inputs) */
+	for (size_t i = 0; i < count; i++) {
+		OBSDataAutoRelease o = obs_data_array_item(inputs, i);
+		Input *in = inputByKey(QString::fromUtf8(obs_data_get_string(o, "key")));
+		if (!in)
+			continue;
+		OBSDataArrayAutoRelease layers = obs_data_get_array(o, "layers");
+		for (int l = 0; l < kMaxLayers && l < (int)obs_data_array_count(layers); l++) {
+			OBSDataAutoRelease lo = obs_data_array_item(layers, l);
+			InputLayer &L = in->layers[l];
+			L.inputKey = QString::fromUtf8(obs_data_get_string(lo, "input"));
+			L.enabled = obs_data_get_bool(lo, "enabled");
+			L.x = obs_data_get_double(lo, "x");
+			L.y = obs_data_get_double(lo, "y");
+			L.w = obs_data_get_double(lo, "w");
+			L.h = obs_data_get_double(lo, "h");
+			L.cropL = obs_data_get_double(lo, "crop_l");
+			L.cropT = obs_data_get_double(lo, "crop_t");
+			L.cropR = obs_data_get_double(lo, "crop_r");
+			L.cropB = obs_data_get_double(lo, "crop_b");
+			if (L.w <= 0)
+				L.w = 1;
+			if (L.h <= 0)
+				L.h = 1;
+			applyLayer(in, l);
+		}
+	}
+
+	OBSDataAutoRelease vars = obs_data_get_obj(data, "variables");
+	for (obs_data_item_t *item = obs_data_first(vars); item; obs_data_item_next(&item))
+		m_variables.insert(QString::fromUtf8(obs_data_item_get_name(item)),
+				   QString::fromUtf8(obs_data_item_get_string(item)));
+
+	QString program = QString::fromUtf8(obs_data_get_string(data, "program"));
+	QString preview = QString::fromUtf8(obs_data_get_string(data, "preview"));
+	if (inputByKey(program))
+		cutDirect(program);
+	if (inputByKey(preview))
+		m_previewKey = preview;
+	refreshAudioBus();
+
+	emit inputsChanged();
+	emit tallyChanged();
+	emit transitionSettingsChanged();
+	emit stateLoaded();
+}

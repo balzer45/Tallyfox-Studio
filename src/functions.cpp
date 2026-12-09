@@ -1,0 +1,1203 @@
+/*
+ * OpenMix Studio - function registry implementation
+ */
+#include "functions.hpp"
+#include <QGuiApplication>
+#include <QRegularExpression>
+#include <QScreen>
+#include "engine.hpp"
+#include "outputs.hpp"
+#include "triggers.hpp"
+#include "plugin-support.h"
+
+#include <obs-frontend-api.h>
+#include <QProcess>
+#include <QUrl>
+#include <QDateTime>
+#include <QFile>
+#include <QStandardPaths>
+
+FunctionRegistry &FunctionRegistry::instance()
+{
+	static FunctionRegistry reg;
+	return reg;
+}
+
+FunctionRegistry::FunctionRegistry()
+{
+	registerAll();
+}
+
+void FunctionRegistry::add(const QString &name, const QString &cat, const QString &desc, bool usesInput,
+			   const QString &valueHint, std::function<FunctionResult(const FunctionCall &)> fn,
+			   bool localOnly)
+{
+	FunctionInfo info;
+	info.name = name;
+	info.category = cat;
+	info.description = desc;
+	info.usesInput = usesInput;
+	info.valueHint = valueHint;
+	info.localOnly = localOnly;
+	info.run = std::move(fn);
+	m_index.insert(name.toLower(), (int)m_functions.size());
+	m_functions.append(std::move(info));
+}
+
+const FunctionInfo *FunctionRegistry::find(const QString &name) const
+{
+	auto it = m_index.find(name.toLower());
+	return it == m_index.end() ? nullptr : &m_functions[*it];
+}
+
+QStringList FunctionRegistry::names() const
+{
+	QStringList l;
+	for (auto &f : m_functions)
+		l << f.name;
+	return l;
+}
+
+QStringList FunctionRegistry::categories() const
+{
+	QStringList l;
+	for (auto &f : m_functions)
+		if (!l.contains(f.category))
+			l << f.category;
+	return l;
+}
+
+QVector<const FunctionInfo *> FunctionRegistry::inCategory(const QString &cat) const
+{
+	QVector<const FunctionInfo *> v;
+	for (auto &f : m_functions)
+		if (f.category == cat)
+			v << &f;
+	return v;
+}
+
+FunctionResult FunctionRegistry::execute(const QString &name, const QString &input, const QString &value,
+					 const QString &duration)
+{
+	FunctionCall c;
+	c.name = name;
+	c.input = input;
+	c.value = value;
+	c.duration = duration;
+	return execute(c, CallOrigin::Local);
+}
+
+FunctionResult FunctionRegistry::execute(const FunctionCall &call, CallOrigin origin)
+{
+	const FunctionInfo *f = find(call.name);
+	if (!f)
+		return FunctionResult::fail(QStringLiteral("Function not found: %1").arg(call.name));
+	if (f->localOnly && origin == CallOrigin::Remote && !allowRemoteLocalOnly)
+		return FunctionResult::fail(
+			QStringLiteral("%1 is disabled for remote callers (enable it in Settings > Web API).")
+				.arg(f->name));
+	if (!ENGINE->isInitialized())
+		return FunctionResult::fail("OpenMix is not initialised yet.");
+	return f->run(call);
+}
+
+/* ------------------------------------------------------------------ */
+/* helpers                                                            */
+
+static Input *inputOrPreview(const FunctionCall &c)
+{
+	if (c.input.isEmpty())
+		return ENGINE->inputByKey(ENGINE->previewKey());
+	return ENGINE->resolveInput(c.input);
+}
+
+static Input *inputOrProgram(const FunctionCall &c)
+{
+	if (c.input.isEmpty())
+		return ENGINE->inputByKey(ENGINE->programKey());
+	return ENGINE->resolveInput(c.input);
+}
+
+static int durationOr(const FunctionCall &c, int def)
+{
+	bool ok = false;
+	int d = c.duration.toInt(&ok);
+	return ok ? d : def;
+}
+
+static FunctionResult noInput(const FunctionCall &c)
+{
+	return FunctionResult::fail(QStringLiteral("Input not found: %1").arg(c.input));
+}
+
+static FunctionResult setSetting(Input *in, const char *key, const QString &value, bool isInt = false)
+{
+	OBSDataAutoRelease s = obs_data_create();
+	if (isInt)
+		obs_data_set_int(s, key, value.toLongLong());
+	else
+		obs_data_set_string(s, key, value.toUtf8().constData());
+	obs_source_update(in->source, s);
+	return FunctionResult::success();
+}
+
+/* "#RRGGBB" / "#AARRGGBB" / "red" -> OBS ABGR int */
+static long long parseColor(const QString &v)
+{
+	QString s = v.trimmed();
+	if (s.startsWith('#'))
+		s = s.mid(1);
+	bool ok = false;
+	quint32 argb = s.toUInt(&ok, 16);
+	if (!ok)
+		return 0xFFFFFFFF;
+	if (s.length() <= 6)
+		argb |= 0xFF000000;
+	quint32 a = (argb >> 24) & 0xFF, r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
+	return (long long)((a << 24) | (b << 16) | (g << 8) | r);
+}
+
+/* ------------------------------------------------------------------ */
+
+void FunctionRegistry::registerAll()
+{
+	const QString T = "Transition", O = "Overlay", A = "Audio", M = "Media", I = "Input", L = "Layers",
+		      X = "Output", S = "Title / Data", G = "General";
+
+	/* ---- transitions ---- */
+	add("Cut", T, "Cut preview (or Input) to program", true, "", [](const FunctionCall &c) {
+		if (!c.input.isEmpty()) {
+			Input *in = ENGINE->resolveInput(c.input);
+			if (!in)
+				return noInput(c);
+			ENGINE->setPreview(in->key);
+		}
+		ENGINE->cut();
+		return FunctionResult::success();
+	});
+	add("CutDirect", T, "Cut Input straight to program without touching preview", true, "",
+	    [](const FunctionCall &c) {
+		    Input *in = ENGINE->resolveInput(c.input);
+		    if (!in)
+			    return noInput(c);
+		    ENGINE->cutDirect(in->key);
+		    return FunctionResult::success();
+	    });
+	auto effectFn = [](const QString &type) {
+		return [type](const FunctionCall &c) {
+			if (!c.input.isEmpty()) {
+				Input *in = ENGINE->resolveInput(c.input);
+				if (!in)
+					return noInput(c);
+				ENGINE->setPreview(in->key);
+			}
+			ENGINE->transitionWith(type, durationOr(c, ENGINE->transitionSlot(0).durationMs));
+			return FunctionResult::success();
+		};
+	};
+	add("Fade", T, "Fade preview (or Input) to program. Duration in ms", true, "", effectFn("fade_transition"));
+	add("Merge", T, "Swipe-merge preview (or Input) to program", true, "", effectFn("swipe_transition"));
+	add("Wipe", T, "Luma wipe preview (or Input) to program", true, "", effectFn("wipe_transition"));
+	add("Slide", T, "Slide preview (or Input) to program", true, "", effectFn("slide_transition"));
+	add("FadeToColour", T, "Dip through colour to program", true, "", effectFn("fade_to_color_transition"));
+	add("Stinger1", T, "Stinger transition to program", true, "", effectFn("obs_stinger_transition"));
+	for (int i = 0; i < kTransitionButtons; i++) {
+		add(QStringLiteral("Transition%1").arg(i + 1), T,
+		    QStringLiteral("Run transition button %1 (effect & duration from the UI)").arg(i + 1), true, "",
+		    [i](const FunctionCall &c) {
+			    if (!c.input.isEmpty()) {
+				    Input *in = ENGINE->resolveInput(c.input);
+				    if (!in)
+					    return noInput(c);
+				    ENGINE->setPreview(in->key);
+			    }
+			    ENGINE->transition(i);
+			    return FunctionResult::success();
+		    });
+		add(QStringLiteral("SetTransitionDuration%1").arg(i + 1), T,
+		    QStringLiteral("Set duration (ms) of transition button %1").arg(i + 1), false, "milliseconds",
+		    [i](const FunctionCall &c) {
+			    ENGINE->setTransitionDuration(i, c.value.toInt());
+			    return FunctionResult::success();
+		    });
+		add(QStringLiteral("SetTransitionEffect%1").arg(i + 1), T,
+		    QStringLiteral("Set effect of transition button %1 (Fade, Merge, Wipe, Slide, Cut, Stinger, "
+				   "FadeToColour or an OBS transition id)")
+			    .arg(i + 1),
+		    false, "effect", [i](const FunctionCall &c) {
+			    static const QHash<QString, QString> map = {{"fade", "fade_transition"},
+								       {"merge", "swipe_transition"},
+								       {"swipe", "swipe_transition"},
+								       {"wipe", "wipe_transition"},
+								       {"slide", "slide_transition"},
+								       {"cut", "cut_transition"},
+								       {"stinger", "obs_stinger_transition"},
+								       {"fadetocolour", "fade_to_color_transition"},
+								       {"fadetocolor", "fade_to_color_transition"}};
+			    QString type = map.value(c.value.toLower(), c.value);
+			    ENGINE->setTransitionEffect(i, type);
+			    return FunctionResult::success();
+		    });
+	}
+	add("QuickPlay", T, "Put Input in preview and run transition 1", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->quickPlay(in->key);
+		return FunctionResult::success();
+	});
+	add("FadeToBlack", T, "Toggle fade to black", false, "", [](const FunctionCall &c) {
+		ENGINE->fadeToBlack(durationOr(c, -1));
+		return FunctionResult::success();
+	});
+	add("SetFader", T, "Move the T-bar (0-255, 255 completes)", false, "0-255", [](const FunctionCall &c) {
+		ENGINE->setTBar(c.value.toDouble() / 255.0);
+		return FunctionResult::success();
+	});
+
+	/* ---- inputs / preview ---- */
+	add("PreviewInput", I, "Send Input to preview", true, "", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->setPreview(in->key);
+		return FunctionResult::success();
+	});
+	add("ActiveInput", I, "Send Input to program (alias of CutDirect)", true, "", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->cutDirect(in->key);
+		return FunctionResult::success();
+	});
+	add("PreviewInputNext", I, "Move preview to the next input", false, "", [](const FunctionCall &) {
+		int n = ENGINE->inputCount();
+		if (!n)
+			return FunctionResult::fail("No inputs");
+		int i = ENGINE->indexOf(ENGINE->previewKey());
+		ENGINE->setPreview(ENGINE->inputAt((i + 1) % n)->key);
+		return FunctionResult::success();
+	});
+	add("PreviewInputPrevious", I, "Move preview to the previous input", false, "", [](const FunctionCall &) {
+		int n = ENGINE->inputCount();
+		if (!n)
+			return FunctionResult::fail("No inputs");
+		int i = ENGINE->indexOf(ENGINE->previewKey());
+		ENGINE->setPreview(ENGINE->inputAt((i - 1 + n) % n)->key);
+		return FunctionResult::success();
+	});
+	add("SetInputName", I, "Rename Input", true, "new name", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->renameInput(in->key, c.value);
+		return FunctionResult::success();
+	});
+	add("RemoveInput", I, "Remove Input", true, "", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->removeInput(in->key);
+		return FunctionResult::success();
+	});
+	add("DuplicateInput", I, "Duplicate Input", true, "", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->duplicateInput(in->key);
+		return FunctionResult::success();
+	});
+	add("MoveInput", I, "Move Input to position Value (1-based)", true, "position", [](const FunctionCall &c) {
+		Input *in = ENGINE->resolveInput(c.input);
+		if (!in)
+			return noInput(c);
+		ENGINE->moveInput(in->key, c.value.toInt() - 1);
+		return FunctionResult::success();
+	});
+	add("AddInput", I, "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1", false,
+	    "type|title", [](const FunctionCall &c) {
+		    QStringList p = c.value.split('|');
+		    QString key = ENGINE->createInput(p.value(0), p.value(1, p.value(0)));
+		    return key.isEmpty() ? FunctionResult::fail("Could not create input")
+					 : FunctionResult::success(key);
+	    });
+	add("SetZoom", I, "Zoom Input (1 = 100%)", true, "0-5", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setInputZoomPan(in->key, c.value.toDouble(), in->panX, in->panY);
+		return FunctionResult::success();
+	});
+	add("SetPanX", I, "Pan Input horizontally (-2..2)", true, "-2..2", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setInputZoomPan(in->key, in->zoom, c.value.toDouble(), in->panY);
+		return FunctionResult::success();
+	});
+	add("SetPanY", I, "Pan Input vertically (-2..2)", true, "-2..2", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setInputZoomPan(in->key, in->zoom, in->panX, c.value.toDouble());
+		return FunctionResult::success();
+	});
+	add("SetInputSetting", I, "Set any OBS source setting. Value = 'key=value' (numbers & true/false detected)",
+	    true, "key=value", [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    qsizetype eq = c.value.indexOf('=');
+		    if (eq <= 0)
+			    return FunctionResult::fail("Value must be key=value");
+		    QByteArray k = c.value.left(eq).toUtf8();
+		    QString v = c.value.mid(eq + 1);
+		    OBSDataAutoRelease s = obs_data_create();
+		    bool isInt = false, isDouble = false;
+		    long long iv = v.toLongLong(&isInt);
+		    double dv = v.toDouble(&isDouble);
+		    if (v == "true" || v == "false")
+			    obs_data_set_bool(s, k.constData(), v == "true");
+		    else if (isInt)
+			    obs_data_set_int(s, k.constData(), iv);
+		    else if (isDouble)
+			    obs_data_set_double(s, k.constData(), dv);
+		    else
+			    obs_data_set_string(s, k.constData(), v.toUtf8().constData());
+		    obs_source_update(in->source, s);
+		    return FunctionResult::success();
+	    });
+	add("FilterOn", I, "Enable the OBS filter named Value on Input", true, "filter name",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    OBSSourceAutoRelease f = obs_source_get_filter_by_name(in->source, c.value.toUtf8().constData());
+		    if (!f)
+			    return FunctionResult::fail("Filter not found");
+		    obs_source_set_enabled(f, true);
+		    return FunctionResult::success();
+	    });
+	add("FilterOff", I, "Disable the OBS filter named Value on Input", true, "filter name",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    OBSSourceAutoRelease f = obs_source_get_filter_by_name(in->source, c.value.toUtf8().constData());
+		    if (!f)
+			    return FunctionResult::fail("Filter not found");
+		    obs_source_set_enabled(f, false);
+		    return FunctionResult::success();
+	    });
+
+	/* ---- overlays ---- */
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		const QString n = QString::number(ch + 1);
+		add("OverlayInput" + n, O, "Toggle Input (or preview) on overlay channel " + n, true, "",
+		    [ch](const FunctionCall &c) {
+			    Input *in = inputOrPreview(c);
+			    ENGINE->overlayToggle(ch, in ? in->key : QString());
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "In", O, "Bring Input (or preview) in on overlay channel " + n, true, "",
+		    [ch](const FunctionCall &c) {
+			    Input *in = inputOrPreview(c);
+			    if (!in)
+				    return noInput(c);
+			    ENGINE->overlayIn(ch, in->key);
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "Out", O, "Take overlay channel " + n + " out", false, "",
+		    [ch](const FunctionCall &) {
+			    ENGINE->overlayOut(ch);
+			    return FunctionResult::success();
+		    });
+		add("OverlayInput" + n + "Off", O, "Take overlay channel " + n + " off (alias of Out)", false, "",
+		    [ch](const FunctionCall &) {
+			    ENGINE->overlayOut(ch);
+			    return FunctionResult::success();
+		    });
+		add("SetOverlayEffect" + n, O,
+		    "Set overlay channel " + n + " effect. Value = effect, Duration = ms", false, "effect",
+		    [ch](const FunctionCall &c) {
+			    QString t = c.value.toLower() == "cut" ? "cut_transition"
+				    : c.value.toLower() == "fade" ? "fade_transition"
+				    : c.value.isEmpty()           ? ENGINE->overlay(ch).type
+								  : c.value;
+			    ENGINE->setOverlayEffect(ch, t, durationOr(c, ENGINE->overlay(ch).durationMs));
+			    return FunctionResult::success();
+		    });
+	}
+	add("OverlayInputAllOff", O, "Take every overlay channel out", false, "", [](const FunctionCall &) {
+		ENGINE->overlayAllOff();
+		return FunctionResult::success();
+	});
+
+	/* ---- layers ---- */
+	add("SetLayer", L, "Value = 'layer,input' e.g. 1,5 puts input 5 on layer 1 of Input", true, "layer,input",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    QStringList p = c.value.split(',');
+		    int layer = p.value(0).toInt() - 1;
+		    Input *li = ENGINE->resolveInput(p.value(1));
+		    ENGINE->setLayer(in->key, layer, li ? li->key : QString());
+		    return FunctionResult::success();
+	    });
+	add("LayerOn", L, "Show layer Value (1-10) of Input", true, "layer", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setLayerEnabled(in->key, c.value.toInt() - 1, true);
+		return FunctionResult::success();
+	});
+	add("LayerOff", L, "Hide layer Value (1-10) of Input", true, "layer", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setLayerEnabled(in->key, c.value.toInt() - 1, false);
+		return FunctionResult::success();
+	});
+	add("Layer", L, "Toggle layer Value (1-10) of Input", true, "layer", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		int l = c.value.toInt() - 1;
+		if (l < 0 || l >= kMaxLayers)
+			return FunctionResult::fail("Bad layer");
+		ENGINE->setLayerEnabled(in->key, l, !in->layers[l].enabled);
+		return FunctionResult::success();
+	});
+	add("SetLayerRect", L, "Value = 'layer,x,y,w,h' in 0..1 canvas units", true, "layer,x,y,w,h",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    QStringList p = c.value.split(',');
+		    if (p.size() < 5)
+			    return FunctionResult::fail("Value must be layer,x,y,w,h");
+		    ENGINE->setLayerRect(in->key, p[0].toInt() - 1, p[1].toDouble(), p[2].toDouble(),
+					 p[3].toDouble(), p[4].toDouble());
+		    return FunctionResult::success();
+	    });
+
+	/* ---- audio ---- */
+	add("SetVolume", A, "Set Input volume 0-100", true, "0-100", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setVolume(in->key, c.value.toDouble());
+		return FunctionResult::success();
+	});
+	add("SetVolumeFade", A, "Fade Input volume. Value = 'level,ms'", true, "level,ms", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		QStringList p = c.value.split(',');
+		ENGINE->fadeVolume(in->key, p.value(0).toDouble(), p.value(1, "1000").toInt());
+		return FunctionResult::success();
+	});
+	add("AudioOn", A, "Unmute Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setMuted(in->key, false);
+		return FunctionResult::success();
+	});
+	add("AudioOff", A, "Mute Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setMuted(in->key, true);
+		return FunctionResult::success();
+	});
+	add("Audio", A, "Toggle mute of Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setMuted(in->key, !ENGINE->isMuted(in->key));
+		return FunctionResult::success();
+	});
+	add("AudioAuto", A, "Audio follows video for Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setAudioAlwaysOn(in->key, false);
+		return FunctionResult::success();
+	});
+	add("AudioAutoOff", A, "Input audio always on (not following video)", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setAudioAlwaysOn(in->key, true);
+		return FunctionResult::success();
+	});
+	auto parseBus = [](const QString &v, int &bus) -> bool {
+		bus = OpenMixEngine::busIndex(v.isEmpty() ? QStringLiteral("M") : v);
+		return bus >= 0;
+	};
+	static const QString busErr =
+		QStringLiteral("Bus must be M or A-E (OpenMix has Master + 5 buses: OBS has 6 audio tracks)");
+	add("AudioBusOn", A, "Route Input to an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, true);
+		    return FunctionResult::success();
+	    });
+	add("AudioBusOff", A, "Remove Input from an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, false);
+		    return FunctionResult::success();
+	    });
+	add("AudioBus", A, "Toggle Input on an audio bus. Value = M, A, B, C, D or E", true, "M/A-E",
+	    [parseBus](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    int bus;
+		    if (!parseBus(c.value, bus))
+			    return FunctionResult::fail(busErr);
+		    ENGINE->setAudioBus(in->key, bus, !(in->audioBuses & (1u << bus)));
+		    return FunctionResult::success();
+	    });
+	add("SetAudioBuses", A, "Set every bus of Input at once. Value = e.g. M,A or A+C or none", true, "M,A,...",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    uint32_t mask = 0;
+		    if (c.value.trimmed().toLower() != "none") {
+			    for (const QString &b : c.value.split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+				    int bus = OpenMixEngine::busIndex(b);
+				    if (bus < 0)
+					    return FunctionResult::fail(busErr);
+				    mask |= 1u << bus;
+			    }
+		    }
+		    ENGINE->setAudioBuses(in->key, mask);
+		    return FunctionResult::success();
+	    });
+	add("SetBalance", A, "Set Input balance -1..1", true, "-1..1", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		obs_source_set_balance_value(in->source, (float)((c.value.toDouble() + 1.0) / 2.0));
+		return FunctionResult::success();
+	});
+	add("SetAudioDelay", A, "Set Input audio sync offset (ms)", true, "ms", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		obs_source_set_sync_offset(in->source, c.value.toLongLong() * 1000000LL);
+		return FunctionResult::success();
+	});
+
+	/* ---- media ---- */
+	add("Play", M, "Play Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaPlay(in->key);
+		return FunctionResult::success();
+	});
+	add("Pause", M, "Pause Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaPause(in->key);
+		return FunctionResult::success();
+	});
+	add("PlayPause", M, "Toggle play/pause on Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaPlayPause(in->key);
+		return FunctionResult::success();
+	});
+	add("Restart", M, "Restart Input from the beginning", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaRestart(in->key);
+		return FunctionResult::success();
+	});
+	add("Stop", M, "Stop Input playback", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaStop(in->key);
+		return FunctionResult::success();
+	});
+	add("LoopOn", M, "Loop Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaSetLoop(in->key, true);
+		return FunctionResult::success();
+	});
+	add("LoopOff", M, "Stop looping Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaSetLoop(in->key, false);
+		return FunctionResult::success();
+	});
+	add("SetPosition", M, "Seek Input to Value milliseconds", true, "ms", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaSeek(in->key, c.value.toLongLong());
+		return FunctionResult::success();
+	});
+	add("NextItem", M, "Next playlist item of Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaNext(in->key);
+		return FunctionResult::success();
+	});
+	add("PreviousItem", M, "Previous playlist item of Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->mediaPrevious(in->key);
+		return FunctionResult::success();
+	});
+
+	/* ---- titles / data ---- */
+	add("SetText", S, "Set the text of a text Input", true, "text", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		return setSetting(in, "text", c.value);
+	});
+	add("SetImage", S, "Set file of an image/media Input", true, "path or URL", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		QString t = in->typeId();
+		if (t == "ffmpeg_source")
+			return setSetting(in, "local_file", c.value);
+		if (t == "browser_source")
+			return setSetting(in, "url", c.value);
+		return setSetting(in, "file", c.value);
+	});
+	add("SetUrl", S, "Set URL of a browser Input", true, "URL", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		return setSetting(in, "url", c.value);
+	});
+	add("SetColor", S, "Set colour of a colour Input (#RRGGBB or #AARRGGBB)", true, "#RRGGBB",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    OBSDataAutoRelease s = obs_data_create();
+		    obs_data_set_int(s, "color", parseColor(c.value));
+		    obs_source_update(in->source, s);
+		    return FunctionResult::success();
+	    });
+	add("SetTextColour", S, "Set text colour (#RRGGBB)", true, "#RRGGBB", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		OBSDataAutoRelease s = obs_data_create();
+		long long col = parseColor(c.value);
+		obs_data_set_int(s, "color", col);
+		obs_data_set_int(s, "color1", col);
+		obs_data_set_int(s, "color2", col);
+		obs_source_update(in->source, s);
+		return FunctionResult::success();
+	});
+	add("SetNDISource", S, "Switch an NDI Input to the NDI source named Value", true, "MACHINE (Source)",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    return setSetting(in, "ndi_source_name", c.value);
+	    });
+	add("SetDynamicValue", S, "Set variable. Value = 'name=value'", false, "name=value",
+	    [](const FunctionCall &c) {
+		    qsizetype eq = c.value.indexOf('=');
+		    if (eq <= 0)
+			    return FunctionResult::fail("Value must be name=value");
+		    ENGINE->setVariable(c.value.left(eq), c.value.mid(eq + 1));
+		    return FunctionResult::success();
+	    });
+	for (int i = 1; i <= 4; i++) {
+		add(QStringLiteral("SetDynamicValue%1").arg(i), S, QStringLiteral("Set DynamicValue%1").arg(i), false,
+		    "value", [i](const FunctionCall &c) {
+			    ENGINE->setVariable(QStringLiteral("DynamicValue%1").arg(i), c.value);
+			    return FunctionResult::success();
+		    });
+	}
+	add("IncrementVariable", S, "Add Value (default 1) to the numeric variable named in Input", false, "amount",
+	    [](const FunctionCall &c) {
+		    QString name = c.input.isEmpty() ? c.selectedName : c.input;
+		    double v = ENGINE->variable(name).toDouble();
+		    double inc = c.value.isEmpty() ? 1.0 : c.value.toDouble();
+		    ENGINE->setVariable(name, QString::number(v + inc));
+		    return FunctionResult::success();
+	    });
+
+	/* ---- outputs ---- */
+	add("StartStreaming", X, "Start streaming", false, "", [](const FunctionCall &) {
+		obs_frontend_streaming_start();
+		return FunctionResult::success();
+	});
+	add("StopStreaming", X, "Stop streaming", false, "", [](const FunctionCall &) {
+		obs_frontend_streaming_stop();
+		return FunctionResult::success();
+	});
+	add("StartStopStreaming", X, "Toggle streaming", false, "", [](const FunctionCall &) {
+		obs_frontend_streaming_active() ? obs_frontend_streaming_stop() : obs_frontend_streaming_start();
+		return FunctionResult::success();
+	});
+	add("StartRecording", X, "Start recording", false, "", [](const FunctionCall &) {
+		obs_frontend_recording_start();
+		return FunctionResult::success();
+	});
+	add("StopRecording", X, "Stop recording", false, "", [](const FunctionCall &) {
+		obs_frontend_recording_stop();
+		return FunctionResult::success();
+	});
+	add("StartStopRecording", X, "Toggle recording", false, "", [](const FunctionCall &) {
+		obs_frontend_recording_active() ? obs_frontend_recording_stop() : obs_frontend_recording_start();
+		return FunctionResult::success();
+	});
+	add("PauseRecording", X, "Pause/resume recording", false, "", [](const FunctionCall &) {
+		obs_frontend_recording_pause(!obs_frontend_recording_paused());
+		return FunctionResult::success();
+	});
+	add("StartExternal", X, "Start all external (SDI/NDI) outputs, or the one named in Value", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    if (c.value.isEmpty()) {
+			    OUTPUTS->startAll();
+			    return FunctionResult::success();
+		    }
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    return OUTPUTS->start(o->id) ? FunctionResult::success() : FunctionResult::fail(o->lastError);
+	    });
+	add("StopExternal", X, "Stop all external outputs, or the one named in Value", false, "output #/name",
+	    [](const FunctionCall &c) {
+		    if (c.value.isEmpty()) {
+			    OUTPUTS->stopAll();
+			    return FunctionResult::success();
+		    }
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    OUTPUTS->stop(o->id);
+		    return FunctionResult::success();
+	    });
+	add("StartStopExternal", X, "Toggle all external outputs", false, "", [](const FunctionCall &) {
+		OUTPUTS->anyActive() ? OUTPUTS->stopAll() : OUTPUTS->startAll();
+		return FunctionResult::success();
+	});
+	add("SetOutputSource", X,
+	    "Route an external output. Value = 'output,feed' where feed is Program, Clean, Preview, "
+	    "Multiview, Overlays, an input number/name, or an OBS scene/source name prefixed with obs: "
+	    "(e.g. 2,obs:Interview Scene)",
+	    false, "output,feed", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    if (comma <= 0)
+			    return FunctionResult::fail("Value must be output,feed");
+		    ExternalOutput *o = OUTPUTS->resolve(c.value.left(comma));
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    QString f = c.value.mid(comma + 1).trimmed();
+		    QString lf = f.toLower();
+		    QString feed;
+		    if (lf == "program" || lf == "output")
+			    feed = "program";
+		    else if (lf == "clean" || lf == "cleanfeed")
+			    feed = "clean";
+		    else if (lf == "preview")
+			    feed = "preview";
+		    else if (lf == "multiview" || lf == "multiview1")
+			    feed = "multiview";
+		    else if (lf == "overlays" || lf == "key")
+			    feed = "overlays";
+		    else if (lf.startsWith("obs:")) {
+			    OBSSourceAutoRelease src = obs_get_source_by_name(f.mid(4).trimmed().toUtf8().constData());
+			    if (!src)
+				    src = obs_get_source_by_uuid(f.mid(4).trimmed().toUtf8().constData());
+			    if (!src)
+				    return FunctionResult::fail("OBS scene/source not found");
+			    feed = "obs:" + QString::fromUtf8(obs_source_get_uuid(src));
+		    } else if (Input *in = ENGINE->resolveInput(f))
+			    feed = "input:" + in->key;
+		    else
+			    return FunctionResult::fail("Unknown feed");
+		    OUTPUTS->setFeed(o->id, feed);
+		    return FunctionResult::success();
+	    });
+	add("SetOutputOverlays", X,
+	    "Choose which overlay channels an external output carries. Value = 'output,channels' where "
+	    "channels is e.g. 1+3, all, none or default",
+	    false, "output,channels", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    if (comma <= 0)
+			    return FunctionResult::fail("Value must be output,channels");
+		    ExternalOutput *o = OUTPUTS->resolve(c.value.left(comma));
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    QString ch = c.value.mid(comma + 1).trimmed().toLower();
+		    int mask = 0;
+		    if (ch == "default" || ch == "auto")
+			    mask = -1;
+		    else if (ch == "all")
+			    mask = (int)ENGINE->allOverlaysMask();
+		    else if (ch != "none" && !ch.isEmpty()) {
+			    for (const QString &n : ch.split(QRegularExpression("[+ ;/|]"), Qt::SkipEmptyParts)) {
+				    bool ok = false;
+				    int v = n.toInt(&ok);
+				    if (!ok || v < 1 || v > kMaxOverlayChannels)
+					    return FunctionResult::fail("Overlay channels are 1-" +
+									QString::number(kMaxOverlayChannels));
+				    mask |= 1 << (v - 1);
+			    }
+		    }
+		    OUTPUTS->setOverlayMask(o->id, mask);
+		    return FunctionResult::success();
+	    });
+	add("SetOutputOverlay", X,
+	    "Turn one overlay channel on or off for an external output. Value = 'output,channel,on|off'", false,
+	    "output,channel,on|off", [](const FunctionCall &c) {
+		    QStringList p = c.value.split(',');
+		    if (p.size() < 3)
+			    return FunctionResult::fail("Value must be output,channel,on|off");
+		    ExternalOutput *o = OUTPUTS->resolve(p[0]);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    int ch = p[1].trimmed().toInt();
+		    if (ch < 1 || ch > kMaxOverlayChannels)
+			    return FunctionResult::fail("Bad channel");
+		    uint32_t mask = OUTPUTS->effectiveOverlayMask(o);
+		    QString st = p[2].trimmed().toLower();
+		    bool on = st == "on" || st == "1" || st == "true" ||
+			      (st == "toggle" && !(mask & (1u << (ch - 1))));
+		    mask = on ? (mask | (1u << (ch - 1))) : (mask & ~(1u << (ch - 1)));
+		    OUTPUTS->setOverlayMask(o->id, (int)mask);
+		    return FunctionResult::success();
+	    });
+	add("AddOutput", X,
+	    "Create an external output. Value = 'kind|name|feed|target|key'. kind = sdi (or blackmagic), "
+	    "display (or hdmi), ndi, stream, record. target = file for record, server URL for stream "
+	    "(rtmp://, rtmps://, srt://, rist://), screen number for display; key = RTMP stream key",
+	    false, "kind|name|feed|target|key", [](const FunctionCall &c) {
+		    QStringList p = c.value.split('|');
+		    QString kind = p.value(0).trimmed().toLower();
+		    if (kind == "sdi" || kind == "blackmagic" || kind == "decklink")
+			    kind = "decklink";
+		    else if (kind == "hdmi" || kind == "display" || kind == "screen")
+			    kind = "display";
+		    else if (kind == "rtmp" || kind == "srt" || kind == "rist")
+			    kind = "stream";
+		    else if (kind != "ndi" && kind != "stream" && kind != "record" && kind != "ffmpeg")
+			    return FunctionResult::fail("Unknown output kind");
+		    QString name = p.value(1, "Output").trimmed();
+		    if (name.isEmpty())
+			    name = "Output";
+		    QString id = OUTPUTS->add(kind, name);
+		    ExternalOutput *o = OUTPUTS->byId(id);
+		    QString target = p.value(3).trimmed();
+		    if (!target.isEmpty()) {
+			    if (kind == "stream") {
+				    QString proto = target.section("://", 0, 0).toLower();
+				    if (target.contains("://"))
+					    obs_data_set_string(o->settings, "protocol", proto.toUtf8().constData());
+				    obs_data_set_string(o->settings, "server", target.toUtf8().constData());
+				    obs_data_set_string(o->settings, "key", p.value(4).trimmed().toUtf8().constData());
+			    } else if (kind == "display") {
+				    QList<QScreen *> screens = QGuiApplication::screens();
+				    bool ok = false;
+				    int n = target.toInt(&ok);
+				    for (int i = 0; i < screens.size(); i++) {
+					    if ((ok && i == n - 1) || (!ok && screens[i]->name() == target)) {
+						    obs_data_set_string(o->settings, "screen_name",
+									screens[i]->name().toUtf8().constData());
+						    obs_data_set_int(o->settings, "screen_index", i);
+					    }
+				    }
+			    } else {
+				    obs_data_set_string(o->settings, "target", target.toUtf8().constData());
+			    }
+		    }
+		    if (p.size() > 2 && !p[2].trimmed().isEmpty()) {
+			    FunctionResult r = FUNCTIONS.execute({"SetOutputSource", "", id + "," + p[2], "", "", "", {}});
+			    if (!r.ok)
+				    return r;
+		    }
+		    return FunctionResult::success(id);
+	    });
+	add("SetOutputAudioBus", X,
+	    "Choose the audio an external output carries. Value = 'output,bus' with bus M or A-E. Recorder "
+	    "outputs take several buses as separate tracks, e.g. 2,M+A+B",
+	    false, "output,bus", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    uint32_t mask = 0;
+		    for (const QString &b : c.value.mid(comma + 1).split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+			    int bus = OpenMixEngine::busIndex(b);
+			    if (bus < 0)
+				    return FunctionResult::fail(busErr);
+			    mask |= 1u << bus;
+		    }
+		    if (!mask)
+			    return FunctionResult::fail(busErr);
+		    int first = 0;
+		    while (!(mask & (1u << first)))
+			    first++;
+		    obs_data_set_int(o->settings, "audio_bus", first);
+		    obs_data_set_int(o->settings, "audio_buses", mask);
+		    OUTPUTS->applySettings(o->id); /* restarts it if running */
+		    return FunctionResult::success();
+	    });
+	add("SetOutputRecordingAudioBus", X,
+	    "Choose the audio buses recorded with an output (one track each). Value = 'output,buses' e.g. 1,M+A",
+	    false, "output,buses", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    uint32_t mask = 0;
+		    for (const QString &b : c.value.mid(comma + 1).split(QRegularExpression("[,+ ;|]"), Qt::SkipEmptyParts)) {
+			    int bus = OpenMixEngine::busIndex(b);
+			    if (bus < 0)
+				    return FunctionResult::fail(busErr);
+			    mask |= 1u << bus;
+		    }
+		    ExternalOutputManager::ensureRecDefaults(o);
+		    obs_data_set_int(o->rec(), "audio_buses", mask ? mask : 1);
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
+	    });
+	add("StartOutputRecording", X,
+	    "Record an external output (its own feed, overlays and audio buses) to its own file. Value = output",
+	    false, "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    return OUTPUTS->startRecording(o->id) ? FunctionResult::success() : FunctionResult::fail(o->recError);
+	    });
+	add("StopOutputRecording", X, "Stop recording an external output. Value = output", false, "output #/name",
+	    [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    OUTPUTS->stopRecording(o->id);
+		    return FunctionResult::success();
+	    });
+	add("StartStopOutputRecording", X, "Toggle recording of an external output. Value = output", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    if (OUTPUTS->isRecording(o->id)) {
+			    OUTPUTS->stopRecording(o->id);
+			    return FunctionResult::success();
+		    }
+		    return OUTPUTS->startRecording(o->id) ? FunctionResult::success() : FunctionResult::fail(o->recError);
+	    });
+	add("StartMultiCorder", X, "Start recording every output ticked 'Include in MultiCorder'", false, "",
+	    [](const FunctionCall &) {
+		    OUTPUTS->startMultiCorder();
+		    return FunctionResult::success();
+	    });
+	add("StopMultiCorder", X, "Stop all output recordings started by the MultiCorder", false, "",
+	    [](const FunctionCall &) {
+		    OUTPUTS->stopMultiCorder();
+		    return FunctionResult::success();
+	    });
+	add("StartStopMultiCorder", X, "Toggle the MultiCorder", false, "", [](const FunctionCall &) {
+		OUTPUTS->multiCorderActive() ? OUTPUTS->stopMultiCorder() : OUTPUTS->startMultiCorder();
+		return FunctionResult::success();
+	});
+	add("RemoveOutput", X, "Delete an external output (stopping it first). Value = output #/name", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    ExternalOutput *o = OUTPUTS->resolve(c.value);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    OUTPUTS->remove(o->id);
+		    return FunctionResult::success();
+	    });
+	add("SetOutputSetting", X,
+	    "Change any setting of an external output. Value = 'output,key,value' (e.g. 3,srt_latency_ms,500 or "
+	    "2,scale_cx,1280; rec.<key> for the output's own recorder, e.g. 2,rec.target,~/Movies/{name}.mkv). "
+	    "Takes effect the next time the output starts.",
+	    false, "output,key,value", [](const FunctionCall &c) {
+		    QStringList p = c.value.split(',');
+		    if (p.size() < 3)
+			    return FunctionResult::fail("Value must be output,key,value");
+		    ExternalOutput *o = OUTPUTS->resolve(p[0]);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    QString k = p[1].trimmed();
+		    obs_data_t *target = o->settings;
+		    if (k.startsWith("rec.")) { /* the output's own recorder, e.g. rec.target, rec.bitrate */
+			    ExternalOutputManager::ensureRecDefaults(o);
+			    target = o->rec();
+			    k = k.mid(4);
+		    }
+		    QByteArray key = k.toUtf8();
+		    QString v = p.mid(2).join(',');
+		    bool isInt = false;
+		    long long n = v.trimmed().toLongLong(&isInt);
+		    QString lv = v.trimmed().toLower();
+		    if (isInt)
+			    obs_data_set_int(target, key.constData(), n);
+		    else if (lv == "true" || lv == "false")
+			    obs_data_set_bool(target, key.constData(), lv == "true");
+		    else
+			    obs_data_set_string(target, key.constData(), v.toUtf8().constData());
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
+	    });
+	add("SetOutputBitrate", X, "Set the video bitrate (kbps) of a stream / recorder output. Value = 'output,kbps'",
+	    false, "output,kbps", [](const FunctionCall &c) {
+		    qsizetype comma = c.value.indexOf(',');
+		    ExternalOutput *o = comma > 0 ? OUTPUTS->resolve(c.value.left(comma)) : nullptr;
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    int kbps = c.value.mid(comma + 1).trimmed().toInt();
+		    if (kbps < 100)
+			    return FunctionResult::fail("Bad bitrate");
+		    obs_data_set_int(o->settings, "bitrate", kbps);
+		    if (o->videoEncoder) {
+			    /* CBR/VBR bitrate can change live on most encoders */
+			    OBSDataAutoRelease es = obs_encoder_get_settings(o->videoEncoder);
+			    obs_data_set_int(es, "bitrate", kbps);
+			    obs_encoder_update(o->videoEncoder, es);
+		    }
+		    emit OUTPUTS->outputsChanged();
+		    return FunctionResult::success();
+	    });
+	add("StartVirtualCam", X, "Start the OBS virtual camera", false, "", [](const FunctionCall &) {
+		obs_frontend_start_virtualcam();
+		return FunctionResult::success();
+	});
+	add("StopVirtualCam", X, "Stop the OBS virtual camera", false, "", [](const FunctionCall &) {
+		obs_frontend_stop_virtualcam();
+		return FunctionResult::success();
+	});
+	add("ReplayStartRecording", X, "Start the replay buffer", false, "", [](const FunctionCall &) {
+		obs_frontend_replay_buffer_start();
+		return FunctionResult::success();
+	});
+	add("ReplayStopRecording", X, "Stop the replay buffer", false, "", [](const FunctionCall &) {
+		obs_frontend_replay_buffer_stop();
+		return FunctionResult::success();
+	});
+	add("ReplaySave", X, "Save the replay buffer", false, "", [](const FunctionCall &) {
+		obs_frontend_replay_buffer_save();
+		return FunctionResult::success();
+	});
+	add("Snapshot", X, "Save a snapshot of program", false, "", [](const FunctionCall &) {
+		obs_frontend_take_source_screenshot(ENGINE->masterSource());
+		return FunctionResult::success();
+	});
+	add("SnapshotInput", X, "Save a snapshot of Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrPreview(c);
+		if (!in)
+			return noInput(c);
+		obs_frontend_take_source_screenshot(in->sceneSource());
+		return FunctionResult::success();
+	});
+
+	/* ---- general / scripting ---- */
+	add("FireTrigger", G, "Run the trigger named Value (Input is passed on as $trigger)", true, "trigger name",
+	    [](const FunctionCall &c) {
+		    Input *in = c.input.isEmpty() ? nullptr : ENGINE->resolveInput(c.input);
+		    return TRIGGERS->fire(c.value, in ? in->key : QString())
+				   ? FunctionResult::success()
+				   : FunctionResult::fail("Trigger not found or disabled");
+	    });
+	add("WebRequest", G, "HTTP request. Value = URL (GET) or 'POST|URL|body'", false, "URL", [](const FunctionCall &c) {
+		QStringList p = c.value.split('|');
+		QStringList args = {"-s", "-m", "10", "-o",
+#ifdef _WIN32
+				    "NUL"
+#else
+				    "/dev/null"
+#endif
+		};
+		if (p.size() >= 2) {
+			args << "-X" << p[0].toUpper() << p[1];
+			if (p.size() >= 3)
+				args << "--data" << p.mid(2).join('|');
+		} else {
+			QUrl url(c.value);
+			if (!url.isValid() || (url.scheme() != "http" && url.scheme() != "https"))
+				return FunctionResult::fail("Invalid URL");
+			args << c.value;
+		}
+		bool ok = QProcess::startDetached("curl", args);
+		return ok ? FunctionResult::success() : FunctionResult::fail("curl not available");
+	});
+	add(
+		"RunCommand", G,
+		"Run a program. Value = program and arguments (disabled for remote callers by default)", false,
+		"command", [](const FunctionCall &c) {
+			QStringList parts = QProcess::splitCommand(c.value);
+			if (parts.isEmpty())
+				return FunctionResult::fail("Empty command");
+			QString prog = parts.takeFirst();
+			return QProcess::startDetached(prog, parts) ? FunctionResult::success()
+								    : FunctionResult::fail("Could not start " + prog);
+		},
+		true);
+	add("TriggerObsHotkey", G, "Press an OBS hotkey by its internal name (e.g. OBSBasic.StartStreaming)", false,
+	    "hotkey name", [](const FunctionCall &c) {
+		    struct Ctx {
+			    QByteArray name;
+			    bool found = false;
+		    } ctx{c.value.toUtf8()};
+		    obs_enum_hotkeys(
+			    [](void *data, obs_hotkey_id id, obs_hotkey_t *key) {
+				    auto *x = static_cast<Ctx *>(data);
+				    if (strcmp(obs_hotkey_get_name(key), x->name.constData()) == 0) {
+					    obs_hotkey_trigger_routed_callback(id, true);
+					    obs_hotkey_trigger_routed_callback(id, false);
+					    x->found = true;
+					    return false;
+				    }
+				    return true;
+			    },
+			    &ctx);
+		    return ctx.found ? FunctionResult::success() : FunctionResult::fail("Hotkey not found");
+	    });
+	add("SetObsScene", G, "Switch OBS program to a regular OBS scene (leaves OpenMix control)", false,
+	    "scene name", [](const FunctionCall &c) {
+		    OBSSourceAutoRelease s = obs_get_source_by_name(c.value.toUtf8().constData());
+		    if (!s || !obs_scene_from_source(s))
+			    return FunctionResult::fail("Scene not found");
+		    obs_frontend_set_current_scene(s);
+		    return FunctionResult::success();
+	    });
+	add("TakeOverProgram", G, "Make OBS program show the OpenMix output again", false, "", [](const FunctionCall &) {
+		ENGINE->takeOverProgram();
+		return FunctionResult::success();
+	});
+	add("Log", G, "Write Value to the OBS log", false, "text", [](const FunctionCall &c) {
+		obs_log(LOG_INFO, "[trigger] %s", c.value.toUtf8().constData());
+		return FunctionResult::success();
+	});
+}

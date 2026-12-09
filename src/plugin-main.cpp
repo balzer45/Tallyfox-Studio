@@ -1,0 +1,253 @@
+/*
+ * OpenMix Studio - a vMix-style live production switcher for OBS Studio
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+#include <obs-module.h>
+#include <obs-frontend-api.h>
+#include <obs.hpp>
+
+#include <QMainWindow>
+#include <QPointer>
+#include <QTimer>
+
+#include "plugin-support.h"
+#include "engine.hpp"
+#include "functions.hpp"
+#include "outputs.hpp"
+#include "triggers.hpp"
+#include "shortcuts.hpp"
+#include "api-server.hpp"
+#include "settings.hpp"
+#include "ui/main-window.hpp"
+
+OBS_DECLARE_MODULE()
+OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
+
+MODULE_EXPORT const char *obs_module_description(void)
+{
+	return "OpenMix Studio: vMix-style live production switcher (inputs with layers, overlay channels, "
+	       "T-bar transitions, triggers, unlimited SDI/NDI outputs, vMix-compatible API).";
+}
+
+static QPointer<OpenMixWindow> g_window;
+static QTimer *g_autosave = nullptr;
+
+/* vMix-style autosave: any OpenMix change schedules an OBS project save */
+static void scheduleSave()
+{
+	if (g_autosave && ENGINE->isInitialized())
+		g_autosave->start();
+}
+static bool g_loadedFromCollection = false;
+static bool g_exiting = false;
+
+static void showWindow()
+{
+	if (g_exiting)
+		return;
+	if (!ENGINE->isInitialized())
+		ENGINE->initialize();
+	if (!g_window) {
+		/* top-level window (no parent) so it gets its own taskbar/dock entry */
+		g_window = new OpenMixWindow(nullptr);
+		const QByteArray &geo = OpenMixSettings::get().windowGeometry;
+		if (!geo.isEmpty())
+			g_window->restoreGeometry(geo);
+	}
+	g_window->show();
+	g_window->raise();
+	g_window->activateWindow();
+	if (OpenMixSettings::get().hideObsWindow) {
+		auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+		if (main)
+			main->showMinimized();
+	}
+}
+
+static void saveCallback(obs_data_t *save_data, bool saving, void *)
+{
+	if (saving) {
+		if (!ENGINE->isInitialized())
+			return;
+		OBSDataAutoRelease d = obs_data_create();
+		ENGINE->save(d);
+		OUTPUTS->save(d);
+		TRIGGERS->save(d);
+		SHORTCUTS->save(d);
+		SHORTCUTS->saveObsHotkeys(d);
+		API_SERVER->save(d);
+		obs_data_set_obj(save_data, "openmix", d);
+		return;
+	}
+
+	/* loading a scene collection */
+	OBSDataAutoRelease d = save_data ? obs_data_get_obj(save_data, "openmix") : nullptr;
+	ENGINE->initialize();
+	ENGINE->load(d);
+	if (d) {
+		OUTPUTS->load(d);
+		TRIGGERS->load(d);
+	}
+	SHORTCUTS->load(d);
+	if (d)
+		SHORTCUTS->loadObsHotkeys(d);
+	OBSDataAutoRelease empty = obs_data_create();
+	API_SERVER->load(d ? d.Get() : empty.Get());
+	g_loadedFromCollection = true;
+}
+
+static void afterCollectionLoaded()
+{
+	if (!ENGINE->isInitialized()) {
+		/* brand-new scene collection: OBS did not call our load callback */
+		ENGINE->initialize();
+		ENGINE->load(nullptr);
+		SHORTCUTS->load(nullptr);
+		OBSDataAutoRelease empty = obs_data_create();
+		API_SERVER->load(empty);
+	}
+	if (OpenMixSettings::get().takeOverProgram) {
+		/* the frontend restores its own current scene right after loading,
+		 * so take over on the next event-loop pass */
+		QTimer::singleShot(0, []() {
+			if (ENGINE->isInitialized())
+				ENGINE->takeOverProgram();
+		});
+	}
+}
+
+static void frontendEvent(enum obs_frontend_event event, void *)
+{
+	switch (event) {
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		afterCollectionLoaded();
+		TRIGGERS->onStartup();
+		if (OpenMixSettings::get().openOnStartup)
+			QTimer::singleShot(0, []() { showWindow(); });
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+		afterCollectionLoaded();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+		if (g_autosave)
+			g_autosave->stop();
+		OUTPUTS->shutdown();
+		TRIGGERS->clear();
+		ENGINE->shutdown();
+		break;
+	case OBS_FRONTEND_EVENT_EXIT:
+		g_exiting = true;
+		if (g_autosave)
+			g_autosave->stop();
+		if (g_window) {
+			OpenMixSettings::get().windowGeometry = g_window->saveGeometry();
+			OpenMixSettings::get().save();
+			delete g_window;
+		}
+		API_SERVER->stop();
+		OUTPUTS->shutdown();
+		TRIGGERS->clear();
+		SHORTCUTS->unregisterObsHotkeys();
+		ENGINE->shutdown();
+		break;
+	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
+	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
+	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
+	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+		TRIGGERS->onFrontendEvent(event);
+		if (g_window)
+			g_window->refreshStatus();
+		break;
+	case OBS_FRONTEND_EVENT_VIRTUALCAM_STARTED:
+	case OBS_FRONTEND_EVENT_VIRTUALCAM_STOPPED:
+		if (g_window)
+			g_window->refreshStatus();
+		break;
+	default:
+		break;
+	}
+}
+
+/* lets OBS Lua/Python scripts drive OpenMix:
+ *   local cd = calldata_create()
+ *   calldata_set_string(cd, "function", "Cut")
+ *   calldata_set_string(cd, "input", "2")
+ *   proc_handler_call(obs_get_proc_handler(), "openmix_function", cd)
+ */
+static void procFunction(void *, calldata_t *cd)
+{
+	FunctionCall c;
+	const char *s;
+	if (calldata_get_string(cd, "function", &s) && s)
+		c.name = QString::fromUtf8(s);
+	if (calldata_get_string(cd, "input", &s) && s)
+		c.input = QString::fromUtf8(s);
+	if (calldata_get_string(cd, "value", &s) && s)
+		c.value = QString::fromUtf8(s);
+	if (calldata_get_string(cd, "duration", &s) && s)
+		c.duration = QString::fromUtf8(s);
+	/* scripts run on the UI thread in OBS; be safe if not */
+	QMetaObject::invokeMethod(
+		ENGINE, [c]() { FUNCTIONS.execute(c, CallOrigin::Local); }, Qt::AutoConnection);
+	calldata_set_bool(cd, "queued", true);
+}
+
+bool obs_module_load(void)
+{
+	obs_log(LOG_INFO, "OpenMix Studio loaded (version %s)", PLUGIN_VERSION);
+	OpenMixSettings::get().load();
+
+	/* instantiate singletons on the UI thread */
+	ENGINE;
+	OUTPUTS;
+	TRIGGERS;
+	(void)FUNCTIONS;
+	API_SERVER;
+
+	g_autosave = new QTimer();
+	g_autosave->setSingleShot(true);
+	g_autosave->setInterval(2000);
+	QObject::connect(g_autosave, &QTimer::timeout, []() {
+		if (ENGINE->isInitialized() && !g_exiting)
+			obs_frontend_save();
+	});
+	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, scheduleSave);
+	QObject::connect(ENGINE, &OpenMixEngine::inputUpdated, scheduleSave);
+	QObject::connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, scheduleSave);
+	QObject::connect(ENGINE, &OpenMixEngine::transitionStarted, scheduleSave);
+	QObject::connect(TRIGGERS, &TriggerManager::triggersChanged, scheduleSave);
+	QObject::connect(OUTPUTS, &ExternalOutputManager::outputsChanged, scheduleSave);
+	QObject::connect(SHORTCUTS, &ShortcutManager::changed, scheduleSave);
+
+	obs_frontend_add_tools_menu_item("OpenMix Studio", [](void *) { showWindow(); }, nullptr);
+	obs_frontend_add_event_callback(frontendEvent, nullptr);
+	obs_frontend_add_save_callback(saveCallback, nullptr);
+	SHORTCUTS->registerObsHotkeys();
+
+	proc_handler_add(obs_get_proc_handler(),
+			 "void openmix_function(in string function, in string input, in string value, "
+			 "in string duration, out bool queued)",
+			 procFunction, nullptr);
+	return true;
+}
+
+void obs_module_unload(void)
+{
+	obs_frontend_remove_event_callback(frontendEvent, nullptr);
+	obs_frontend_remove_save_callback(saveCallback, nullptr);
+	if (g_window)
+		delete g_window;
+	delete g_autosave;
+	g_autosave = nullptr;
+	ApiServer::destroyInstance();
+	TriggerManager::destroyInstance();
+	ExternalOutputManager::destroyInstance();
+	ShortcutManager::destroyInstance();
+	OpenMixEngine::destroyInstance();
+	obs_log(LOG_INFO, "OpenMix Studio unloaded");
+}
