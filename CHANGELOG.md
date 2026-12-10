@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.6
+
+- Right-click an input tile's header to **minimize** it (hide its thumbnail) or expand it
+  again, or to minimize / expand all tiles at once. Each input remembers its state in the
+  project.
+- Windows and dialogs now scale properly: text boxes and drop-downs stretch with the window
+  instead of staying small (most visible on macOS), forms line up on the left, long help
+  text wraps, every dialog has a resize grip, and no window opens bigger than the screen.
+- The Preview and Output panes can shrink further, for smaller screens.
+
 ## 0.8.5
 
 - Fixed OBS crashing when the debug log was copied or saved a second time (🐞 Copy Debug Log,

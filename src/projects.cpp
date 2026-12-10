@@ -899,6 +899,7 @@ void importInputs(QWidget *parent)
 	}
 
 	QDialog dlg(parent);
+	dlg.setProperty("tallyfox", true);
 	dlg.setWindowTitle("Import Inputs");
 	auto *lay = new QVBoxLayout(&dlg);
 	lay->addWidget(new QLabel(QStringLiteral("Inputs in %1 to add to this project (layers between the "

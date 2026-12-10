@@ -48,6 +48,9 @@
 #include <functional>
 #include <QInputDialog>
 #include <QPainter>
+#include <QFormLayout>
+#include <QScreen>
+#include <QDialog>
 #include <QPushButton>
 #include <QToolButton>
 #include "../debug-log.hpp"
@@ -503,14 +506,34 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	v->setContentsMargins(2, 2, 2, 2);
 	v->setSpacing(2);
 
-	auto *head = new QHBoxLayout();
-	m_title = new QLabel(this);
+	auto *headW = new QWidget(this);
+	auto *head = new QHBoxLayout(headW);
+	head->setContentsMargins(0, 0, 0, 0);
+	m_title = new QLabel(headW);
 	m_title->setObjectName("tileTitle");
-	m_media = new QLabel(this);
+	m_media = new QLabel(headW);
 	m_media->setStyleSheet("color:#9aa1ab;font-size:10px;");
 	head->addWidget(m_title, 1);
 	head->addWidget(m_media);
-	v->addLayout(head);
+	v->addWidget(headW);
+	/* right-click the header to minimize the tile (hide its thumbnail) */
+	headW->setToolTip("Right-click to minimize or expand this tile");
+	headW->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(headW, &QWidget::customContextMenuRequested, this, [this, headW](const QPoint &p) {
+		QMenu menu(this);
+		QAction *a = menu.addAction(m_display->isVisible() ? "Minimize (hide thumbnail)"
+								    : "Expand (show thumbnail)");
+		QAction *all = menu.addAction(m_display->isVisible() ? "Minimize all tiles" : "Expand all tiles");
+		QAction *chosen = menu.exec(headW->mapToGlobal(p));
+		if (chosen == a) {
+			setCollapsed(m_display->isVisible());
+		} else if (chosen == all) {
+			const bool c = m_display->isVisible();
+			if (QWidget *bar = parentWidget())
+				for (auto *t : bar->findChildren<InputTile *>(Qt::FindDirectChildrenOnly))
+					t->setCollapsed(c);
+		}
+	});
 
 	m_display = new OMDisplay(this, OMDisplay::Role::Thumbnail);
 	m_display->setFixedHeight(118);
@@ -572,7 +595,27 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	Input *in = ENGINE->inputByKey(key);
 	if (in)
 		m_display->setSource(in->sceneSource());
+	if (in && in->source) {
+		OBSDataAutoRelease ps = obs_source_get_private_settings(in->source);
+		if (obs_data_get_bool(ps, "tallyfoxTileCollapsed"))
+			m_display->hide();
+	}
 	refresh();
+}
+
+void InputTile::setCollapsed(bool collapsed)
+{
+	if (m_display->isVisible() == !collapsed)
+		return;
+	m_display->setVisible(!collapsed);
+	Input *in = ENGINE->inputByKey(m_key);
+	if (in && in->source) {
+		OBSDataAutoRelease ps = obs_source_get_private_settings(in->source);
+		obs_data_set_bool(ps, "tallyfoxTileCollapsed", collapsed);
+	}
+	updateGeometry();
+	if (parentWidget() && parentWidget()->layout())
+		parentWidget()->layout()->invalidate();
 }
 
 void InputTile::refresh()
@@ -1051,8 +1094,82 @@ void ProjectorWindow::mouseDoubleClickEvent(QMouseEvent *)
 /* ------------------------------------------------------------------ */
 /* OpenMixWindow                                                      */
 
+
+/* ------------------------------------------------------------------ */
+/* Responsive windows: every Tallyfox window and dialog, when shown,   */
+/* gets forms whose fields stretch with the window (macOS keeps them   */
+/* at their small default size and centres the form otherwise), long   */
+/* help text that wraps instead of forcing a width, a size grip, and a */
+/* size that fits on the screen.                                       */
+
+namespace {
+
+bool isTallyfoxWindow(QWidget *w)
+{
+	for (QWidget *p = w; p; p = p->parentWidget())
+		if (p->inherits("OpenMixWindow") || p->inherits("MonitorWindow") || p->property("tallyfox").toBool())
+			return true;
+	return false;
+}
+
+void makeResponsive(QWidget *win)
+{
+	if (qobject_cast<QMessageBox *>(win) || qobject_cast<QInputDialog *>(win) || win->inherits("QFileDialog"))
+		return;
+	for (QFormLayout *f : win->findChildren<QFormLayout *>()) {
+		f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+		f->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+		f->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	}
+	for (QLabel *l : qobject_cast<QDialog *>(win) ? win->findChildren<QLabel *>() : QList<QLabel *>()) {
+		if (l->wordWrap() || l->textFormat() == Qt::RichText || l->pixmap().isNull() == false)
+			continue;
+		if (l->text().size() > 60 && !l->text().contains('\n'))
+			l->setWordWrap(true);
+	}
+	if (auto *d = qobject_cast<QDialog *>(win)) {
+		d->setSizeGripEnabled(true);
+		if (d->layout() && d->layout()->sizeConstraint() == QLayout::SetFixedSize)
+			d->layout()->setSizeConstraint(QLayout::SetDefaultConstraint);
+	}
+	/* never bigger than the screen it opens on */
+	if (QScreen *scr = win->screen()) {
+		const QRect avail = scr->availableGeometry();
+		const QSize max = avail.size() * 0.95;
+		if (win->width() > max.width() || win->height() > max.height())
+			win->resize(win->size().boundedTo(max));
+	}
+}
+
+class ResponsiveFilter : public QObject {
+public:
+	using QObject::QObject;
+	bool eventFilter(QObject *o, QEvent *e) override
+	{
+		if (e->type() == QEvent::Show && o->isWidgetType()) {
+			auto *w = static_cast<QWidget *>(o);
+			if (w->isWindow() && w->windowType() != Qt::Popup && w->windowType() != Qt::ToolTip &&
+			    isTallyfoxWindow(w))
+				makeResponsive(w);
+		}
+		return false;
+	}
+};
+
+} // namespace
+
+void installResponsiveWindows()
+{
+	static ResponsiveFilter *f = nullptr;
+	if (!f) {
+		f = new ResponsiveFilter(qApp);
+		qApp->installEventFilter(f);
+	}
+}
+
 OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 {
+	installResponsiveWindows();
 	setWindowTitle("Tallyfox Studio");
 	setObjectName("OpenMixWindow");
 	/* the project (OBS scene collection) in the title, like vMix */
@@ -1088,7 +1205,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		label = new QLabel(title, pane);
 		label->setObjectName("paneTitle");
 		disp = new OMDisplay(pane);
-		disp->setMinimumSize(320, 180);
+		disp->setMinimumSize(240, 135);
 		disp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 		pl->addWidget(label);
 		pl->addWidget(disp, 1);

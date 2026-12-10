@@ -100,6 +100,7 @@ public:
 	void refresh();
 	void refreshTally();
 	void refreshMedia();
+	void setCollapsed(bool collapsed); /* hide the thumbnail; remembered per input */
 
 signals:
 	void settingsRequested(const QString &key, int page = 0);
