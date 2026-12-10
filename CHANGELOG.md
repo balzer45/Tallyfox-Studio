@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.1
+
+### Fixed
+- **A bundle's project file opened on its own now finds its media.** When a bundle's .zip
+  was unpacked by hand (for example by double-clicking it in Finder) and its
+  `project.tallyfox` was opened directly, images and videos stayed blank because their paths
+  still pointed into the bundle. Tallyfox now looks for them in the `media` folder next to
+  the project file, and says which ones are missing, if any.
+
 ## 0.8.0
 
 ### New

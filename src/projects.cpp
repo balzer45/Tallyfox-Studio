@@ -534,6 +534,34 @@ bool loadAny(QWidget *parent, const QString &path, QJsonObject &doc, QString &ba
 						   : err);
 		return false;
 	}
+	/* a bundle's project.tallyfox opened by itself (the zip was unpacked by hand): its media
+	 * paths still say {tallyfox-bundle}/; they are the media/ folder next to the file */
+	const QString dir = QDir::fromNativeSeparators(QFileInfo(path).absolutePath()) + "/";
+	QStringList missing;
+	int fixed = 0;
+	doc = mapStrings(doc, QString(), [&](const QString &s) {
+		      if (!s.startsWith(kBundleToken))
+			      return s;
+		      const QString rest = s.mid(kBundleToken.size());
+		      QString full = dir + rest;
+		      if (!QFileInfo::exists(full) && QFileInfo::exists(dir + QFileInfo(rest).fileName()))
+			      full = dir + QFileInfo(rest).fileName();
+		      if (!QFileInfo::exists(full) && !missing.contains(rest))
+			      missing << rest;
+		      fixed++;
+		      return full;
+	      }).toObject();
+	if (fixed)
+		obs_log(LOG_INFO, "Project %s is from a bundle: media paths point to %s (%d not found)",
+			path.toUtf8().constData(), dir.toUtf8().constData(), (int)missing.size());
+	if (!missing.isEmpty())
+		QMessageBox::warning(parent, "Tallyfox Studio",
+				     QStringLiteral("This project comes from a bundle, but %1 of its media files "
+						    "aren't next to it (it looks for them in the \"media\" folder beside "
+						    "%2):\n\n%3\n\nOpen the bundle's .zip file instead (File > Open "
+						    "Project…), or put the media folder next to the project file.")
+					     .arg(missing.size())
+					     .arg(QFileInfo(path).fileName(), missing.mid(0, 8).join("\n")));
 	if (path.endsWith(QStringLiteral(".") + kProjectExt, Qt::CaseInsensitive))
 		linkTo = path;
 	return true;
