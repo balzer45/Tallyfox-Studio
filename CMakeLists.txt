@@ -96,6 +96,8 @@ target_sources(
     src/api-server.cpp
     src/api-server.hpp
     src/whip-sender.cpp
+    src/program-source.cpp
+    src/program-source.hpp
     src/whip-sender.hpp
     src/web-controller.hpp
     src/settings.cpp

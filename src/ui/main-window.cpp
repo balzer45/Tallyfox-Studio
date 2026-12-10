@@ -763,6 +763,75 @@ void InputTile::contextMenu(const QPoint &pos)
 	m.addAction("Triggers for this input…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Triggers); });
 	m.addAction("Source Properties…", [in]() { obs_frontend_open_source_properties(in->source); });
 	m.addAction("Filters (colour, chroma key, LUT…)…", [in]() { obs_frontend_open_source_filters(in->source); });
+	if (!Playlists::isList(in)) {
+		/* swap what the input shows; its number, name, layers, triggers, shortcuts and audio stay */
+		QMenu *rep = m.addMenu("Replace with");
+		rep->addAction("New source…", [this]() {
+			Input *cur = ENGINE->inputByKey(m_key);
+			if (!cur)
+				return;
+			QStringList names;
+			QStringList ids;
+			const char *id;
+			for (size_t i = 0; obs_enum_input_types(i, &id); i++) {
+				uint32_t caps = obs_get_source_output_flags(id);
+				const char *name = obs_source_get_display_name(id);
+				if ((caps & (OBS_SOURCE_CAP_DISABLED | OBS_SOURCE_DEPRECATED)) || !name ||
+				    !strcmp(id, "scene") || !strcmp(id, "group"))
+					continue;
+				names << QString::fromUtf8(name);
+				ids << QString::fromUtf8(id);
+			}
+			QStringList sorted = names;
+			sorted.sort(Qt::CaseInsensitive);
+			const QString curName = QString::fromUtf8(obs_source_get_display_name(cur->typeId().toUtf8().constData()));
+			bool ok = false;
+			QString pick = QInputDialog::getItem(
+				this, "Replace input",
+				QStringLiteral("Replace what \"%1\" shows with a new source.\nIts number, name, layers, "
+					       "triggers, shortcuts, audio routing and filters stay.\n\nSource type:")
+					.arg(cur->title),
+				sorted, std::max<int>(0, (int)sorted.indexOf(curName)), false, &ok);
+			if (!ok || pick.isEmpty())
+				return;
+			QByteArray typeId = ids[names.indexOf(pick)].toUtf8();
+			OBSSourceAutoRelease src =
+				obs_source_create_private(typeId.constData(), cur->title.toUtf8().constData(), nullptr);
+			const QString key = m_key;
+			QWidget *parent = window();
+			if (!src || !ENGINE->replaceInputSource(key, src, true)) {
+				QMessageBox::warning(parent, "Replace input", "Could not create the new source.");
+				return;
+			}
+			if (obs_source_configurable(src))
+				obs_frontend_open_source_properties(src);
+		});
+		QMenu *take = rep->addMenu("Source of another input");
+		for (int i = 0; i < ENGINE->inputCount(); i++) {
+			Input *o = ENGINE->inputAt(i);
+			if (!o || o->key == m_key || Playlists::isList(o))
+				continue;
+			const QString okey = o->key;
+			take->addAction(QStringLiteral("%1. %2").arg(i + 1).arg(o->title), [this, okey]() {
+				Input *cur = ENGINE->inputByKey(m_key);
+				Input *from = ENGINE->inputByKey(okey);
+				if (!cur || !from)
+					return;
+				if (QMessageBox::question(
+					    this, "Replace input",
+					    QStringLiteral("\"%1\" takes over the source of \"%2\" (with its settings and "
+							   "filters), and \"%2\" is removed.\n\n\"%1\" keeps its number, name, "
+							   "layers, triggers, shortcuts and audio routing.")
+						    .arg(cur->title, from->title)) != QMessageBox::Yes)
+					return;
+				OBSSource src = from->source;
+				const QString key = m_key; /* removing an input rebuilds the tiles (this one too) */
+				ENGINE->removeInput(okey, true);
+				ENGINE->replaceInputSource(key, src, false);
+			});
+		}
+		take->setEnabled(!take->isEmpty());
+	}
 	m.addAction("Rename…", [this, in]() {
 		bool ok = false;
 		QString t = QInputDialog::getText(this, "Rename input", "Title:", QLineEdit::Normal, in->title, &ok);

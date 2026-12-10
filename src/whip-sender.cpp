@@ -689,7 +689,7 @@ private:
 			obs_output_signal_stop(s->output, OBS_OUTPUT_DISCONNECTED);
 			break;
 		case RTC_FAILED:
-			obs_log(LOG_WARNING, "[WebRTC] Could not reach the guest (ICE failed: no candidate pair worked)");
+			obs_log(LOG_WARNING, "[WebRTC] Connection failed: the guest left, or no network path worked");
 			s->stop(false);
 			obs_output_signal_stop(s->output, OBS_OUTPUT_ERROR);
 			break;

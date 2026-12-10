@@ -51,7 +51,7 @@ void applySourceSettings(obs_data_t *s, const Info &c);
 
 /* create the return-feed output for the call input; returns the output id.
  * feed = Tallyfox output feed ("program", "clean", "input:<key>"...), bus = 0 Master, 1-5 A-E */
-QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start);
+QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start, bool mixMinus = true);
 
 /* add every other input to the bus and keep the guest off it, so the bus is a mix-minus */
 void buildMixMinus(const QString &inputKey, int bus);

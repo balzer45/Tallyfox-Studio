@@ -121,7 +121,7 @@ void applySourceSettings(obs_data_t *s, const Info &c)
 	obs_data_set_string(s, kGuest, c.guestName.toUtf8().constData());
 }
 
-QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start)
+QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start, bool mixMinus)
 {
 	Input *in = ENGINE->inputByKey(inputKey);
 	if (!in)
@@ -143,6 +143,7 @@ QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, 
 	obs_data_set_bool(o->settings, "call_armed", start);
 	obs_data_set_string(o->settings, "key", c.returnToken.toUtf8().constData());
 	obs_data_set_int(o->settings, "audio_bus", std::clamp(bus, 0, kAudioBuses - 1));
+	obs_data_set_bool(o->settings, "mix_minus", mixMinus);
 	obs_data_set_string(o->settings, "aenc", "ffmpeg_opus");
 	obs_data_set_int(o->settings, "abitrate", 128);
 	obs_data_set_int(o->settings, "bframes", 0);

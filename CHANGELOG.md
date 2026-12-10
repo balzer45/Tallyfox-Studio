@@ -3,6 +3,31 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.0
+
+- **Unlimited announcers on calls, each with their own mix-minus.** Every call's return
+  feed now gets a private mix that Tallyfox builds itself instead of using one of OBS's
+  six audio tracks. Any number of guests hear each other (and your mics, game and
+  music) without hearing themselves, and buses A–E stay free for your own use.
+  - It's on by default, and **Master minus the guest** is the default for new calls. In
+    the call window you can switch a guest to any bus minus themselves, or turn mix-minus
+    off.
+  - It follows the bus exactly as you hear it: what's live, layered or always-on, the
+    faders and mutes.
+  - It runs with very little buffering (about 40 ms) for live commentary.
+  - A source that records your headphone device (which would echo a guest's own voice
+    back to them) is left out automatically and noted in the log.
+- **Replace an input:** right-click an input → **Replace with** → a new source of any
+  type, or the source of another input (that input is then removed). The input keeps its
+  number, name, layers, triggers, shortcuts, Companion buttons, audio routing, fader and
+  filters. Also available as the `ReplaceInput` function.
+- **Program as an input:** Add Input → **Program (layer the show)** gives you the
+  Program picture as an input you can layer, put on an overlay channel or send to an
+  output with more on top. If you place it inside Program itself, it shows the previous
+  frame (a mirror-in-mirror effect) instead of locking up.
+- The return feed's log no longer says it "could not reach the guest" when the guest
+  simply closed their page.
+
 ## 0.8.8
 
 - **Call return feeds now use Tallyfox's own WebRTC sender**, so guests on a different

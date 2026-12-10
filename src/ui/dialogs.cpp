@@ -398,11 +398,12 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	m_callReturnFeed->addItem("Multiview", "multiview");
 	cfl->addRow("Return video", m_callReturnFeed);
 	m_callBus = new QComboBox(call);
-	for (int b = 1; b < kAudioBuses; b++)
+	for (int b = 0; b < kAudioBuses; b++)
 		m_callBus->addItem(OpenMixEngine::busLongName(b), b);
-	m_callBus->addItem(OpenMixEngine::busLongName(0) + " (guest hears themselves!)", 0);
 	cfl->addRow("Return audio", m_callBus);
-	m_callMixMinus = new QCheckBox("Make that bus a mix-minus: every other input on it, this guest off it", call);
+	m_callMixMinus = new QCheckBox("Mix-minus: the guest hears that mix without their own voice", call);
+	m_callMixMinus->setToolTip("Tallyfox makes a private mix for each guest, so any number of guests can hear "
+				   "each other without hearing themselves. No bus is used up.");
 	m_callMixMinus->setChecked(true);
 	cfl->addRow("", m_callMixMinus);
 	connect(m_callReturn, &QCheckBox::toggled, this, [this](bool on) {
@@ -460,6 +461,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Audio output capture",
 		 {"sck_audio_capture", "coreaudio_output_capture", "wasapi_output_capture", "pulse_output_capture"},
 		 pGeneric},
+		{"Program (layer the show)", {"tallyfox_program"}, pGeneric},
 		{"Other (any OBS source)…", {}, pOther},
 	};
 	for (const auto &c : m_cats) {
@@ -690,11 +692,9 @@ void AddInputDialog::accept()
 		/* the guest is only heard on Master (and wherever the user routes them later) */
 		ENGINE->setAudioAlwaysOn(key, true);
 		const int bus = m_callBus->currentData().toInt();
-		if (m_callReturn->isChecked()) {
-			if (m_callMixMinus->isChecked())
-				Calls::buildMixMinus(key, bus);
-			Calls::createReturnFeed(key, m_callReturnFeed->currentData().toString(), bus, true);
-		}
+		if (m_callReturn->isChecked())
+			Calls::createReturnFeed(key, m_callReturnFeed->currentData().toString(), bus, true,
+						m_callMixMinus->isChecked());
 		QDialog::accept();
 		CallDialog dlg(key, parentWidget());
 		dlg.exec();
@@ -1181,15 +1181,16 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 	m_bus = new QComboBox(this);
 	for (int b = 0; b < kAudioBuses; b++)
 		m_bus->addItem(OpenMixEngine::busLongName(b), b);
-	auto *mm = new QPushButton("Make bus a mix-minus", this);
-	mm->setToolTip("Put every other input on this bus and take this guest off it");
+	m_mixMinus = new QCheckBox("Mix-minus", this);
+	m_mixMinus->setToolTip("The guest hears the chosen mix without their own voice (a private mix just for "
+			       "them: any number of guests, no bus used up)");
 	m_returnBtn = new QPushButton(this);
 	m_returnStatus = new QLabel(this);
 	rrow->addWidget(new QLabel("Video", this));
 	rrow->addWidget(m_feed);
 	rrow->addWidget(new QLabel("Audio", this));
 	rrow->addWidget(m_bus);
-	rrow->addWidget(mm);
+	rrow->addWidget(m_mixMinus);
 	rrow->addStretch(1);
 	rrow->addWidget(m_returnBtn);
 	rl->addLayout(rrow);
@@ -1198,7 +1199,6 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 	rl->addLayout(linkRow(m_returnLink, Calls::returnViewUrl(c), "Return feed only, without the guest's camera"));
 	root->addWidget(ret);
 
-	connect(mm, &QPushButton::clicked, this, [this]() { Calls::buildMixMinus(m_key, m_bus->currentData().toInt()); });
 	auto applyReturn = [this]() {
 		Input *in = ENGINE->inputByKey(m_key);
 		Calls::Info c = Calls::info(in);
@@ -1207,16 +1207,19 @@ CallDialog::CallDialog(const QString &inputKey, QWidget *parent) : QDialog(paren
 			return;
 		om->setFeed(c.returnOutput, m_feed->currentData().toString());
 		obs_data_set_int(om->byId(c.returnOutput)->settings, "audio_bus", m_bus->currentData().toInt());
+		obs_data_set_bool(om->byId(c.returnOutput)->settings, "mix_minus", m_mixMinus->isChecked());
 		om->applySettings(c.returnOutput);
 	};
 	connect(m_feed, &QComboBox::activated, this, applyReturn);
 	connect(m_bus, &QComboBox::activated, this, applyReturn);
+	connect(m_mixMinus, &QCheckBox::clicked, this, applyReturn);
 	connect(m_returnBtn, &QPushButton::clicked, this, [this]() {
 		Input *in = ENGINE->inputByKey(m_key);
 		Calls::Info c = Calls::info(in);
 		ExternalOutputManager *om = ExternalOutputManager::instance();
 		if (c.returnOutput.isEmpty() || !om->byId(c.returnOutput))
-			Calls::createReturnFeed(m_key, m_feed->currentData().toString(), m_bus->currentData().toInt(), true);
+			Calls::createReturnFeed(m_key, m_feed->currentData().toString(), m_bus->currentData().toInt(), true,
+						m_mixMinus->isChecked());
 		else
 			Calls::setReturnArmed(m_key, !Calls::isReturnArmed(m_key));
 		refresh();
@@ -1292,6 +1295,8 @@ void CallDialog::refresh()
 	int bi = m_bus->findData((int)obs_data_get_int(o->settings, "audio_bus"));
 	if (bi >= 0 && !m_bus->view()->isVisible())
 		m_bus->setCurrentIndex(bi);
+	m_mixMinus->setChecked(!obs_data_has_user_value(o->settings, "mix_minus") ||
+			       obs_data_get_bool(o->settings, "mix_minus"));
 }
 
 /* ------------------------------------------------------------------ */

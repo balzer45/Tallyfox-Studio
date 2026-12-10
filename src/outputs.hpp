@@ -67,6 +67,7 @@ struct ExternalOutput {
 	OBSEncoder videoEncoder;
 	std::vector<OBSEncoder> audioEncoders;
 	std::shared_ptr<InputAudioTap> audioTap; /* "audio_input": that input's audio on its own */
+	QString mixMinusOf; /* call return feed: the guest left out of audioTap's private mix */
 	OBSService service;
 	QPointer<QWidget> window; /* display kind */
 	QString lastError;

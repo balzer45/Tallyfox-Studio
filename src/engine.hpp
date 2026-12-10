@@ -140,7 +140,10 @@ public:
 	Input *resolveInput(const QString &ref) const; /* number, key or title */
 	QString addInput(obs_source_t *source, const QString &title = QString(), const QString &key = QString());
 	QString createInput(const QString &typeId, const QString &title, obs_data_t *settings = nullptr);
-	void removeInput(const QString &key);
+	void removeInput(const QString &key, bool keepSource = false);
+	/* swap the input's source for another; key, title, layers, triggers, tile, audio
+	 * routing and fader stay. copyFilters: take the old source's filters along. */
+	bool replaceInputSource(const QString &key, obs_source_t *source, bool copyFilters);
 	void moveInput(const QString &key, int newIndex);
 	void renameInput(const QString &key, const QString &title);
 	QString duplicateInput(const QString &key);
@@ -259,6 +262,7 @@ public:
 signals:
 	void inputsChanged();
 	void inputDuplicated(const QString &fromKey, const QString &newKey);
+	void inputSourceReplaced(const QString &key);
 	void inputUpdated(const QString &key);
 	void tallyChanged();
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);

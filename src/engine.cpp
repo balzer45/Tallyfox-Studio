@@ -14,6 +14,7 @@
  * overlays, giving a clean program feed for external outputs.
  */
 #include "engine.hpp"
+#include "program-source.hpp"
 #include "input-props.hpp"
 #include "playlist.hpp"
 #include "plugin-support.h"
@@ -212,6 +213,7 @@ void OpenMixEngine::initialize()
 	m_black = black.Get();
 
 	buildMaster();
+	ProgramSource::setProgram(obs_scene_get_source(m_master));
 
 	for (int b = 0; b < kAudioBuses; b++)
 		obs_add_raw_audio_callback((size_t)b, nullptr, masterAudioCallback, m_busLevels[b].get());
@@ -431,6 +433,7 @@ void OpenMixEngine::releaseCustomMix(const QString &id)
 
 void OpenMixEngine::shutdown()
 {
+	ProgramSource::setProgram(nullptr);
 	if (!m_initialized)
 		return;
 	m_initialized = false;
@@ -692,7 +695,7 @@ void OpenMixEngine::removeLayersReferencing(const QString &key)
 	}
 }
 
-void OpenMixEngine::removeInput(const QString &key)
+void OpenMixEngine::removeInput(const QString &key, bool keepSource)
 {
 	int idx = indexOf(key);
 	if (idx < 0)
@@ -715,7 +718,8 @@ void OpenMixEngine::removeInput(const QString &key)
 
 	Input *in = m_inputs[idx].get();
 	detachInputRuntime(in);
-	obs_source_remove(in->source);
+	if (!keepSource)
+		obs_source_remove(in->source);
 	m_inputs.erase(m_inputs.begin() + idx);
 	rebuildCustomMixes();
 
@@ -724,6 +728,72 @@ void OpenMixEngine::removeInput(const QString &key)
 
 	emit inputsChanged();
 	emit tallyChanged();
+}
+
+bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source, bool copyFilters)
+{
+	Input *in = inputByKey(key);
+	if (!in || !source || source == in->source.Get())
+		return false;
+	OBSSource old = in->source;
+
+	/* what the fader and audio settings were */
+	const float volume = obs_source_get_volume(old);
+	const bool muted = obs_source_muted(old);
+	const float balance = obs_source_get_balance_value(old);
+	const int64_t syncOffset = obs_source_get_sync_offset(old);
+	const obs_monitoring_type monitoring = obs_source_get_monitoring_type(old);
+	const bool autoGainWasOn = in->autoGain;
+
+	if (autoGainWasOn)
+		AutoGain::setEnabled(in, false); /* takes its filter off the old source */
+	in->mediaEndedSignal.Disconnect();
+	in->mediaStartedSignal.Disconnect();
+	if (in->volmeter) {
+		obs_volmeter_remove_callback(in->volmeter, volmeterCallback, in->levels.get());
+		obs_volmeter_detach_source(in->volmeter);
+		obs_volmeter_destroy(in->volmeter);
+		in->volmeter = nullptr;
+	}
+	if (in->busItem)
+		obs_sceneitem_remove(in->busItem);
+	in->busItem = nullptr;
+	if (in->mainItem)
+		obs_sceneitem_remove(in->mainItem);
+
+	if (copyFilters)
+		obs_source_copy_filters(source, old);
+	in->source = source;
+	obs_source_set_name(source, in->title.toUtf8().constData());
+	in->mainItem = obs_scene_add(in->scene, source);
+	obs_sceneitem_set_order(in->mainItem, OBS_ORDER_MOVE_BOTTOM); /* layers stay on top */
+	applyMainTransform(in);
+	attachInputRuntime(in);
+
+	obs_source_set_volume(source, volume);
+	obs_source_set_muted(source, muted);
+	obs_source_set_balance_value(source, balance);
+	obs_source_set_sync_offset(source, syncOffset);
+	obs_source_set_monitoring_type(source, monitoring);
+	if (autoGainWasOn)
+		setAutoGain(key, true);
+
+	/* layers of other inputs show this input's own source: point them at the new one */
+	for (auto &other : m_inputs)
+		for (int l = 0; l < kMaxLayers; l++)
+			if (other.get() != in && other->layers[l].inputKey == key)
+				applyLayer(other.get(), l);
+
+	obs_source_remove(old);
+	refreshAudioBus();
+	obs_log(LOG_INFO, "Input '%s': source replaced (%s -> %s)", in->title.toUtf8().constData(),
+		obs_source_get_unversioned_id(old), obs_source_get_unversioned_id(source));
+	emit inputSourceReplaced(key);
+	emit inputsChanged();
+	emit inputUpdated(key);
+	emit tallyChanged();
+	m_mvTimer.start();
+	return true;
 }
 
 void OpenMixEngine::moveInput(const QString &key, int newIndex)

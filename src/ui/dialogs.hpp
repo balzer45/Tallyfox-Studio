@@ -122,6 +122,7 @@ private:
 	QPushButton *m_returnBtn;
 	QComboBox *m_feed;
 	QComboBox *m_bus;
+	QCheckBox *m_mixMinus = nullptr;
 };
 
 /* Custom picture-in-picture box for an overlay channel */

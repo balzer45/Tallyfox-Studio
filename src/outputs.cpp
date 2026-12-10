@@ -8,6 +8,8 @@
 #include "ui/obs-display.hpp"
 #include "plugin-support.h"
 #include "whip-sender.hpp"
+#include "calls.hpp"
+#include "global-audio.hpp"
 
 #include <QCursor>
 #include <QDateTime>
@@ -47,6 +49,8 @@ void ExternalOutputManager::destroyInstance()
 	}
 }
 
+static void refreshMixMinus(ExternalOutput *o);
+
 ExternalOutputManager::ExternalOutputManager()
 {
 	/* keep "preview" / per-input outputs pointed at the right thing */
@@ -56,9 +60,21 @@ ExternalOutputManager::ExternalOutputManager()
 	/* outputs carrying one input's audio, following its fader: open when it is heard */
 	auto gateTaps = [this]() {
 		for (auto &o : m_outputs)
-			if (o->audioTap && o->audioTap->followsFader())
+			if (!o->mixMinusOf.isNull())
+				refreshMixMinus(o.get());
+			else if (o->audioTap && o->audioTap->followsFader())
 				o->audioTap->setGate(ENGINE->isAudible(audioInputKey(o.get())));
 	};
+	connect(ENGINE, &OpenMixEngine::inputsChanged, this, gateTaps);
+	/* an output carrying that input's audio on its own listens to the old source: restart it */
+	connect(ENGINE, &OpenMixEngine::inputSourceReplaced, this, [this](const QString &key) {
+		QStringList ids;
+		for (auto &o : m_outputs)
+			if (o->audioTap && o->mixMinusOf.isNull() && audioInputKey(o.get()) == key)
+				ids << o->id;
+		for (const QString &id : ids)
+			applySettings(id);
+	});
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, gateTaps);
 	connect(ENGINE, &OpenMixEngine::inputUpdated, this, gateTaps);
 	m_statsTimer.setInterval(500);
@@ -550,6 +566,50 @@ QString ExternalOutputManager::audioInputKey(const ExternalOutput *o)
 	return QString::fromUtf8(obs_data_get_string(o->settings, "audio_input"));
 }
 
+/* a call return feed's audio is its own mix of a bus without the guest, unless turned off */
+static bool wantsMixMinus(const ExternalOutput *o)
+{
+	return o && o->kind == "stream" && obs_data_get_bool(o->settings, "call_return") &&
+	       (!obs_data_has_user_value(o->settings, "mix_minus") || obs_data_get_bool(o->settings, "mix_minus"));
+}
+
+static QString callInputOf(const ExternalOutput *o)
+{
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (in && Calls::isCall(in) && Calls::info(in).returnOutput == o->id)
+			return in->key;
+	}
+	return QString();
+}
+
+/* what a private mix-minus carries: every input and OBS audio device on the bus, heard as
+ * the bus hears it now (live, layered, always-on; fader and mute), except the guest */
+/* a source recording the headphone device would send the guest's own voice back to them */
+static QString g_loopSource;
+
+static void refreshMixMinus(ExternalOutput *o)
+{
+	if (!o->audioTap || o->mixMinusOf.isNull())
+		return;
+	const int bus = std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
+	const uint32_t bit = 1u << bus;
+	std::vector<InputAudioTap::SourceGate> list;
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!in || !in->source || in->key == o->mixMinusOf ||
+		    (!g_loopSource.isEmpty() && g_loopSource == QString::fromUtf8(obs_source_get_name(in->source))))
+			continue;
+		list.push_back({in->source, (in->audioBuses & bit) && ENGINE->isAudible(in->key)});
+	}
+	for (uint32_t ch = 1; ch <= 6; ch++) { /* Desktop Audio, Mic/Aux */
+		OBSSourceAutoRelease g = obs_get_output_source(ch);
+		if (g && (g_loopSource.isEmpty() || g_loopSource != QString::fromUtf8(obs_source_get_name(g))))
+			list.push_back({g.Get(), (obs_source_get_audio_mixers(g) & bit) != 0});
+	}
+	o->audioTap->setSources(list);
+}
+
 QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 {
 	if (!o || !supportsAudio(o->kind))
@@ -563,6 +623,10 @@ QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 				 : QStringLiteral("Input (removed)");
 		return obs_data_get_bool(o->settings, "audio_input_follow") ? who + " (follows fader)" : who;
 	}
+	if (wantsMixMinus(o))
+		return OpenMixEngine::busLongName(std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0,
+							     kAudioBuses - 1)) +
+		       " minus the guest";
 	return OpenMixEngine::busLongName(std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1));
 }
 
@@ -1391,6 +1455,7 @@ bool ExternalOutputManager::start(const QString &id)
 
 	/* one input's audio on its own instead of a bus */
 	o->audioTap.reset();
+	o->mixMinusOf = QString();
 	const QString audioKey = audioInputKey(o);
 	if (!audioKey.isEmpty()) {
 		Input *ain = ENGINE->inputByKey(audioKey);
@@ -1405,6 +1470,17 @@ bool ExternalOutputManager::start(const QString &id)
 			return false;
 		}
 		o->audioTap->setGate(ENGINE->isAudible(audioKey));
+	} else if (wantsMixMinus(o)) {
+		/* its own mix: unlimited guests, no bus used up per guest */
+		o->audioTap = InputAudioTap::createMix(o->name, err);
+		if (!o->audioTap) {
+			fail(o, err);
+			return false;
+		}
+		o->mixMinusOf = callInputOf(o);
+		if (o->mixMinusOf.isNull())
+			o->mixMinusOf = QStringLiteral(""); /* no guest found: the whole bus */
+		refreshMixMinus(o);
 	}
 
 	if (encoded) {
@@ -1702,6 +1778,7 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 		o->srtPortFreeAtMs = QDateTime::currentMSecsSinceEpoch() + 1500;
 	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap));
 	o->audioTap.reset();
+	o->mixMinusOf = QString();
 	o->output = nullptr;
 	o->videoEncoder = nullptr;
 	o->audioEncoders.clear();
@@ -1745,6 +1822,19 @@ static double measureKbps(obs_output_t *out, uint64_t &lastBytes, qint64 &lastMs
 void ExternalOutputManager::pollStats()
 {
 	qint64 now = QDateTime::currentMSecsSinceEpoch();
+	bool anyMixMinus = false;
+	for (auto &o : m_outputs)
+		anyMixMinus = anyMixMinus || !o->mixMinusOf.isNull();
+	if (anyMixMinus) {
+		const QString loop = GlobalAudio::findLoop().sourceName;
+		if (loop != g_loopSource && !loop.isEmpty())
+			obs_log(LOG_WARNING, "Mix-minus: leaving out '%s' (it records the headphone device, so it "
+					     "would send guests their own voice)", loop.toUtf8().constData());
+		g_loopSource = loop;
+	}
+	for (auto &o : m_outputs) /* OBS audio devices change buses without telling anyone */
+		if (!o->mixMinusOf.isNull())
+			refreshMixMinus(o.get());
 	for (size_t i = 0; i < m_retiring.size();) {
 		Retiring &r = m_retiring[i];
 		bool done = !r.output || !obs_output_active(r.output);

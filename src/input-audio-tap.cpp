@@ -14,6 +14,37 @@ constexpr uint64_t kMaxLatencyNs = 1000000000ULL;  /* never run more than 1 s be
 constexpr int64_t kClockJumpNs = 2000000000LL;     /* source clock this far off: re-map it */
 } // namespace
 
+constexpr uint64_t kMixStartLatencyNs = 40000000ULL; /* 40 ms: talkback wants little delay */
+
+bool InputAudioTap::open(const QString &name, uint64_t startLatencyNs, QString &error)
+{
+	obs_audio_info oai;
+	if (!obs_get_audio_info(&oai)) {
+		error = "OBS audio is not running";
+		return false;
+	}
+	m_rate = oai.samples_per_sec;
+	m_channels = get_audio_channels(oai.speakers);
+	m_name = name;
+	m_buf.resize(m_channels);
+	m_latencyNs = startLatencyNs;
+
+	QByteArray n = ("Tallyfox input audio: " + name).toUtf8();
+	audio_output_info info = {};
+	info.name = n.constData();
+	info.samples_per_sec = oai.samples_per_sec;
+	info.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	info.speakers = oai.speakers;
+	info.input_callback = &InputAudioTap::render;
+	info.input_param = this;
+	if (audio_output_open(&m_audio, &info) != AUDIO_OUTPUT_SUCCESS || !m_audio) {
+		m_audio = nullptr;
+		error = "Could not open an audio stream for the input";
+		return false;
+	}
+	return true;
+}
+
 std::shared_ptr<InputAudioTap> InputAudioTap::create(obs_source_t *source, bool followFader, const QString &name,
 						     QString &error)
 {
@@ -25,48 +56,86 @@ std::shared_ptr<InputAudioTap> InputAudioTap::create(obs_source_t *source, bool 
 		error = QStringLiteral("Input \"%1\" has no audio").arg(QString::fromUtf8(obs_source_get_name(source)));
 		return nullptr;
 	}
-	obs_audio_info oai;
-	if (!obs_get_audio_info(&oai)) {
-		error = "OBS audio is not running";
-		return nullptr;
-	}
-
 	std::shared_ptr<InputAudioTap> t(new InputAudioTap());
-	t->m_source = source;
 	t->m_follow = followFader;
-	t->m_rate = oai.samples_per_sec;
-	t->m_channels = get_audio_channels(oai.speakers);
-	t->m_name = name;
-	t->m_buf.resize(t->m_channels);
-	t->m_latencyNs = kStartLatencyNs;
-
-	QByteArray n = ("Tallyfox input audio: " + name).toUtf8();
-	audio_output_info info = {};
-	info.name = n.constData();
-	info.samples_per_sec = oai.samples_per_sec;
-	info.format = AUDIO_FORMAT_FLOAT_PLANAR;
-	info.speakers = oai.speakers;
-	info.input_callback = &InputAudioTap::render;
-	info.input_param = t.get();
-	if (audio_output_open(&t->m_audio, &info) != AUDIO_OUTPUT_SUCCESS || !t->m_audio) {
-		t->m_audio = nullptr;
-		error = "Could not open an audio stream for the input";
+	if (!t->open(name, kStartLatencyNs, error))
 		return nullptr;
-	}
-	obs_source_add_audio_capture_callback(source, &InputAudioTap::captured, t.get());
-	obs_log(LOG_INFO, "Input audio tap for '%s' opened (%s fader)", n.constData(),
+	t->addEntry(source, true);
+	obs_log(LOG_INFO, "Input audio tap for '%s' opened (%s fader)", name.toUtf8().constData(),
 		followFader ? "following its" : "before the");
+	return t;
+}
+
+std::shared_ptr<InputAudioTap> InputAudioTap::createMix(const QString &name, QString &error)
+{
+	std::shared_ptr<InputAudioTap> t(new InputAudioTap());
+	t->m_follow = true;
+	if (!t->open(name, kMixStartLatencyNs, error))
+		return nullptr;
+	obs_log(LOG_INFO, "Mix-minus '%s' opened", name.toUtf8().constData());
 	return t;
 }
 
 InputAudioTap::~InputAudioTap()
 {
 	/* stop new audio first; removal waits for a callback in progress */
-	if (m_source)
-		obs_source_remove_audio_capture_callback(m_source, &InputAudioTap::captured, this);
+	while (!m_entries.empty())
+		removeEntry(m_entries.size() - 1);
 	if (m_audio)
 		audio_output_close(m_audio); /* joins the audio thread */
 	m_audio = nullptr;
+}
+
+void InputAudioTap::addEntry(obs_source_t *source, bool gate)
+{
+	auto e = std::make_unique<Entry>();
+	e->tap = this;
+	e->source = source;
+	e->gate = gate;
+	e->lastGain = 0.0f; /* fade in */
+	Entry *raw = e.get();
+	m_entries.push_back(std::move(e));
+	obs_source_add_audio_capture_callback(source, &InputAudioTap::captured, raw);
+}
+
+void InputAudioTap::removeEntry(size_t i)
+{
+	Entry *e = m_entries[i].get();
+	/* never under m_mutex: removal waits for a running callback, which takes it */
+	obs_source_remove_audio_capture_callback(e->source, &InputAudioTap::captured, e);
+	m_entries.erase(m_entries.begin() + (ptrdiff_t)i);
+}
+
+void InputAudioTap::setGate(bool open)
+{
+	for (auto &e : m_entries)
+		e->gate.store(open);
+}
+
+void InputAudioTap::setSources(const std::vector<SourceGate> &sources)
+{
+	for (size_t i = m_entries.size(); i-- > 0;) {
+		bool keep = false;
+		for (const auto &sg : sources)
+			if (sg.source == m_entries[i]->source.Get()) {
+				keep = true;
+				break;
+			}
+		if (!keep)
+			removeEntry(i);
+	}
+	for (const auto &sg : sources) {
+		if (!sg.source || !(obs_source_get_output_flags(sg.source) & OBS_SOURCE_AUDIO))
+			continue;
+		Entry *found = nullptr;
+		for (auto &e : m_entries)
+			if (e->source.Get() == sg.source)
+				found = e.get();
+		if (found)
+			found->gate.store(sg.open);
+		else
+			addEntry(sg.source, sg.open);
+	}
 }
 
 void InputAudioTap::lateBy(uint64_t ns)
@@ -84,13 +153,14 @@ void InputAudioTap::lateBy(uint64_t ns)
 
 void InputAudioTap::captured(void *param, obs_source_t *source, const struct audio_data *data, bool muted)
 {
-	auto *t = static_cast<InputAudioTap *>(param);
+	auto *e = static_cast<Entry *>(param);
+	auto *t = e->tap;
 	if (!data || !data->frames)
 		return;
 	const int64_t now = (int64_t)os_gettime_ns();
 	float gain = 1.0f;
 	if (t->m_follow)
-		gain = (muted || !t->m_gate.load()) ? 0.0f : obs_source_get_volume(source);
+		gain = (muted || !e->gate.load()) ? 0.0f : obs_source_get_volume(source);
 
 	std::lock_guard<std::mutex> lock(t->m_mutex);
 	if (!t->m_started)
@@ -98,12 +168,12 @@ void InputAudioTap::captured(void *param, obs_source_t *source, const struct aud
 
 	/* sources mostly stamp audio with the system clock; one that does not (or
 	 * jumps, e.g. a looping file) is re-mapped, as OBS itself does */
-	int64_t ts = (int64_t)data->timestamp + t->m_clockAdjust;
-	if (!t->m_haveAdjust || std::llabs(ts - now) > kClockJumpNs) {
+	int64_t ts = (int64_t)data->timestamp + e->clockAdjust;
+	if (!e->haveAdjust || std::llabs(ts - now) > kClockJumpNs) {
 		int64_t raw = (int64_t)data->timestamp;
-		t->m_clockAdjust = std::llabs(raw - now) > kClockJumpNs ? now - raw : 0;
-		t->m_haveAdjust = true;
-		ts = raw + t->m_clockAdjust;
+		e->clockAdjust = std::llabs(raw - now) > kClockJumpNs ? now - raw : 0;
+		e->haveAdjust = true;
+		ts = raw + e->clockAdjust;
 	}
 	ts += obs_source_get_sync_offset(source);
 
@@ -128,23 +198,22 @@ void InputAudioTap::captured(void *param, obs_source_t *source, const struct aud
 			b.resize(need, 0.0f);
 		const float *src = (ch < MAX_AV_PLANES) ? reinterpret_cast<const float *>(data->data[ch]) : nullptr;
 		float *dst = b.data() + idx;
-		if (!src) {
-			std::fill(dst, dst + (frames - skip), 0.0f);
+		if (!src)
 			continue;
-		}
 		src += skip;
 		const int64_t n = frames - skip;
-		const float g0 = t->m_lastGain;
-		if (g0 == gain && gain == 1.0f)
-			std::memcpy(dst, src, sizeof(float) * (size_t)n);
-		else if (g0 == gain)
+		/* summed: a mix adds every source into the same timeline */
+		const float g0 = e->lastGain;
+		if (g0 == 0.0f && gain == 0.0f)
+			continue;
+		if (g0 == gain)
 			for (int64_t i = 0; i < n; i++)
-				dst[i] = src[i] * gain;
+				dst[i] += src[i] * gain;
 		else
 			for (int64_t i = 0; i < n; i++)
-				dst[i] = src[i] * (g0 + (gain - g0) * (float)(i + 1) / (float)n);
+				dst[i] += src[i] * (g0 + (gain - g0) * (float)(i + 1) / (float)n);
 	}
-	t->m_lastGain = gain;
+	e->lastGain = gain;
 }
 
 bool InputAudioTap::render(void *param, uint64_t startTs, uint64_t, uint64_t *newTs, uint32_t,

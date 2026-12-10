@@ -668,7 +668,7 @@ void FunctionRegistry::registerAll()
 		    }
 		    Calls::Info ci = Calls::info(in);
 		    if (ci.returnOutput.isEmpty() || !OUTPUTS->byId(ci.returnOutput))
-			    Calls::createReturnFeed(in->key, feed, 1, false);
+			    Calls::createReturnFeed(in->key, feed, 0, false);
 		    else
 			    OUTPUTS->setFeed(ci.returnOutput, feed);
 		    return FunctionResult::success();
@@ -693,6 +693,35 @@ void FunctionRegistry::registerAll()
 			    return FunctionResult::fail("Input is not a call");
 		    Calls::hangUp(in->key);
 		    return FunctionResult::success();
+	    });
+
+	add("ReplaceInput", I,
+	    "Replace the source of Input, keeping its number, name, layers, triggers and audio. Value = another "
+	    "input (its source moves over and that input is removed) or 'type:<obs source type>' for a new source",
+	    true, "input or type:<id>", [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    if (Playlists::isList(in))
+			    return FunctionResult::fail("A List input can't be replaced");
+		    const QString key = in->key;
+		    const QString v = c.value.trimmed();
+		    if (v.startsWith("type:", Qt::CaseInsensitive)) {
+			    QByteArray type = v.mid(5).trimmed().toUtf8();
+			    OBSSourceAutoRelease src =
+				    obs_source_create_private(type.constData(), in->title.toUtf8().constData(), nullptr);
+			    if (!src)
+				    return FunctionResult::fail("Unknown source type: " + v.mid(5));
+			    return ENGINE->replaceInputSource(key, src, true) ? FunctionResult::success()
+									      : FunctionResult::fail("Could not replace");
+		    }
+		    Input *from = ENGINE->resolveInput(v);
+		    if (!from || from->key == key || Playlists::isList(from))
+			    return FunctionResult::fail("Unknown input: " + v);
+		    OBSSource src = from->source;
+		    ENGINE->removeInput(from->key, true);
+		    return ENGINE->replaceInputSource(key, src, false) ? FunctionResult::success()
+								       : FunctionResult::fail("Could not replace");
 	    });
 
 	/* ---- layers ---- */
