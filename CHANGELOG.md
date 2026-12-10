@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.7
+
+- A call's return feed no longer shows "● Live" while WebRTC is still trying to reach the
+  guest: it shows "… Connecting" until video is actually flowing.
+- When the return feed can't reach the guest's network, the message now says what to do:
+  the guest adds `&relay` to the end of their link and reloads, or you allow OBS through
+  Windows Firewall.
+
 ## 0.8.6
 
 - Right-click an input tile's header to **minimize** it (hide its thumbnail) or expand it

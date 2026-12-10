@@ -1196,7 +1196,11 @@ static QString stopCodeText(int code, const QString &proto, bool isCallReturn)
 	if (whip && code == OBS_OUTPUT_INVALID_STREAM)
 		return "The WHIP server refused the connection (check the URL and bearer token)";
 	if (whip && code == OBS_OUTPUT_ERROR)
-		return "WebRTC connection failed (a firewall may be blocking UDP)";
+		return isCallReturn
+			       ? "WebRTC could not find a network path to the guest (a firewall or strict router on "
+				 "either side blocks it). Ask the guest to add &relay to the end of their link and reload, "
+				 "or allow OBS through Windows Firewall on this PC"
+			       : "WebRTC connection failed (a firewall may be blocking UDP)";
 	switch (code) {
 	case OBS_OUTPUT_SUCCESS:
 		return "Output stopped";
@@ -1759,6 +1763,11 @@ QString ExternalOutputManager::statusText(const QString &id)
 		}
 		return o->kind == "stream" ? "… Connecting" : "… Starting";
 	}
+	/* a WHIP output is active from the moment its offer is answered, but nothing flows
+	 * until WebRTC finds a network path to the other side (up to about a minute) */
+	if (o->kind == "stream" && obs_output_get_total_bytes(o->output) == 0 &&
+	    QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).compare("whip", Qt::CaseInsensitive) == 0)
+		return "… Connecting (finding a network path to the other side)";
 	QString s = "● Live";
 	if (o->kind == "stream" || o->kind == "record") {
 		s += QStringLiteral("  %1 kbps").arg(qRound(o->kbps));
