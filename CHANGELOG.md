@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.5
+
+- Fixed OBS crashing when the debug log was copied or saved a second time (🐞 Copy Debug Log,
+  Help menu, Ctrl+Shift+D). The first copy also damaged OBS's stream settings in memory.
+- Fixed the Tallyfox window sometimes ignoring all clicks until it was closed and reopened.
+  This could happen after dragging an input tile; a stuck mouse grab is now released
+  automatically.
+
 ## 0.8.4
 
 - The offer to install NDI is now easy to see: it waits until other dialogs (such as the

@@ -693,6 +693,9 @@ void InputTile::startDrag()
 	/* the drop is applied after exec() returns (see OpenMixWindow::dropEvent), since moving the
 	 * input rebuilds the input bar and deletes this tile */
 	drag->exec(Qt::MoveAction);
+	m_dragArmed = false;
+	if (QWidget *g = QWidget::mouseGrabber())
+		g->releaseMouse();
 }
 
 void InputTile::contextMenu(const QPoint &pos)
@@ -1500,6 +1503,18 @@ void OpenMixWindow::buildMenus()
 		QCoreApplication::sendEvent(mb, &ev);
 	});
 	ndiTimer->start(2000);
+	/* safety net: a widget left holding the mouse (e.g. after a drag whose release was lost)
+	 * blocks every click in the window; let it go once no button is down */
+	auto *grabTimer = new QTimer(this);
+	connect(grabTimer, &QTimer::timeout, this, []() {
+		QWidget *g = QWidget::mouseGrabber();
+		if (g && QApplication::mouseButtons() == Qt::NoButton && !QApplication::activePopupWidget()) {
+			blog(LOG_WARNING, "[tallyfox-studio] releasing stale mouse grab (%s)",
+			     g->metaObject()->className());
+			g->releaseMouse();
+		}
+	});
+	grabTimer->start(1000);
 	help->addSeparator();
 	help->addAction("Install NDI (DistroAV + NDI Runtime)…", this, [this]() {
 		if (NdiSetup::available())

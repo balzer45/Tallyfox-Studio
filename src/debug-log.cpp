@@ -122,7 +122,8 @@ static QSet<QString> collectSecrets()
 		add(c.password);
 		add(c.returnToken);
 	}
-	OBSServiceAutoRelease svc = obs_frontend_get_streaming_service();
+	/* obs_frontend_get_streaming_service() does not add a reference: do not release it */
+	obs_service_t *svc = obs_frontend_get_streaming_service();
 	if (svc) {
 		OBSDataAutoRelease ss = obs_service_get_settings(svc);
 		for (const char *k : {"key", "bearer_token", "password", "username"})
