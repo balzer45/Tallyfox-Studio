@@ -8,6 +8,12 @@ window (Help → Check for Updates… → Show Details…).
 - OBS hotkeys for Tallyfox (Cut, Transition 1–4 and the rest under Settings → Hotkeys) now work while the Tallyfox window or the monitor wall has focus, on every system. Before, macOS without Input Monitoring and Linux on Wayland never passed those keys to OBS when Tallyfox was the active window.
 - A key bound both as a Tallyfox shortcut (Settings → Shortcuts) and as an OBS hotkey now runs its action once. Before, it ran twice, so a Cut cut and then cut straight back.
 - Hotkeys are ignored while you type in a text field.
+- Bitfocus Companion's vMix variables now pick up more of Tallyfox's state:
+  - each input's balance (it always read 0);
+  - each input's zoom and pan;
+  - each layer's position, size and crop;
+  - the file being recorded (`recording_filename1`);
+  - new `SetDynamicInput1`–`4` functions that fill `dynamic_input_1`–`4`.
 - Quitting OBS while a call return feed is still connecting no longer reports a stopped output to OBS during shutdown.
 
 ## 0.9.0

@@ -533,6 +533,14 @@ QString ApiServer::stateXml()
 	auto *e = ENGINE;
 	QString x;
 	x.reserve(4096);
+	double canvasW = 1920, canvasH = 1080;
+	{
+		obs_video_info ovi;
+		if (obs_get_video_info(&ovi)) {
+			canvasW = ovi.base_width;
+			canvasH = ovi.base_height;
+		}
+	}
 	/* Root element / version follow the vMix API schema so existing
 	 * control surfaces parse it. */
 	x += "<vmix><version>27.0.0.0</version><edition>Tallyfox Studio</edition><preset></preset><inputs>";
@@ -543,7 +551,7 @@ QString ApiServer::stateXml()
 		int64_t dur = obs_source_media_get_duration(in->source);
 		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
-				    "volume=\"%10\" balance=\"0\" solo=\"%14\" audiobusses=\"%13\" "
+				    "volume=\"%10\" balance=\"%17\" solo=\"%14\" audiobusses=\"%13\" "
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\">")
 			     .arg(in->key)
 			     .arg(i + 1)
@@ -560,7 +568,8 @@ QString ApiServer::stateXml()
 			     .arg(OpenMixEngine::busMaskString(in->audioBuses))
 			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)))
 			     .arg(in->autoGain ? in->autoGainDb : 0.0f, 0, 'f', 1)
-			     .arg(boolStr(in->autoGain));
+			     .arg(boolStr(in->autoGain))
+			     .arg(obs_source_get_balance_value(in->source) * 2.0f - 1.0f, 0, 'f', 2);
 		if (Calls::isCall(in)) {
 			/* vMix call attributes go before the closing '>' */
 			Calls::Info ci = Calls::info(in);
@@ -600,8 +609,32 @@ QString ApiServer::stateXml()
 			Input *li = e->inputByKey(L.inputKey);
 			if (!li)
 				continue;
-			x += QStringLiteral("<overlay index=\"%1\" key=\"%2\"/>").arg(l).arg(li->key);
+			/* vMix layer geometry: pan/zoom (pan 1 = half the canvas, Y up), pixel rect, crop 0..1 */
+			const double sw = std::max<uint32_t>(obs_source_get_width(li->source), 1);
+			const double sh = std::max<uint32_t>(obs_source_get_height(li->source), 1);
+			x += QStringLiteral("<overlay index=\"%1\" key=\"%2\"><position panX=\"%3\" panY=\"%4\" zoomX=\"%5\" "
+					    "zoomY=\"%6\" x=\"%7\" y=\"%8\" width=\"%9\" height=\"%10\"/>"
+					    "<crop X1=\"%11\" X2=\"%12\" Y1=\"%13\" Y2=\"%14\"/></overlay>")
+				     .arg(l)
+				     .arg(li->key)
+				     .arg((L.x + L.w / 2 - 0.5) * 2, 0, 'f', 3)
+				     .arg(-(L.y + L.h / 2 - 0.5) * 2, 0, 'f', 3)
+				     .arg(L.w, 0, 'f', 3)
+				     .arg(L.h, 0, 'f', 3)
+				     .arg(qRound(L.x * canvasW))
+				     .arg(qRound(L.y * canvasH))
+				     .arg(qRound(L.w * canvasW))
+				     .arg(qRound(L.h * canvasH))
+				     .arg(L.cropL / sw, 0, 'f', 3)
+				     .arg(1.0 - L.cropR / sw, 0, 'f', 3)
+				     .arg(L.cropT / sh, 0, 'f', 3)
+				     .arg(1.0 - L.cropB / sh, 0, 'f', 3);
 		}
+		/* vMix 27 input position (Tallyfox has zoom and pan; crop and colour correction stay neutral) */
+		x += QStringLiteral("<position panX=\"%1\" panY=\"%2\" zoomX=\"%3\" zoomY=\"%3\"/>")
+			     .arg(in->panX, 0, 'f', 3)
+			     .arg(in->panY, 0, 'f', 3)
+			     .arg(in->zoom, 0, 'f', 3);
 		OBSDataAutoRelease s = obs_source_get_settings(in->source);
 		if (obs_data_has_user_value(s, "text"))
 			x += QStringLiteral("<text index=\"0\" name=\"Text\">%1</text>")
@@ -659,12 +692,20 @@ QString ApiServer::stateXml()
 			anyStream = anyStream || on;
 			ch << QStringLiteral(" channel%1=\"%2\"").arg(c++).arg(boolStr(on));
 		}
-		x += QStringLiteral("<recording duration=\"%1\">%2</recording><external>%3</external><streaming%4>%5</streaming>")
+		QString recFile;
+		if (obs_frontend_recording_active()) {
+			OBSOutputAutoRelease ro = obs_frontend_get_recording_output();
+			OBSDataAutoRelease rs = ro ? obs_output_get_settings(ro) : nullptr;
+			if (rs)
+				recFile = QDir::toNativeSeparators(QString::fromUtf8(obs_data_get_string(rs, "path")));
+		}
+		x += QStringLiteral("<recording duration=\"%1\"%6>%2</recording><external>%3</external><streaming%4>%5</streaming>")
 			     .arg(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0)
 			     .arg(boolStr(obs_frontend_recording_active()))
 			     .arg(boolStr(OUTPUTS->anyActive()))
 			     .arg(ch.join(QString()))
-			     .arg(boolStr(anyStream));
+			     .arg(boolStr(anyStream))
+			     .arg(recFile.isEmpty() ? QString() : QStringLiteral(" filename1=\"%1\"").arg(esc(recFile)));
 	}
 	x += "<outputs>";
 	bool fullscreenOn = false;
@@ -740,6 +781,8 @@ QString ApiServer::stateXml()
 	}
 	x += "</triggers>";
 	x += "<dynamic>";
+	for (int i = 1; i <= 4; i++)
+		x += QStringLiteral("<input%1>%2</input%1>").arg(i).arg(esc(e->variable(QStringLiteral("DynamicInput%1").arg(i))));
 	for (int i = 1; i <= 4; i++)
 		x += QStringLiteral("<value%1>%2</value%1>").arg(i).arg(esc(e->variable(QStringLiteral("DynamicValue%1").arg(i))));
 	x += "</dynamic>";

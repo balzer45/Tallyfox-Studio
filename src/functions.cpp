@@ -1268,6 +1268,15 @@ void FunctionRegistry::registerAll()
 			    return FunctionResult::success();
 		    });
 	}
+	for (int i = 1; i <= 4; i++) {
+		add(QStringLiteral("SetDynamicInput%1").arg(i), S, QStringLiteral("Set DynamicInput%1 (Value or Input = number, name or key)").arg(i),
+		    false, "input", [i](const FunctionCall &c) {
+			    const QString ref = c.input.isEmpty() ? c.value : c.input; /* vMix sends it as Value */
+			    Input *in = ref.isEmpty() ? nullptr : ENGINE->resolveInput(ref);
+			    ENGINE->setVariable(QStringLiteral("DynamicInput%1").arg(i), in ? in->key : ref);
+			    return FunctionResult::success();
+		    });
+	}
 	add("IncrementVariable", S, "Add Value (default 1) to the numeric variable named in Input", false, "amount",
 	    [](const FunctionCall &c) {
 		    QString name = c.input.isEmpty() ? c.selectedName : c.input;
