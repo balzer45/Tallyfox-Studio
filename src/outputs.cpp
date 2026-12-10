@@ -7,6 +7,7 @@
 #include "input-audio-tap.hpp"
 #include "ui/obs-display.hpp"
 #include "plugin-support.h"
+#include "whip-sender.hpp"
 
 #include <QCursor>
 #include <QDateTime>
@@ -611,9 +612,23 @@ OBSEncoder ExternalOutputManager::createVideoEncoder(ExternalOutput *o, obs_data
 		if (obs_data_get_bool(o->settings, "call_return")) {
 			/* a call return is interactive: no look-ahead delay (NVENC) */
 			obs_data_set_bool(vs, "lookahead", false);
+			/* live commentary: the encoder must not hold frames back */
+			obs_properties_t *ep = obs_get_encoder_properties(vidU.constData());
+			if (ep) {
+				if (listHasString(ep, "tune", "zerolatency"))
+					obs_data_set_string(vs, "tune", "zerolatency"); /* x264 */
+				else if (listHasString(ep, "tune", "ll"))
+					obs_data_set_string(vs, "tune", "ll"); /* NVENC low latency */
+				if (listHasString(ep, "latency", "ultra-low"))
+					obs_data_set_string(vs, "latency", "ultra-low"); /* QuickSync */
+				else if (listHasString(ep, "latency", "low"))
+					obs_data_set_string(vs, "latency", "low");
+				obs_properties_destroy(ep);
+			}
 		}
 		obs_log(LOG_INFO, "Output '%s': WebRTC encoder settings (SPS/PPS on every keyframe, no B-frames%s)",
-			o->name.toUtf8().constData(), obs_data_get_bool(o->settings, "call_return") ? ", no look-ahead" : "");
+			o->name.toUtf8().constData(),
+			obs_data_get_bool(o->settings, "call_return") ? ", no look-ahead, low-latency tuning" : "");
 	}
 	uint32_t cx = (uint32_t)obs_data_get_int(s, "scale_cx");
 	uint32_t cy = (uint32_t)obs_data_get_int(s, "scale_cy");
@@ -1197,9 +1212,8 @@ static QString stopCodeText(int code, const QString &proto, bool isCallReturn)
 		return "The WHIP server refused the connection (check the URL and bearer token)";
 	if (whip && code == OBS_OUTPUT_ERROR)
 		return isCallReturn
-			       ? "WebRTC could not find a network path to the guest (a firewall or strict router on "
-				 "either side blocks it). Ask the guest to add &relay to the end of their link and reload, "
-				 "or allow OBS through Windows Firewall on this PC"
+			       ? "WebRTC could not reach the guest, even through the relay servers. Check that "
+				 "the guest's page is still open, then try again (the feed retries by itself)"
 			       : "WebRTC connection failed (a firewall may be blocking UDP)";
 	switch (code) {
 	case OBS_OUTPUT_SUCCESS:
@@ -1324,6 +1338,11 @@ bool ExternalOutputManager::start(const QString &id)
 		type = (proto == "srt" || proto == "rist") ? "ffmpeg_mpegts_muxer"
 		       : proto == "whip"                   ? "whip_output"
 							   : "rtmp_output";
+	/* call return feeds use Tallyfox's own WebRTC sender: it puts every network route
+	 * (including TURN relays) into the offer, so guests on other networks can connect */
+	if (o->kind == "stream" && proto == "whip" && obs_data_get_bool(o->settings, "call_return") &&
+	    tallyfoxWhipAvailable())
+		type = TALLYFOX_WHIP_OUTPUT_ID;
 
 	if (o->kind == "stream" && proto == "whip") {
 		/* WebRTC needs Opus audio and no B-frames */

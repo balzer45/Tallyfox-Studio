@@ -3,6 +3,27 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.8
+
+- **Call return feeds now use Tallyfox's own WebRTC sender**, so guests on a different
+  network (another house, mobile data, a strict router) receive your return feed. OBS's
+  built-in WHIP output only told the guest about connection routes after the guest had
+  already answered, which works only when both sides are on the same network. The new
+  sender collects every route first, including VDO.Ninja's relay (TURN) servers, and sends
+  them all with its offer. It uses the WebRTC library OBS already ships, so there is
+  nothing extra to install. If that library can't be found, OBS's own output is used as
+  before.
+- Lower latency for live commentary: the return feed's encoder now runs with low-latency
+  tuning (x264 `zerolatency`, NVENC low-latency, QuickSync ultra-low latency), alongside
+  the existing no B-frames and no look-ahead settings. Lost video packets are resent
+  when the guest asks for them, so a lossy connection doesn't freeze the picture until the
+  next keyframe.
+- The log now shows how the return feed connected (local network, public address or TURN
+  relay) and how many routes each side offered, which makes connection problems easier to
+  diagnose.
+- 0.8.7's advice for a failed return feed (`&relay`, Windows Firewall) didn't help, because
+  the real cause was the one fixed above. It has been replaced.
+
 ## 0.8.7
 
 - A call's return feed no longer shows "● Live" while WebRTC is still trying to reach the

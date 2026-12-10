@@ -36,6 +36,7 @@
 #include "audio-monitor.hpp"
 #include "playlist.hpp"
 #include "updater.hpp"
+#include "whip-sender.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -255,6 +256,7 @@ bool obs_module_load(void)
 	}
 	migrateOldConfig();
 	AudioMonitor::registerSourceType();
+	registerTallyfoxWhipOutput();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();
 

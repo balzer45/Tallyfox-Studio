@@ -15,6 +15,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
 
 find_package(obs-frontend-api REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
@@ -94,6 +95,8 @@ target_sources(
     src/shortcuts.hpp
     src/api-server.cpp
     src/api-server.hpp
+    src/whip-sender.cpp
+    src/whip-sender.hpp
     src/web-controller.hpp
     src/settings.cpp
     src/settings.hpp
