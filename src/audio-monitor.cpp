@@ -84,6 +84,24 @@ void AudioMonitor::updateLevels()
 {
 	float pl = -100.0f, pr = -100.0f, ml = -100.0f, mr = -100.0f;
 	for (auto &l : m_listeners) {
+		if (l->tapsFor >= 0) {
+			updateGains(l.get());
+			if (l->bus < 0) { /* heard through the taps: its level is theirs */
+				float a = -100.0f, b = -100.0f, c = -100.0f, d = -100.0f;
+				for (auto &t : l->taps) {
+					if (t->gain.load(std::memory_order_relaxed) <= 0.0f)
+						continue; /* not sending: its meter holds an old value */
+					a = std::max(a, t->levels->peakL.load());
+					b = std::max(b, t->levels->peakR.load());
+					c = std::max(c, t->levels->magL.load());
+					d = std::max(d, t->levels->magR.load());
+				}
+				l->levels->peakL = a;
+				l->levels->peakR = b;
+				l->levels->magL = c;
+				l->levels->magR = d;
+			}
+		}
 		if (!l->source)
 			continue;
 		pl = std::max(pl, l->levels->peakL.load());
@@ -120,8 +138,31 @@ void AudioMonitor::push(Listener *l, const struct audio_data *data)
 	if (!l->source)
 		return;
 	obs_source_audio a = {};
-	for (uint32_t c = 0; c < l->channels && c < MAX_AV_PLANES; c++)
-		a.data[c] = data->data[c];
+	if (l->gained) {
+		/* a bus tap: the input as the bus has it, ramped so fader moves don't click */
+		const float g1 = l->gain.load(std::memory_order_relaxed);
+		const float g0 = l->rampFrom;
+		l->rampFrom = g1;
+		if (g0 <= 0.0f && g1 <= 0.0f)
+			return; /* not on this bus right now: send nothing */
+		const uint32_t n = data->frames;
+		l->scratch.resize((size_t)n * l->channels);
+		for (uint32_t c = 0; c < l->channels && c < MAX_AV_PLANES; c++) {
+			const float *in = reinterpret_cast<const float *>(data->data[c]);
+			float *out = l->scratch.data() + (size_t)c * n;
+			if (!in) {
+				std::fill(out, out + n, 0.0f);
+			} else {
+				const float step = (g1 - g0) / (float)n;
+				for (uint32_t i = 0; i < n; i++)
+					out[i] = in[i] * (g0 + step * (float)i);
+			}
+			a.data[c] = reinterpret_cast<const uint8_t *>(out);
+		}
+	} else {
+		for (uint32_t c = 0; c < l->channels && c < MAX_AV_PLANES; c++)
+			a.data[c] = data->data[c];
+	}
 	a.frames = data->frames;
 	a.speakers = l->speakers;
 	a.format = AUDIO_FORMAT_FLOAT_PLANAR;
@@ -156,9 +197,8 @@ static bool targetExists(const QString &target)
 bool AudioMonitor::hook(Listener *l)
 {
 	if (l->target.startsWith("bus:")) {
-		int bus = l->target.mid(4).toInt();
-		obs_add_raw_audio_callback((size_t)bus, nullptr, busAudio, l);
-		l->bus = bus;
+		l->tapsFor = l->target.mid(4).toInt();
+		syncTaps(l);
 		return true;
 	}
 	OBSSource src = sourceForTarget(l->target);
@@ -172,6 +212,9 @@ bool AudioMonitor::hook(Listener *l)
 
 void AudioMonitor::unhook(Listener *l)
 {
+	for (auto &t : l->taps)
+		stop(t.get());
+	l->taps.clear();
 	/* both removals wait for a callback in progress, so l stays valid for them */
 	if (l->bus >= 0) {
 		obs_remove_raw_audio_callback((size_t)l->bus, busAudio, l);
@@ -332,6 +375,7 @@ void AudioMonitor::reapply()
 	for (size_t i = 0; i < m_listeners.size();) {
 		Listener *l = m_listeners[i].get();
 		if (l->target.startsWith("bus:")) {
+			syncTaps(l);
 			i++;
 			continue;
 		}
@@ -361,6 +405,108 @@ void AudioMonitor::shutdown()
 		stop(l.get());
 	m_running = false;
 	m_levels->peakL = m_levels->peakR = m_levels->magL = m_levels->magR = -100.0f;
+}
+
+/* ---------------------------------------------------------------- bus taps */
+
+/* every source that can be on a bus: the inputs, and OBS's global audio (Desktop Audio, Mic/Aux) */
+static QStringList tapTargets()
+{
+	QStringList list;
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (in && in->source && (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+			list << QStringLiteral("input:") + in->key;
+	}
+	for (int ch = 1; ch <= 6; ch++) {
+		OBSSourceAutoRelease s = obs_get_output_source(ch);
+		if (s && (obs_source_get_output_flags(s) & OBS_SOURCE_AUDIO))
+			list << QStringLiteral("obs:") + QString::fromUtf8(obs_source_get_uuid(s));
+	}
+	return list;
+}
+
+void AudioMonitor::syncTaps(Listener *l)
+{
+	const QStringList want = tapTargets();
+	for (size_t i = 0; i < l->taps.size();) {
+		Listener *t = l->taps[i].get();
+		OBSSource src = want.contains(t->target) ? sourceForTarget(t->target) : OBSSource();
+		if (!src) {
+			stop(t);
+			l->taps.erase(l->taps.begin() + (std::ptrdiff_t)i);
+			continue;
+		}
+		OBSSourceAutoRelease cur = t->captured ? obs_weak_source_get_source(t->captured) : nullptr;
+		if (!cur || cur.Get() != src.Get()) { /* the input's source was replaced */
+			unhook(t);
+			hook(t);
+		}
+		i++;
+	}
+	for (const QString &target : want) {
+		bool have = false;
+		for (auto &t : l->taps)
+			have = have || t->target == target;
+		if (have)
+			continue;
+		auto t = std::make_unique<Listener>();
+		t->target = target;
+		t->levels = std::make_shared<AudioLevels>();
+		t->gained = true;
+		if (start(t.get()))
+			l->taps.push_back(std::move(t));
+	}
+	updateGains(l);
+}
+
+/* an input whose audio only exists inside OBS's mix (a nested OBS scene) is on the bus */
+bool AudioMonitor::needsMix(int bus)
+{
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!in || !in->source || !(in->audioBuses & (1u << bus)))
+			continue;
+		const uint32_t f = obs_source_get_output_flags(in->source);
+		if ((f & OBS_SOURCE_AUDIO) && (f & OBS_SOURCE_COMPOSITE))
+			return true;
+	}
+	return false;
+}
+
+void AudioMonitor::updateGains(Listener *l)
+{
+	const int bus = l->tapsFor;
+	if (bus < 0)
+		return;
+	/* fall back to OBS's mix (late by OBS's audio buffering, but complete) when part of the
+	 * bus can't be tapped */
+	const bool mix = needsMix(bus);
+	if (mix && l->bus < 0) {
+		obs_add_raw_audio_callback((size_t)bus, nullptr, busAudio, l);
+		l->bus = bus;
+		blog(LOG_INFO, "[Tallyfox] Headphones: %s has a nested OBS scene, so it is heard from OBS's mix",
+		     OpenMixEngine::busLongName(bus).toUtf8().constData());
+	} else if (!mix && l->bus >= 0) {
+		obs_remove_raw_audio_callback((size_t)l->bus, busAudio, l);
+		l->bus = -1;
+	}
+	for (auto &t : l->taps) {
+		float g = 0.0f;
+		if (!mix) {
+			if (t->target.startsWith("input:")) {
+				const QString key = t->target.mid(6);
+				Input *in = ENGINE->inputByKey(key);
+				if (in && in->source && (in->audioBuses & (1u << bus)) && ENGINE->isAudible(key))
+					g = obs_source_get_volume(in->source);
+			} else {
+				OBSSource src = sourceForTarget(t->target);
+				if (src && !obs_source_muted(src) && (obs_source_get_audio_mixers(src) & (1u << bus)))
+					g = obs_source_get_volume(src);
+			}
+		}
+		t->gain.store(g, std::memory_order_relaxed);
+	}
 }
 
 /* ---------------------------------------------------------------- description */
@@ -403,9 +549,13 @@ QString AudioMonitor::describe() const
 void AudioMonitor::setVolume(float mul)
 {
 	m_volume = std::clamp(mul, 0.0f, 1.0f);
-	for (auto &l : m_listeners)
+	for (auto &l : m_listeners) {
 		if (l->source)
 			obs_source_set_volume(l->source, m_volume);
+		for (auto &t : l->taps)
+			if (t->source)
+				obs_source_set_volume(t->source, m_volume);
+	}
 	emit changed();
 }
 

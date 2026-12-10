@@ -3,6 +3,27 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.6.1
+
+### Fixed
+- **Master and bus headphones are in sync with the picture.** Listening to Master or a bus
+  could drift up to about a second behind the video, while listening to a single input stayed
+  in sync. OBS delays its mix by its audio buffering, which grows when a source delivers audio
+  late (the OBS log shows "Max audio buffering reached"), and the headphones played that mix.
+  The headphones now build a bus from each of its sources as their audio arrives, following
+  each input's fader, mute and audio-follows-video, so a bus sounds in step with the picture
+  no matter how much OBS buffers. Your stream and recordings were never affected. A bus that
+  holds a nested OBS scene with audio is still heard from OBS's mix, and the OBS log says so.
+- **Thumbnails in the wrong place on macOS.** The input thumbnails could be drawn over the
+  bottom of the Preview while the tiles stayed empty, with titles drawn twice. On macOS a live
+  video view didn't follow its tile when the input bar moved or scrolled. Thumbnails, the
+  Preview and Program, and monitor wall tiles now follow their place in the window, and are
+  cut off at the edge of the input bar when it is scrolled.
+
+### Tip
+- If audio drifts in OBS itself, turn on **Low latency audio buffering mode** in OBS Settings →
+  Advanced → Audio, and restart OBS after a "Max audio buffering reached" line in the log.
+
 ## 0.6.0
 
 ### New

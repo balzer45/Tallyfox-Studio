@@ -4,6 +4,8 @@
 #pragma once
 
 #include <obs.hpp>
+#include <QPointer>
+#include <QList>
 #include <QWidget>
 #include <atomic>
 #include <mutex>
@@ -47,11 +49,18 @@ protected:
 	void mouseDoubleClickEvent(QMouseEvent *) override;
 	void mouseMoveEvent(QMouseEvent *) override;
 	bool event(QEvent *) override;
+	bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
 	QPoint m_pressPos;
 	bool m_dragArmed = false;
 	void createDisplay();
+	/* Qt moves a native view only when the widget itself moves, not when a parent does (a
+	 * scroll area scrolling, a splitter or the window settling): follow every ancestor */
+	void watchAncestors();
+	void syncNativeGeometry();
+	QList<QPointer<QWidget>> m_watched;
+	QRect m_clip; /* the part of the display its ancestors let be seen */
 	void destroyDisplay();
 	static void draw(void *data, uint32_t cx, uint32_t cy);
 

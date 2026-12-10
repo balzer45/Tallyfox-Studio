@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include <atomic>
+
 #include <obs.hpp>
 #include <QObject>
 #include <QString>
@@ -65,11 +67,22 @@ private:
 		OBSSource source;       /* plays on the monitoring device (monitor only, kept active) */
 		obs_volmeter_t *meter = nullptr;
 		std::shared_ptr<AudioLevels> levels;
-		int bus = -1;           /* raw-audio callback attached for this mix */
+		int bus = -1;           /* raw-audio callback attached for this mix (fallback, see syncTaps) */
 		OBSWeakSource captured; /* source whose audio is captured (PFL) */
 		std::mutex pushMutex;
 		uint32_t channels = 2, rate = 48000;
 		enum speaker_layout speakers = SPEAKERS_STEREO;
+
+		/* A bus is heard through one tap per input (and per OBS global audio source), each
+		 * fed as the audio arrives and scaled by what the bus does with it (fader, mute,
+		 * routing, audio-follows-video). OBS's finished mix comes out as late as OBS's audio
+		 * buffering (up to about a second), which would put the headphones behind the picture. */
+		int tapsFor = -1;                               /* bus index, -1 = not a bus listener */
+		std::vector<std::unique_ptr<Listener>> taps;    /* bus listener: its taps */
+		bool gained = false;                            /* a tap: scale by gain */
+		std::atomic<float> gain{0.0f};                  /* set on the UI thread */
+		float rampFrom = 0.0f;                          /* audio thread: gain at the end of the last block */
+		std::vector<float> scratch;                     /* audio thread: scaled copy */
 	};
 
 	AudioMonitor();
@@ -80,6 +93,9 @@ private:
 	void stop(Listener *l);
 	Listener *find(const QString &target) const;
 	void updateLevels();
+	void syncTaps(Listener *l);   /* bus listener: one tap per audio source, kept in step with the inputs */
+	void updateGains(Listener *l);
+	static bool needsMix(int bus); /* an input we can't tap (an OBS scene) is on the bus */
 	static void busAudio(void *param, size_t mixIdx, struct audio_data *data);
 	static void captureAudio(void *param, obs_source_t *source, const struct audio_data *data, bool muted);
 	static void push(Listener *l, const struct audio_data *data);

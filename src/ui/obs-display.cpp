@@ -428,6 +428,7 @@ void OMDisplay::resizeEvent(QResizeEvent *e)
 void OMDisplay::showEvent(QShowEvent *e)
 {
 	QWidget::showEvent(e);
+	watchAncestors();
 	if (!m_showing) {
 		m_showing = true;
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -457,7 +458,85 @@ bool OMDisplay::event(QEvent *e)
 	}
 	if (e->type() == QEvent::Expose || e->type() == QEvent::UpdateRequest)
 		createDisplay();
-	return QWidget::event(e);
+	const bool r = QWidget::event(e);
+	switch (e->type()) {
+	case QEvent::ParentChange:
+		watchAncestors();
+		break;
+	case QEvent::Move:
+	case QEvent::Resize:
+	case QEvent::WinIdChange:
+		syncNativeGeometry(); /* after Qt placed it, so the clipping below wins */
+		break;
+	default:
+		break;
+	}
+	return r;
+}
+
+void OMDisplay::watchAncestors()
+{
+	for (auto &w : m_watched)
+		if (w)
+			w->removeEventFilter(this);
+	m_watched.clear();
+	for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
+		p->installEventFilter(this);
+		m_watched.append(p);
+		if (p->isWindow())
+			break;
+	}
+	syncNativeGeometry();
+}
+
+bool OMDisplay::eventFilter(QObject *watched, QEvent *e)
+{
+	switch (e->type()) {
+	case QEvent::Move:
+	case QEvent::Resize:
+	case QEvent::Show:
+		syncNativeGeometry();
+		break;
+	case QEvent::ParentChange:
+		/* rebuild the list once the reparenting is done */
+		QMetaObject::invokeMethod(this, &OMDisplay::watchAncestors, Qt::QueuedConnection);
+		break;
+	default:
+		break;
+	}
+	return QWidget::eventFilter(watched, e);
+}
+
+void OMDisplay::syncNativeGeometry()
+{
+	QWindow *win = windowHandle();
+	QWidget *np = nativeParentWidget();
+	if (!win || !np || isWindow() || !testAttribute(Qt::WA_WState_Created))
+		return;
+	/* the part of it every ancestor up to the native parent shows (a scroll area's viewport) */
+	QRect vis = rect();
+	for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
+		vis &= QRect(mapFrom(p, QPoint(0, 0)), p->size());
+		if (p == np)
+			break;
+	}
+	QRect want(mapTo(np, QPoint(0, 0)), size());
+	if (vis.isEmpty()) /* scrolled out of sight: park it outside its native parent */
+		want.moveTo(-want.width() - 1000, -want.height() - 1000);
+	if (win->geometry() != want)
+		win->setGeometry(want);
+#ifndef _WIN32
+	/* partly scrolled out: cut it to what can be seen (on Windows a mask fights the swap chain) */
+	if (vis.isEmpty() || vis == rect())
+		vis = QRect();
+	if (vis != m_clip) {
+		m_clip = vis;
+		if (vis.isNull())
+			clearMask();
+		else
+			setMask(QRegion(vis));
+	}
+#endif
 }
 
 void OMDisplay::mousePressEvent(QMouseEvent *e)
