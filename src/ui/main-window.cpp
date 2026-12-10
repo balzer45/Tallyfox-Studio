@@ -3,6 +3,7 @@
  */
 #include "main-window.hpp"
 #include "../media-files.hpp"
+#include "../input-props.hpp"
 #include <QDrag>
 #include <QRegularExpression>
 #include <QMimeData>
@@ -36,6 +37,8 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QToolTip>
+#include <QCheckBox>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -108,6 +111,10 @@ QSlider#seek::groove:horizontal { background: #15171a; height: 4px; border-radiu
 QSlider#seek::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }
 QSlider#seek::handle:horizontal { background: #c9ced6; width: 8px; margin: -4px 0; border-radius: 3px; }
 QFrame#strip { background: #25282e; border-radius: 4px; }
+QLabel#peakReadout, QLabel#faderReadout { font-family: monospace; font-size: 9px; color: #b8bec7; background: #15171a; border-radius: 2px; padding: 0px 1px; }
+QLabel#peakReadout[clip="true"] { background: #b3261e; color: white; font-weight: 700; }
+QCheckBox#autoGain { font-size: 10px; }
+QCheckBox#autoGain:checked { color: #8fd6a8; font-weight: 600; }
 QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
@@ -222,6 +229,16 @@ void LevelMeter::tick()
 	auto decay = [](float cur, float target) { return target > cur ? target : std::max(target, cur - 1.5f); };
 	m_l = decay(m_l, std::max(-60.0f, m_levels->peakL.load()));
 	m_r = decay(m_r, std::max(-60.0f, m_levels->peakR.load()));
+	/* numeric readout: the highest peak of the last 2 s; clip: 0 dBFS in the last 3 s */
+	const float raw = std::max(m_levels->peakL.load(), m_levels->peakR.load());
+	if (raw >= m_readout || ++m_readoutTicks > 60) {
+		m_readout = std::max(-100.0f, raw);
+		m_readoutTicks = 0;
+	}
+	if (raw >= -0.5f)
+		m_clipTicks = 90;
+	else if (m_clipTicks > 0)
+		m_clipTicks--;
 	if (m_l > m_holdL || m_r > m_holdR || ++m_holdTicks > 40) {
 		m_holdL = std::max(m_l, m_holdTicks > 40 ? m_l : m_holdL);
 		m_holdR = std::max(m_r, m_holdTicks > 40 ? m_r : m_holdR);
@@ -236,7 +253,10 @@ void LevelMeter::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
 	p.fillRect(rect(), QColor(16, 17, 19));
-	int w = (width() - 1) / 2;
+	const int scaleW = m_scale ? std::min(18, width() / 2) : 0;
+	const int barsW = width() - scaleW;
+	int w = (barsW - 1) / 2;
+	auto yOf = [this](float db) { return height() - (int)(std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f) * height()); };
 	auto bar = [&](int x, float db, float hold) {
 		float f = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
 		int h = (int)(f * height());
@@ -252,6 +272,29 @@ void LevelMeter::paintEvent(QPaintEvent *)
 	};
 	bar(0, m_l, m_holdL);
 	bar(w + 1, m_r, m_holdR);
+	/* dB marks across the bars */
+	static const float marks[] = {-6, -12, -18, -24, -30, -36, -42, -48, -54};
+	for (float db : marks)
+		p.fillRect(QRect(0, yOf(db), barsW, 1), QColor(0, 0, 0, 120));
+	if (scaleW > 0) {
+		QFont f = font();
+		f.setPixelSize(8);
+		p.setFont(f);
+		p.setPen(QColor(125, 131, 140));
+		static const int labels[] = {0, -6, -12, -20, -30, -40, -50};
+		int lastBottom = -100;
+		for (int db : labels) {
+			const int y = yOf((float)db);
+			p.fillRect(QRect(barsW + 1, y, 3, 1), QColor(125, 131, 140));
+			QRect r(barsW + 4, y - 5, scaleW - 4, 10);
+			if (db == 0)
+				r.moveTop(0);
+			if (r.top() < lastBottom)
+				continue; /* a short meter: only the numbers that fit (the tick stays) */
+			p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, QString::number(-db));
+			lastBottom = r.bottom() + 1;
+		}
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -650,6 +693,15 @@ void InputTile::contextMenu(const QPoint &pos)
 	m.addAction("Move Right", [this, idx]() { ENGINE->moveInput(m_key, idx + 1); })
 		->setEnabled(idx < ENGINE->inputCount() - 1);
 	m.addAction("Duplicate", [this]() { ENGINE->duplicateInput(m_key); });
+	m.addAction("Copy Properties", [this]() { InputProps::copy(m_key); });
+	QAction *paste = m.addAction(InputProps::hasCopy() ? QStringLiteral("Paste Properties from \"%1\"…")
+								     .arg(InputProps::copiedTitle())
+							   : QStringLiteral("Paste Properties…"),
+				     [this]() {
+					     PastePropertiesDialog dlg(m_key, window());
+					     dlg.exec();
+				     });
+	paste->setEnabled(InputProps::hasCopy());
 	m.addAction("Snapshot", [in]() { obs_frontend_take_source_screenshot(in->sceneSource()); });
 	m.addSeparator();
 	m.addAction("Remove", [this]() { ENGINE->removeInput(m_key); });
@@ -658,6 +710,29 @@ void InputTile::contextMenu(const QPoint &pos)
 
 /* ------------------------------------------------------------------ */
 /* MixerStrip                                                         */
+
+/* "-12.3", "-∞"; whole numbers when `decimals` is 0 */
+static QString dbText(double db, int decimals = 1)
+{
+	if (db <= -99.0)
+		return QStringLiteral("-\u221E"); /* -∞ */
+	return QString::number(db, 'f', decimals);
+}
+
+/* the fader's cubic taper (engine: percent^3) in dB */
+static double faderDb(double percent)
+{
+	return percent <= 0.0 ? -100.0 : 60.0 * std::log10(std::min(percent, 100.0) / 100.0);
+}
+
+/* peak readout label: the value, red when it clipped */
+static void showPeak(QLabel *l, const LevelMeter *m, int decimals = 1)
+{
+	const QString t = m->clipped() ? QStringLiteral("CLIP") : dbText(m->peakReadout(), decimals);
+	if (l->text() != t)
+		l->setText(t);
+	setProp(l, "clip", m->clipped());
+}
 
 MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
 {
@@ -672,12 +747,41 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	v->addWidget(m_name);
 
 	auto *h = new QHBoxLayout();
+	h->setSpacing(2);
 	m_meter = new LevelMeter(this);
+	m_meter->setScale(true);
+	m_meter->setToolTip("Level after the fader (peak), with the dB scale. The number under it is the "
+			    "highest peak of the last 2 seconds; CLIP means it reached 0 dBFS.");
 	m_fader = new QSlider(Qt::Vertical, this);
 	m_fader->setRange(0, 100);
 	h->addWidget(m_meter);
 	h->addWidget(m_fader);
 	v->addLayout(h, 1);
+
+	/* peak | fader level */
+	auto *readouts = new QHBoxLayout();
+	readouts->setSpacing(2);
+	m_peak = new QLabel(dbText(-100), this);
+	m_peak->setObjectName("peakReadout");
+	m_peak->setToolTip("Highest peak of the last 2 seconds (dBFS, after the fader). Red: it clipped.");
+	m_faderDb = new QLabel(this);
+	m_faderDb->setObjectName("faderReadout");
+	m_faderDb->setToolTip("Fader level in dB (0 = unchanged)");
+	m_peak->setMinimumWidth(1);
+	m_faderDb->setMinimumWidth(1);
+	m_peak->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	m_faderDb->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	readouts->addWidget(m_peak, 1);
+	readouts->addWidget(m_faderDb, 1);
+	v->addLayout(readouts);
+
+	m_autoGain = new QCheckBox("Auto gain", this);
+	m_autoGain->setObjectName("autoGain");
+	m_autoGain->setFocusPolicy(Qt::NoFocus);
+	m_autoGain->setToolTip("Automatic gain: keeps this input near the target level in Settings → Audio "
+			       "(before the fader). When on, it shows how much it is turning the input up or down.");
+	connect(m_autoGain, &QCheckBox::clicked, this, [this](bool on) { ENGINE->setAutoGain(m_key, on); });
+	v->addWidget(m_autoGain);
 
 	m_mute = new QPushButton("M", this);
 	m_mute->setObjectName("muteBtn");
@@ -744,8 +848,14 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 		m_meter->setLevels(in->levels);
 
 	connect(m_fader, &QSlider::valueChanged, this, [this](int val) {
+		const QString t = dbText(faderDb(val));
+		if (m_faderDb->text() != t)
+			m_faderDb->setText(t);
 		if (!m_updating)
 			ENGINE->setVolume(m_key, val);
+	});
+	connect(m_fader, &QSlider::sliderMoved, this, [this](int val) {
+		QToolTip::showText(QCursor::pos(), dbText(faderDb(val)) + " dB", m_fader);
 	});
 	connect(m_mute, &QPushButton::clicked, this, [this](bool on) { ENGINE->setMuted(m_key, on); });
 	connect(m_afv, &QPushButton::clicked, this, [this](bool on) { ENGINE->setAudioAlwaysOn(m_key, !on); });
@@ -762,6 +872,8 @@ void MixerStrip::refresh()
 	m_fader->setValue((int)std::lround(ENGINE->volumePercent(m_key)));
 	m_mute->setChecked(ENGINE->isMuted(m_key));
 	m_afv->setChecked(!in->audioAlwaysOn);
+	m_autoGain->setChecked(in->autoGain);
+	m_faderDb->setText(dbText(faderDb(m_fader->value())));
 	for (int b = 0; b < kAudioBuses; b++)
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
 	m_mediaRow->setVisible(isMediaInput(in));
@@ -794,6 +906,15 @@ void MixerStrip::refreshMedia()
 void MixerStrip::tick()
 {
 	m_meter->tick();
+	if (++m_readoutTick % 3)
+		return; /* numbers 10 times a second */
+	showPeak(m_peak, m_meter);
+	const QString ag = m_autoGain->isChecked()
+				   ? QStringLiteral("Auto %1%2").arg(ENGINE->autoGainDb(m_key) >= 0 ? "+" : "")
+					     .arg(dbText(ENGINE->autoGainDb(m_key)))
+				   : QStringLiteral("Auto gain");
+	if (m_autoGain->text() != ag)
+		m_autoGain->setText(ag);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1038,8 +1159,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		ml->setStyleSheet("font-size:10px;font-weight:600;");
 		m_masterMeter = new LevelMeter(master);
 		m_masterMeter->setLevels(ENGINE->masterLevels());
+		m_masterMeter->setScale(true);
 		m_masterMeter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		m_busPeak[0] = new QLabel(dbText(-100), master);
+		m_busPeak[0]->setAlignment(Qt::AlignCenter);
+		m_busPeak[0]->setObjectName("peakReadout");
+		m_busPeak[0]->setToolTip("Highest Master peak of the last 2 seconds (dBFS)");
 		mv->addWidget(ml);
+		mv->addWidget(m_busPeak[0]);
 		mv->addWidget(m_masterMeter, 1);
 		m_busHp[0] = new QPushButton("🎧", master);
 		m_mixerLayout->addWidget(master);
@@ -1062,6 +1189,11 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busMeters[b]->setLevels(ENGINE->busLevels(b));
 			m_busMeters[b]->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 			m_busMeters[b]->setToolTip(OpenMixEngine::busLongName(b) + QStringLiteral(" (OBS track %1)").arg(b + 1));
+			m_busPeak[b] = new QLabel(dbText(-100), buses);
+			m_busPeak[b]->setAlignment(Qt::AlignCenter);
+			m_busPeak[b]->setObjectName("peakReadout");
+			m_busPeak[b]->setFixedWidth(22);
+			col->addWidget(m_busPeak[b], 0, Qt::AlignHCenter);
 			/* the bus letter is its headphone button */
 			m_busHp[b] = new QPushButton(OpenMixEngine::busName(b), buses);
 			m_busHp[b]->setFixedWidth(22);
@@ -1868,6 +2000,13 @@ void OpenMixWindow::tick()
 	for (auto *s : m_strips)
 		s->tick();
 	++m_tickCount;
+	if (m_tickCount % 3 == 0) { /* bus peak numbers, 10x a second */
+		if (m_busPeak[0] && m_masterMeter)
+			showPeak(m_busPeak[0], m_masterMeter);
+		for (int b = 1; b < kAudioBuses; b++)
+			if (m_busPeak[b] && m_busMeters[b])
+				showPeak(m_busPeak[b], m_busMeters[b], 0);
+	}
 	if (m_tickCount % 6 == 0) { /* media position / play state, 5x a second */
 		for (auto *t : m_tiles)
 			t->refreshMedia();

@@ -3,8 +3,42 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
-## Next
+## 0.6.0
 
+### New
+- **Auto gain on every input.** Tick **Auto gain** on any mixer strip and Tallyfox keeps that
+  input near a target loudness: quiet microphones are turned up and loud ones down, gently
+  (it rises slowly, falls faster and holds during pauses), and it pulls straight down if a peak
+  gets close to 0 dBFS. It works before the fader, so the fader still sets your mix. The box
+  shows how much it is adding or taking away, e.g. "Auto +4.1".
+  - Set the target (default −20 dBFS) and how far it may turn an input up or down (18 dB each)
+    in **Settings → Audio → Auto gain**.
+  - It is an OBS Gain filter named "Tallyfox Auto Gain" at the top of the input's filters, so
+    your own compressor or limiter still comes after it. It is saved with the project and
+    copied when you duplicate an input.
+  - Functions `AutoGainOn`, `AutoGainOff`, `AutoGainToggle`; the XML has `autoGain` and `gainDb`
+    for each input.
+- **Peak and dB readouts in the mixer.**
+  - Every meter has a dB scale.
+  - Under each strip are the highest peak of the last 2 seconds (red **CLIP** when it reached
+    0 dBFS) and the fader level in dB.
+  - Dragging a fader shows its dB.
+  - Master and every bus show their peak above the meter.
+- **Copy and paste input properties.** Right-click an input → **Copy Properties**, then
+  right-click another → **Paste Properties…** and tick what to paste:
+  - layers (all 10, with positions and crops)
+  - filters (in the same order, enabled or not)
+  - the input's triggers
+  - audio settings (volume, mute, follows video, buses, auto gain)
+  - zoom and pan
+  - loop
+  - source settings (for inputs of the same type)
+
+  Tick several inputs in the list to paste onto all of them at once. Functions
+  `CopyInputProperties` and `PasteInputProperties` do the same from Companion or the API.
+
+### Fixed
+- Duplicating an input now keeps its layers' crops.
 - The update window's patch notes read cleanly (no Markdown marks), and the note about
   installs the updater can't update appears once.
 

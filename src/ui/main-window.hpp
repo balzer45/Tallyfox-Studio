@@ -38,12 +38,27 @@ public:
 		update();
 	}
 	void tick();
-	QSize sizeHint() const override { return {14, 120}; }
+	/* dB numbers beside the bars (0, -6, -12, -20...) */
+	void setScale(bool on)
+	{
+		m_scale = on;
+		updateGeometry();
+		update();
+	}
+	/* the highest peak of the last 2 seconds, dBFS (-100 = silence) */
+	float peakReadout() const { return m_readout; }
+	/* a peak reached 0 dBFS in the last 3 seconds */
+	bool clipped() const { return m_clipTicks > 0; }
+	QSize sizeHint() const override { return {m_scale ? 32 : 14, 120}; }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
 
 private:
+	bool m_scale = false;
+	float m_readout = -100.0f;
+	int m_readoutTicks = 0;
+	int m_clipTicks = 0;
 	std::shared_ptr<AudioLevels> m_levels;
 	float m_l = -60, m_r = -60, m_holdL = -60, m_holdR = -60;
 	int m_holdTicks = 0;
@@ -127,6 +142,10 @@ private:
 	QPushButton *m_afv;
 	QPushButton *m_bus[kAudioBuses];
 	QPushButton *m_hp;        /* headphones (pre-fader listen) */
+	class QCheckBox *m_autoGain; /* automatic gain, shows the gain it applies */
+	QLabel *m_peak;           /* peak readout (red when it clips) */
+	QLabel *m_faderDb;        /* the fader's level in dB */
+	int m_readoutTick = 0;
 	QWidget *m_mediaRow;      /* media inputs: play/pause, restart, time */
 	QPushButton *m_play;
 	QLabel *m_time;
@@ -226,6 +245,7 @@ private:
 	QVector<MixerStrip *> m_strips;
 	LevelMeter *m_masterMeter;
 	LevelMeter *m_busMeters[kAudioBuses] = {};
+	QLabel *m_busPeak[kAudioBuses] = {}; /* peak readouts over Master and the bus meters */
 	QPushButton *m_busHp[kAudioBuses] = {}; /* headphones: listen to Master / bus */
 	void refreshListen();
 	QPushButton *m_multiBtn = nullptr;

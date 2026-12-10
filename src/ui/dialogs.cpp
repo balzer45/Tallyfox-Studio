@@ -15,6 +15,7 @@
 #include "../updater.hpp"
 #include "../media-files.hpp"
 #include "../calls.hpp"
+#include "../input-props.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -3051,6 +3052,39 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	audNote->setWordWrap(true);
 	audNote->setStyleSheet("color:#9aa1ab;");
 	audf->addRow(audNote);
+
+	/* automatic gain (the "Auto gain" box on each mixer strip) */
+	auto *agcBox = new QGroupBox("Auto gain", aud);
+	auto *agcf = new QFormLayout(agcBox);
+	auto spin = [agcBox](int lo, int hi, int val, const QString &suffix) {
+		auto *sp = new QSpinBox(agcBox);
+		sp->setRange(lo, hi);
+		sp->setValue(val);
+		sp->setSuffix(suffix);
+		return sp;
+	};
+	m_agcTarget = spin(-40, -6, st.autoGainTarget, " dBFS");
+	m_agcTarget->setToolTip("The level inputs with Auto gain on are brought to: their average (RMS) level "
+				"after their filters, before the fader. -20 suits speech for streaming; "
+				"-18 is a little louder, -24 quieter.");
+	m_agcBoost = spin(0, 30, st.autoGainMaxBoost, " dB");
+	m_agcBoost->setToolTip("The most a quiet input is turned up");
+	m_agcCut = spin(0, 30, st.autoGainMaxCut, " dB");
+	m_agcCut->setToolTip("The most a loud input is turned down");
+	agcf->addRow("Target level", m_agcTarget);
+	agcf->addRow("Turn up at most", m_agcBoost);
+	agcf->addRow("Turn down at most", m_agcCut);
+	auto *agcNote = new QLabel(
+		"Tick Auto gain on an input's mixer strip and Tallyfox steers that input to the target "
+		"level with a gain filter placed first in its filters (your compressor, limiter and "
+		"other filters still come after it). It rises slowly, falls faster, pulls down at once "
+		"when peaks get near 0 dBFS, and holds still in pauses so background noise isn't turned "
+		"up. The fader still sets how loud the input is in the mix.",
+		agcBox);
+	agcNote->setWordWrap(true);
+	agcNote->setStyleSheet("color:#9aa1ab;");
+	agcf->addRow(agcNote);
+	audf->addRow(agcBox);
 	tabs->addTab(aud, "Audio");
 
 	/* performance: previews only */
@@ -3204,6 +3238,9 @@ void SettingsDialog::accept()
 	st.pauseAllWhileFullscreen = m_pauseAllFullscreen->isChecked();
 	st.updateCheck = m_updateCheck->isChecked();
 	st.updateAutoInstall = m_updateAuto->isChecked();
+	st.autoGainTarget = m_agcTarget->value();
+	st.autoGainMaxBoost = m_agcBoost->value();
+	st.autoGainMaxCut = m_agcCut->value();
 	const int globalAudioWas = st.obsGlobalAudio;
 	st.obsGlobalAudio = m_obsGlobalAudio->currentData().toInt();
 	st.save();
@@ -3250,4 +3287,92 @@ FunctionReferenceDialog::FunctionReferenceDialog(QWidget *parent) : QDialog(pare
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	root->addWidget(buttons);
+}
+
+/* ------------------------------------------------------------------ */
+/* PastePropertiesDialog                                              */
+
+PastePropertiesDialog::PastePropertiesDialog(const QString &targetKey, QWidget *parent) : QDialog(parent)
+{
+	setWindowTitle("Paste Input Properties");
+	auto *v = new QVBoxLayout(this);
+	auto *head = new QLabel(QStringLiteral("Paste from <b>%1</b> — choose what to paste:")
+					.arg(InputProps::copiedTitle().toHtmlEscaped()),
+				this);
+	v->addWidget(head);
+
+	auto *grid = new QGridLayout();
+	int count = 0;
+	const InputProps::PartInfo *parts = InputProps::parts(count);
+	for (int i = 0; i < count; i++) {
+		auto *cb = new QCheckBox(QString::fromUtf8(parts[i].label), this);
+		/* empty layers / filters / triggers start unticked, so pasting audio doesn't
+		 * clear the target's layers by accident */
+		cb->setChecked(parts[i].part != InputProps::Source && InputProps::hasContent(parts[i].part));
+		auto *info = new QLabel(InputProps::summary(parts[i].part), this);
+		info->setStyleSheet("color: #9aa1ab;");
+		info->setWordWrap(true);
+		info->setMaximumWidth(320);
+		grid->addWidget(cb, i, 0);
+		grid->addWidget(info, i, 1);
+		m_parts.push_back({parts[i].part, cb});
+	}
+	v->addLayout(grid);
+
+	m_replace = new QCheckBox("Replace the target's own filters and triggers (otherwise add after them)", this);
+	m_replace->setChecked(true);
+	v->addWidget(m_replace);
+
+	v->addWidget(new QLabel("Paste onto:", this));
+	m_targets = new QListWidget(this);
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!in)
+			continue;
+		auto *item = new QListWidgetItem(QStringLiteral("%1  %2").arg(i + 1).arg(in->title), m_targets);
+		item->setData(Qt::UserRole, in->key);
+		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+		item->setCheckState(in->key == targetKey ? Qt::Checked : Qt::Unchecked);
+		if (in->key == InputProps::copiedKey())
+			item->setText(item->text() + "  (copied from)");
+		if (in->key == targetKey)
+			m_targets->scrollToItem(item);
+	}
+	m_targets->setMinimumHeight(160);
+	v->addWidget(m_targets, 1);
+
+	auto *note = new QLabel("Source settings only paste onto inputs of the same type, and include the file or "
+				"text itself. Layers that would point an input at itself are left empty.",
+				this);
+	note->setWordWrap(true);
+	note->setStyleSheet("color: #9aa1ab;");
+	v->addWidget(note);
+
+	auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+	bb->button(QDialogButtonBox::Ok)->setText("Paste");
+	connect(bb, &QDialogButtonBox::accepted, this, &QDialog::accept);
+	connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	v->addWidget(bb);
+	resize(560, 560);
+}
+
+void PastePropertiesDialog::accept()
+{
+	unsigned parts = 0;
+	for (auto &p : m_parts)
+		if (p.second->isChecked())
+			parts |= p.first;
+	QStringList keys;
+	for (int i = 0; i < m_targets->count(); i++)
+		if (m_targets->item(i)->checkState() == Qt::Checked)
+			keys << m_targets->item(i)->data(Qt::UserRole).toString();
+	if (!parts || keys.isEmpty()) {
+		QMessageBox::information(this, "Paste Input Properties",
+					 !parts ? "Choose at least one property to paste."
+						: "Choose at least one input to paste onto.");
+		return;
+	}
+	for (const QString &k : keys)
+		InputProps::paste(k, parts, m_replace->isChecked());
+	QDialog::accept();
 }

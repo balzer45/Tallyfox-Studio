@@ -14,6 +14,7 @@
  * overlays, giving a clean program feed for external outputs.
  */
 #include "engine.hpp"
+#include "input-props.hpp"
 #include "plugin-support.h"
 
 #include <obs-frontend-api.h>
@@ -74,6 +75,19 @@ OpenMixEngine::OpenMixEngine()
 	connect(&m_mvTimer, &QTimer::timeout, this, &OpenMixEngine::rebuildMultiview);
 	connect(this, &OpenMixEngine::inputsChanged, this, [this]() { m_mvTimer.start(); });
 	connect(this, &OpenMixEngine::tallyChanged, this, &OpenMixEngine::updateMultiviewLabels);
+
+	/* automatic gain: 20 controller steps a second for the inputs that have it on */
+	m_autoGainTimer.setInterval(50);
+	connect(&m_autoGainTimer, &QTimer::timeout, this, [this]() {
+		bool any = false;
+		for (auto &in : m_inputs)
+			if (in->autoGain) {
+				AutoGain::step(in.get(), 0.05);
+				any = true;
+			}
+		if (!any)
+			m_autoGainTimer.stop();
+	});
 }
 
 OpenMixEngine::~OpenMixEngine() = default;
@@ -419,6 +433,7 @@ void OpenMixEngine::shutdown()
 	if (!m_initialized)
 		return;
 	m_initialized = false;
+	InputProps::clear(); /* holds OBS data */
 
 	for (int b = 0; b < kAudioBuses; b++)
 		obs_remove_raw_audio_callback((size_t)b, masterAudioCallback, m_busLevels[b].get());
@@ -608,6 +623,7 @@ void OpenMixEngine::attachInputRuntime(Input *in)
 
 void OpenMixEngine::detachInputRuntime(Input *in)
 {
+	AutoGain::release(in);
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
 	if (in->volmeter) {
@@ -750,6 +766,8 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		return newKey;
 	obs_source_copy_filters(dup->source, in->source);
 	dup->audioAlwaysOn = in->audioAlwaysOn;
+	if (in->autoGain)
+		setAutoGain(dup->key, true);
 	setAudioBuses(dup->key, in->audioBuses);
 	dup->zoom = in->zoom;
 	dup->panX = in->panX;
@@ -762,6 +780,10 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		dup->layers[l].y = in->layers[l].y;
 		dup->layers[l].w = in->layers[l].w;
 		dup->layers[l].h = in->layers[l].h;
+		dup->layers[l].cropL = in->layers[l].cropL;
+		dup->layers[l].cropT = in->layers[l].cropT;
+		dup->layers[l].cropR = in->layers[l].cropR;
+		dup->layers[l].cropB = in->layers[l].cropB;
 		applyLayer(dup, l);
 	}
 	emit inputDuplicated(key, newKey);
@@ -1486,6 +1508,30 @@ void OpenMixEngine::setMuted(const QString &key, bool muted)
 	emit inputUpdated(key);
 }
 
+void OpenMixEngine::setAutoGain(const QString &key, bool on)
+{
+	Input *in = inputByKey(key);
+	if (!in || in->autoGain == on)
+		return;
+	AutoGain::setEnabled(in, on);
+	if (in->autoGain && !m_autoGainTimer.isActive())
+		m_autoGainTimer.start();
+	obs_log(LOG_INFO, "Input '%s': auto gain %s", in->title.toUtf8().constData(), in->autoGain ? "on" : "off");
+	emit inputUpdated(key);
+}
+
+bool OpenMixEngine::autoGain(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in && in->autoGain;
+}
+
+float OpenMixEngine::autoGainDb(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in && in->autoGain ? in->autoGainDb : 0.0f;
+}
+
 double OpenMixEngine::volumePercent(const QString &key) const
 {
 	Input *in = inputByKey(key);
@@ -1787,6 +1833,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_string(o, "key", in->key.toUtf8().constData());
 		obs_data_set_string(o, "title", in->title.toUtf8().constData());
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
+		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "audio_buses", in->audioBuses);
 		obs_data_set_bool(o, "loop", in->loop);
 		obs_data_set_double(o, "zoom", in->zoom);
@@ -1898,6 +1945,8 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 					 : 1u;
 		obs_source_set_audio_mixers(in->source, in->audioBuses);
 		in->loop = obs_data_get_bool(o, "loop");
+		if (obs_data_get_bool(o, "auto_gain"))
+			setAutoGain(key, true);
 		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
 		in->panX = obs_data_get_double(o, "pan_x");
 		in->panY = obs_data_get_double(o, "pan_y");

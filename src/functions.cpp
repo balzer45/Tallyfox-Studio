@@ -7,6 +7,7 @@
 #include <QScreen>
 #include "engine.hpp"
 #include "media-files.hpp"
+#include "input-props.hpp"
 #include "outputs.hpp"
 #include "triggers.hpp"
 #include "calls.hpp"
@@ -350,6 +351,37 @@ void FunctionRegistry::registerAll()
 		ENGINE->duplicateInput(in->key);
 		return FunctionResult::success();
 	});
+	add("CopyInputProperties", I,
+	    "Copy Input's properties (layers, filters, triggers, audio, position, playback, source settings) "
+	    "for PasteInputProperties",
+	    true, "", [](const FunctionCall &c) {
+		    Input *in = ENGINE->resolveInput(c.input);
+		    if (!in)
+			    return noInput(c);
+		    InputProps::copy(in->key);
+		    return FunctionResult::success();
+	    });
+	add("PasteInputProperties", I,
+	    "Paste the copied properties onto Input. Value = which, comma separated: Layers, Filters, Triggers, "
+	    "Audio, Position, Playback, Source (empty = all but Source; Everything = all). Replaces the "
+	    "input's own filters and triggers",
+	    true, "Layers,Filters,...", [](const FunctionCall &c) {
+		    Input *in = ENGINE->resolveInput(c.input);
+		    if (!in)
+			    return noInput(c);
+		    if (!InputProps::hasCopy())
+			    return FunctionResult::fail("Nothing copied yet: use CopyInputProperties first");
+		    QString unknown;
+		    const unsigned parts = InputProps::parseParts(c.value, &unknown);
+		    if (!unknown.isEmpty())
+			    return FunctionResult::fail("Unknown properties: " + unknown +
+							" (use Layers, Filters, Triggers, Audio, Position, Playback, Source)");
+		    const QString done = InputProps::paste(in->key, parts);
+		    if (done.isEmpty())
+			    return FunctionResult::fail("Nothing pasted (an input can't paste its own filters, triggers "
+							"or source settings onto itself; Source needs the same input type)");
+		    return FunctionResult::success("Pasted " + done);
+	    });
 	add("MoveInput", I, "Move Input to position Value (1-based)", true, "position", [](const FunctionCall &c) {
 		Input *in = ENGINE->resolveInput(c.input);
 		if (!in)
@@ -751,6 +783,28 @@ void FunctionRegistry::registerAll()
 		if (!in)
 			return noInput(c);
 		ENGINE->setAudioAlwaysOn(in->key, true);
+		return FunctionResult::success();
+	});
+	add("AutoGainOn", A, "Automatic gain on for Input (level target in Settings -> Audio)", true, "",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    ENGINE->setAutoGain(in->key, true);
+		    return FunctionResult::success();
+	    });
+	add("AutoGainOff", A, "Automatic gain off for Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setAutoGain(in->key, false);
+		return FunctionResult::success();
+	});
+	add("AutoGainToggle", A, "Toggle automatic gain for Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		ENGINE->setAutoGain(in->key, !in->autoGain);
 		return FunctionResult::success();
 	});
 	auto parseBus = [](const QString &v, int &bus) -> bool {

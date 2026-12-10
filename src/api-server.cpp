@@ -540,7 +540,7 @@ QString ApiServer::stateXml()
 		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
 				    "volume=\"%10\" balance=\"0\" solo=\"%14\" audiobusses=\"%13\" "
-				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"0\">")
+				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\">")
 			     .arg(in->key)
 			     .arg(i + 1)
 			     .arg(Calls::isCall(in) ? QStringLiteral("VideoCall") : inputTypeName(in))
@@ -554,7 +554,9 @@ QString ApiServer::stateXml()
 			     .arg(std::pow(10.0, in->levels->peakL.load() / 20.0), 0, 'f', 4)
 			     .arg(std::pow(10.0, in->levels->peakR.load() / 20.0), 0, 'f', 4)
 			     .arg(OpenMixEngine::busMaskString(in->audioBuses))
-			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)));
+			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)))
+			     .arg(in->autoGain ? in->autoGainDb : 0.0f, 0, 'f', 1)
+			     .arg(boolStr(in->autoGain));
 		if (Calls::isCall(in)) {
 			/* vMix call attributes go before the closing '>' */
 			Calls::Info ci = Calls::info(in);

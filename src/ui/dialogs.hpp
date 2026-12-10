@@ -312,6 +312,9 @@ private:
 	QCheckBox *m_pauseHidden;
 	QCheckBox *m_pauseCovered;
 	QCheckBox *m_pauseAllFullscreen;
+	QSpinBox *m_agcTarget = nullptr;
+	QSpinBox *m_agcBoost = nullptr;
+	QSpinBox *m_agcCut = nullptr;
 	QComboBox *m_obsGlobalAudio;
 	QCheckBox *m_httpEnabled;
 	QSpinBox *m_httpPort;
@@ -328,6 +331,21 @@ class FunctionReferenceDialog : public QDialog {
 	Q_OBJECT
 public:
 	explicit FunctionReferenceDialog(QWidget *parent = nullptr);
+};
+
+/* ---- Paste input properties: pick what to paste and onto which inputs ---- */
+class QCheckBox;
+class QListWidget;
+class PastePropertiesDialog : public QDialog {
+	Q_OBJECT
+public:
+	PastePropertiesDialog(const QString &targetKey, QWidget *parent = nullptr);
+	void accept() override;
+
+private:
+	std::vector<std::pair<unsigned, QCheckBox *>> m_parts;
+	QCheckBox *m_replace;
+	QListWidget *m_targets;
 };
 
 /* helpers shared by dialogs */

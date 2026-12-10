@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
+#include "auto-gain.hpp"
 #include <memory>
 #include <vector>
 
@@ -65,6 +66,13 @@ struct Input {
 	std::shared_ptr<AudioLevels> levels = std::make_shared<AudioLevels>();
 	OBSSignal mediaEndedSignal;
 	OBSSignal mediaStartedSignal;
+	/* automatic gain (auto-gain.cpp) */
+	bool autoGain = false;
+	float autoGainDb = 0.0f;         /* the gain applied now */
+	double autoGainLevel = -100.0;   /* smoothed incoming level (before the gain), dBFS */
+	bool autoGainLevelKnown = false;
+	std::shared_ptr<AutoGainMeter> autoGainMeter;
+	OBSSource autoGainFilter;
 
 	obs_source_t *sceneSource() const { return obs_scene_get_source(scene); }
 	QString typeId() const { return QString::fromUtf8(obs_source_get_unversioned_id(source)); }
@@ -186,6 +194,10 @@ public:
 
 	/* audio */
 	void setAudioAlwaysOn(const QString &key, bool on);
+	/* automatic gain (Settings -> Audio sets the target level) */
+	void setAutoGain(const QString &key, bool on);
+	bool autoGain(const QString &key) const;
+	float autoGainDb(const QString &key) const;
 	void setVolume(const QString &key, double percent);
 	void fadeVolume(const QString &key, double percent, int ms);
 	void setMuted(const QString &key, bool muted);
@@ -318,6 +330,7 @@ private:
 	QHash<QString, QString> m_variables;
 	QHash<QString, QTimer *> m_volumeFades;
 	QTimer m_mvTimer;
+	QTimer m_autoGainTimer;
 	QHash<QString, CustomMix> m_mixes;
 	static void masterAudioCallback(void *param, size_t mix_idx, struct audio_data *data);
 };

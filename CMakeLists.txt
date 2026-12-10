@@ -80,6 +80,10 @@ target_sources(
     src/updater.hpp
     src/media-files.cpp
     src/media-files.hpp
+    src/auto-gain.cpp
+    src/auto-gain.hpp
+    src/input-props.cpp
+    src/input-props.hpp
     src/triggers.cpp
     src/triggers.hpp
     src/shortcuts.cpp
