@@ -455,15 +455,26 @@ bool unpackBundle(QWidget *parent, const QString &zipPath, QJsonObject &doc, QSt
 	}
 	doc = jd.object();
 
+	/* unpacked next to the zip, in a folder named after it (no question asked: a folder picker
+	 * on macOS shows no title, so it wasn't clear what it was for). If that place can't be
+	 * written to, Documents/Tallyfox Projects. */
 	const QString base = QFileInfo(zipPath).completeBaseName();
-	const QString where = QFileDialog::getExistingDirectory(
-		parent, QStringLiteral("Unpack \"%1\" into which folder? (a folder \"%1\" is made there)").arg(base),
-		QFileInfo(zipPath).absolutePath());
-	if (where.isEmpty())
-		return false;
+	QString where = QFileInfo(zipPath).absolutePath();
+	{
+		QFile probe(QDir(where).filePath(".tallyfox-write-test"));
+		if (probe.open(QIODevice::WriteOnly)) {
+			probe.close();
+			probe.remove();
+		} else {
+			where = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+					.filePath("Tallyfox Projects");
+			QDir().mkpath(where);
+		}
+	}
 	QString folder = QDir(where).filePath(base);
 	for (int i = 2; QFileInfo::exists(folder) && !QDir(folder).isEmpty(); i++)
 		folder = QDir(where).filePath(QStringLiteral("%1 (%2)").arg(base).arg(i));
+	obs_log(LOG_INFO, "Unpacking bundle %s into %s", zipPath.toUtf8().constData(), folder.toUtf8().constData());
 	if (!QDir().mkpath(folder)) {
 		QMessageBox::warning(parent, "Tallyfox Studio",
 				     QStringLiteral("Couldn't create %1.").arg(QDir::toNativeSeparators(folder)));

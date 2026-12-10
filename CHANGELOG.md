@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.2
+
+### Fixed
+- **Opening a bundle (.zip) no longer asks for a folder.** After you picked the zip, a second
+  window asked where to unpack it; on macOS that window shows no title, so it looked like a
+  stray folder picker, and closing it opened nothing. The bundle now unpacks next to the
+  zip, into a folder named after it (or into Documents/Tallyfox Projects if that place
+  can't be written to), and opens.
+
 ## 0.8.1
 
 ### Fixed
