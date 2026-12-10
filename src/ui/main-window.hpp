@@ -195,6 +195,8 @@ public slots:
 	void showShortcuts();
 	void showSettings();
 	static void showUpdateDialog(QWidget *parent, bool fromMenu);
+	/* "restart to install" when a download finishes; "installed ✓" (or what failed) after */
+	static void connectUpdatePrompts();
 	void showFunctionReference();
 
 	/* files dropped on the window or a path list: inputs of the matching kind */

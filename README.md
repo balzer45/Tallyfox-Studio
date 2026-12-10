@@ -393,10 +393,14 @@ External output = obs_view (own GPU mix of the feed) ─► decklink_output / nd
 Once installed, Tallyfox keeps itself up to date. It checks this repository's latest
 release when OBS starts (after 20 s) and every 6 hours. A new version is downloaded in
 the background, its SHA-256 checked against the release's `update.json`, and unpacked
-next to your settings; it is **installed when OBS closes**, so a show is never
-interrupted. The button by the menu bar offers **Restart OBS Now** (refused while
-streaming, recording or the virtual camera is on), **Install When OBS Closes**,
-**Don't Install**, or for one not downloaded yet, **Skip This Version**.
+next to your settings. Nothing changes during a show: Tallyfox then asks to **Restart OBS
+Now** or **Later** (it waits while you stream, record or run the virtual camera). The update
+is installed **as OBS starts again**, in a window with a progress bar, before Tallyfox
+loads; OBS then carries on starting with the new version, and Tallyfox tells you it was
+**installed successfully** (with what's new), or what went wrong, with **Try Again**.
+This is done by `tallyfox-boot`, a small helper plugin that Tallyfox puts next to itself in
+the plugins folder (OBS loads it just before Tallyfox). Without it, or if the plugin's
+folder needs administrator rights, the update installs when OBS closes, as before.
 
 | How it was installed | What the updater does |
 |---|---|

@@ -44,6 +44,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <functional>
 #include <QInputDialog>
 #include <QPainter>
 #include <QPushButton>
@@ -464,8 +465,21 @@ void MediaTransport::tick()
 	int64_t dur = obs_source_media_get_duration(in->source);
 	int64_t pos = obs_source_media_get_time(in->source);
 	m_remaining = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
-	if (m_left && m_left->text() != m_remaining)
-		m_left->setText(m_remaining);
+	if (m_left) {
+		QString left = m_remaining;
+		if (m_isList) {
+			/* the whole list: this clip's rest plus every ticked item after it */
+			const int64_t lr = PLAYLISTS->listRemaining(m_key);
+			if (lr >= 0)
+				left += (left.isEmpty() ? "" : "  ") + QStringLiteral("list -") + fmtTime(lr);
+		}
+		if (m_left->text() != left) {
+			m_left->setText(left);
+			m_left->setToolTip(m_isList ? "Time left in this clip, then in the whole list (ticked items "
+						      "from here to the end)"
+						    : QString());
+		}
+	}
 	if (!m_seeking) {
 		m_seek->setEnabled(dur > 0);
 		int v = dur > 0 ? (int)std::clamp<int64_t>(pos * 1000 / dur, 0, 1000) : 0;
@@ -947,6 +961,12 @@ void MixerStrip::refreshMedia()
 	QString t = dur > 0 ? "-" + fmtTime(dur - pos) : QString();
 	if (m_time->text() != t)
 		m_time->setText(t);
+	if (Playlists::isList(in)) {
+		const int64_t lr = PLAYLISTS->listRemaining(m_key);
+		const QString tip = lr >= 0 ? "List: -" + fmtTime(lr) + " left in the whole list" : QString();
+		if (m_time->toolTip() != tip)
+			m_time->setToolTip(tip);
+	}
 }
 
 void MixerStrip::tick()
@@ -1432,7 +1452,8 @@ void OpenMixWindow::buildMenus()
 			text = QStringLiteral("⬇ Downloading %1… %2%").arg(v).arg(UPDATER->progress());
 			break;
 		case UpdateManager::State::Ready:
-			text = QStringLiteral("✔ Update %1 ready").arg(v);
+			text = UPDATER->installsAtStart() ? QStringLiteral("✔ Update %1 ready: restart OBS to install").arg(v)
+							   : QStringLiteral("✔ Update %1 ready").arg(v);
 			style = "QToolButton { background:#15803d; color:white; }";
 			break;
 		default:
@@ -1472,12 +1493,22 @@ void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
 		QString text;
 		switch (u->state()) {
 		case UpdateManager::State::Ready:
-			text = QStringLiteral("Tallyfox %1 is downloaded and verified (you have %2).\n\n"
-					      "It installs when OBS closes and is used from the next start, so "
-					      "nothing changes during your show.")
-				       .arg(v, cur);
-			restart = box.addButton("Restart OBS Now", QMessageBox::AcceptRole);
-			onClose = box.addButton("Install When OBS Closes", QMessageBox::RejectRole);
+			if (u->installsAtStart()) {
+				text = QStringLiteral("Tallyfox %1 is downloaded and verified (you have %2).\n\n"
+						      "Restart OBS to install it: as OBS starts again a progress bar "
+						      "shows the install, then OBS carries on loading with the new "
+						      "version. Nothing changes until then.")
+					       .arg(v, cur);
+				restart = box.addButton("Restart OBS Now", QMessageBox::AcceptRole);
+				onClose = box.addButton("Next Time OBS Starts", QMessageBox::RejectRole);
+			} else {
+				text = QStringLiteral("Tallyfox %1 is downloaded and verified (you have %2).\n\n"
+						      "It installs when OBS closes and is used from the next start, so "
+						      "nothing changes during your show.")
+					       .arg(v, cur);
+				restart = box.addButton("Restart OBS Now", QMessageBox::AcceptRole);
+				onClose = box.addButton("Install When OBS Closes", QMessageBox::RejectRole);
+			}
 			discard = box.addButton("Don't Install", QMessageBox::DestructiveRole);
 			break;
 		case UpdateManager::State::Available:
@@ -1547,6 +1578,134 @@ void OpenMixWindow::showUpdateDialog(QWidget *parent, bool fromMenu)
 		QObject::disconnect(*conn);
 		delete conn;
 		QTimer::singleShot(0, present);
+	});
+}
+
+namespace {
+/* the Tallyfox window if it is open, otherwise OBS's own */
+QWidget *updatePromptParent()
+{
+	for (QWidget *w : QApplication::topLevelWidgets())
+		if (qobject_cast<OpenMixWindow *>(w) && w->isVisible())
+			return w;
+	return static_cast<QWidget *>(obs_frontend_get_main_window());
+}
+
+QString plainNotes(const QString &markdown)
+{
+	QString t = markdown;
+	t.remove("**").remove('`');
+	t.replace(QRegularExpression("(^|\\n)#+ *"), "\\1");
+	return t.trimmed();
+}
+} // namespace
+
+void OpenMixWindow::connectUpdatePrompts()
+{
+	static bool connected = false;
+	if (connected)
+		return;
+	connected = true;
+
+	/* a download finished: offer to restart now (later if OBS is busy with a show) */
+	static std::function<void()> askRestart;
+	askRestart = []() {
+		auto *u = UPDATER;
+		if (u->state() != UpdateManager::State::Ready)
+			return;
+		if (UpdateManager::outputsActive() || QApplication::activeModalWidget()) {
+			QTimer::singleShot(15000, u, []() { askRestart(); });
+			return;
+		}
+		QMessageBox box(updatePromptParent());
+		box.setIcon(QMessageBox::Information);
+		box.setWindowTitle("Tallyfox Update Ready");
+		box.setText(QStringLiteral("Tallyfox Studio %1 is downloaded and ready to install.").arg(u->latestVersion()));
+		box.setInformativeText(
+			u->installsAtStart()
+				? "Restart OBS to install it. As OBS starts again, a progress bar shows the install, "
+				  "then OBS carries on loading with the new version.\n\nChoose Later to keep working: "
+				  "it installs the next time you start OBS."
+				: "It installs when OBS closes. Restart OBS now to install it and start again.");
+		if (!u->releaseNotes().isEmpty())
+			box.setDetailedText(QStringLiteral("What's new in %1\n\n%2")
+						    .arg(u->latestVersion(), plainNotes(u->releaseNotes())));
+		QPushButton *restart = box.addButton("Restart OBS Now", QMessageBox::AcceptRole);
+		box.addButton("Later", QMessageBox::RejectRole);
+		box.setDefaultButton(restart);
+		QTimer::singleShot(0, &box, [&box]() {
+			box.raise();
+			box.activateWindow();
+		});
+		box.exec();
+		if (box.clickedButton() == restart) {
+			QString why;
+			if (!u->restartNow(&why))
+				QMessageBox::information(updatePromptParent(), "Tallyfox Updates", why);
+		}
+	};
+	QObject::connect(UPDATER, &UpdateManager::readyToInstall, UPDATER,
+			 []() { QTimer::singleShot(0, UPDATER, []() { askRestart(); }); });
+
+	/* after a restart: how the install went */
+	QObject::connect(UPDATER, &UpdateManager::installReported, UPDATER, []() {
+		auto *u = UPDATER;
+		const UpdateManager::InstallResult r = u->takeInstallResult();
+		if (!r.known)
+			return;
+		QMessageBox box(updatePromptParent());
+		box.setWindowTitle("Tallyfox Updates");
+		QPushButton *notes = nullptr, *again = nullptr, *onClose = nullptr, *discard = nullptr;
+		const QString page = !r.page.isEmpty()
+					     ? r.page
+					     : QStringLiteral("https://github.com/balzer45/Tallyfox-Studio/releases/tag/%1")
+						       .arg(r.version);
+		if (r.ok) {
+			box.setIconPixmap(QIcon::fromTheme("dialog-ok").pixmap(48, 48));
+			if (box.iconPixmap().isNull())
+				box.setIcon(QMessageBox::Information);
+			box.setText(QStringLiteral("✓ Tallyfox Studio %1 was installed successfully.").arg(r.version));
+			box.setInformativeText(r.from.isEmpty() ? QStringLiteral("It's running now.")
+								: QStringLiteral("It's running now (updated from %1).").arg(r.from));
+			if (!r.notes.isEmpty())
+				box.setDetailedText(QStringLiteral("What's new in %1\n\n%2").arg(r.version, plainNotes(r.notes)));
+			notes = box.addButton("What's New…", QMessageBox::HelpRole);
+			box.addButton(QMessageBox::Ok);
+		} else {
+			box.setIcon(QMessageBox::Warning);
+			box.setText(QStringLiteral("Tallyfox Studio %1 couldn't be installed.").arg(r.version));
+			const bool staged = u->state() == UpdateManager::State::Ready && u->latestVersion() == r.version;
+			box.setInformativeText(r.error + (staged ? "\n\nYou are still on " + u->currentVersion() +
+										   ". The download is kept, so you can try again."
+								 : QString()));
+			if (staged) {
+				again = box.addButton("Try Again (Restart OBS)", QMessageBox::AcceptRole);
+				onClose = box.addButton("Install When OBS Closes", QMessageBox::RejectRole);
+				discard = box.addButton("Don't Install", QMessageBox::DestructiveRole);
+			} else {
+				notes = box.addButton("Download Page…", QMessageBox::HelpRole);
+				box.addButton(QMessageBox::Ok);
+			}
+		}
+		/* on top of whatever window opened while OBS started */
+		box.setWindowModality(Qt::ApplicationModal);
+		QTimer::singleShot(0, &box, [&box]() {
+			box.raise();
+			box.activateWindow();
+		});
+		box.exec();
+		QAbstractButton *b = box.clickedButton();
+		if (b && b == notes) {
+			QDesktopServices::openUrl(QUrl(page));
+		} else if (b && b == again) {
+			QString why;
+			if (!u->tryAgainAtStart(&why))
+				QMessageBox::information(updatePromptParent(), "Tallyfox Updates", why);
+		} else if (b && b == onClose) {
+			u->installWhenClosing();
+		} else if (b && b == discard) {
+			u->dontInstall();
+		}
 	});
 }
 

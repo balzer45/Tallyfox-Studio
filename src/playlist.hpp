@@ -85,6 +85,7 @@ public:
 
 signals:
 	void listChanged(const QString &key); /* items, options or the current item */
+	void listEnded(const QString &key);   /* the last ticked item finished (never while looping) */
 
 private:
 	Playlists();

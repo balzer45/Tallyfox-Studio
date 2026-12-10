@@ -3,6 +3,28 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.0
+
+### New
+- **Updates install with a progress bar when OBS starts.** When an update has downloaded,
+  Tallyfox asks to **Restart OBS Now** or **Later**. As OBS starts again, a window shows the
+  install's progress before Tallyfox loads, then OBS carries on starting with the new
+  version. Nothing is touched during a show (the question waits while you stream or
+  record).
+- **You're told when an update is installed:** "✓ Tallyfox Studio X was installed
+  successfully", with what's new. If it couldn't be installed, you see why, with **Try
+  Again**, **Install When OBS Closes** or **Don't Install**.
+- **List Ended trigger:** runs when a List finishes its last ticked clip (it never fires
+  while Loop is on). Set it up in Triggers like any other input event.
+- **Time left in the whole list** now shows live in the playback controls, next to the
+  clip's own time left ("-00:12  list -03:40"). On the mixer strip it's in the time's tooltip.
+
+### Notes
+- Updating from 0.7.0 to 0.8.0 still installs when OBS closes (0.7.0 doesn't have the new
+  installer yet). From then on, updates install as OBS starts. Tallyfox adds a small helper
+  plugin, `tallyfox-boot`, next to itself in the plugins folder; it does nothing unless an
+  update is waiting.
+
 ## 0.7.0
 
 ### New

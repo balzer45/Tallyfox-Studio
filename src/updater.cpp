@@ -11,6 +11,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -143,6 +144,26 @@ bool copyTree(const QString &src, const QString &dst, QString &err)
 	return true;
 }
 
+/* the boot installer's file name, as built for this system */
+QString bootFileName()
+{
+#if defined(_WIN32)
+	return QStringLiteral("tallyfox-boot.dll");
+#elif defined(__APPLE__)
+	return QStringLiteral("tallyfox-boot");
+#else
+	return QStringLiteral("tallyfox-boot.so");
+#endif
+}
+
+bool sameContents(const QString &a, const QString &b)
+{
+	QFile fa(a), fb(b);
+	if (fa.size() != fb.size() || !fa.open(QIODevice::ReadOnly) || !fb.open(QIODevice::ReadOnly))
+		return false;
+	return fa.readAll() == fb.readAll();
+}
+
 QString appBundlePath()
 {
 	/* .../OBS.app/Contents/MacOS/OBS */
@@ -259,23 +280,32 @@ void UpdateManager::detectKind()
 
 QString UpdateManager::kindText() const
 {
+	QString how;
 	switch (m_kind) {
 	case Kind::WindowsFolder:
-		return "Installs by replacing the plugin's files when OBS closes (Windows asks for permission "
-		       "only if its folder needs it).";
-	case Kind::MacBundle:
-		return "Installs by replacing tallyfox-studio.plugin when OBS closes.";
-	case Kind::LinuxDeb:
-		return "Installs the new .deb when OBS closes (asks for your password).";
-	case Kind::LinuxPacman:
-		return "Installs the new package with pacman when OBS closes (asks for your password).";
-	case Kind::LinuxUserFolder:
-		return "Installs by replacing the files in ~/.local/share/obs-studio/plugins (OBS 33 and newer) "
-		       "and ~/.config/obs-studio/plugins (OBS 31 and 32) when OBS closes.";
-	case Kind::Unsupported:
+		how = "Installs by replacing the plugin's files (Windows asks for permission only if its folder "
+		      "needs it).";
 		break;
+	case Kind::MacBundle:
+		how = "Installs by replacing tallyfox-studio.plugin.";
+		break;
+	case Kind::LinuxDeb:
+		how = "Installs the new .deb (asks for your password).";
+		break;
+	case Kind::LinuxPacman:
+		how = "Installs the new package with pacman (asks for your password).";
+		break;
+	case Kind::LinuxUserFolder:
+		how = "Installs by replacing the files in ~/.local/share/obs-studio/plugins (OBS 33 and newer) "
+		      "and ~/.config/obs-studio/plugins (OBS 31 and 32).";
+		break;
+	case Kind::Unsupported:
+		return m_kindWhy + " New versions are shown, with a link to the download page.";
 	}
-	return m_kindWhy + " New versions are shown, with a link to the download page.";
+	if (m_state == State::Ready ? m_pendingWritten : (bootLoaded() && !m_bootFailed))
+		return how + " Tallyfox asks to restart OBS; the update installs as OBS starts again, with a "
+			     "progress bar, before Tallyfox loads.";
+	return how + " The update installs when OBS closes and is used from the next start.";
 }
 
 QString UpdateManager::assetSuffix() const
@@ -412,7 +442,10 @@ void UpdateManager::loadStaged()
 		QDir(root.filePath(best)).removeRecursively();
 		return;
 	}
-	obs_log(LOG_INFO, "Update %s is downloaded and installs when OBS closes", m_latest.toUtf8().constData());
+	if (!m_bootFailed)
+		writePending();
+	obs_log(LOG_INFO, "Update %s is downloaded and installs %s", m_latest.toUtf8().constData(),
+		m_pendingWritten ? "the next time OBS starts" : "when OBS closes");
 	setState(State::Ready);
 }
 
@@ -423,6 +456,8 @@ void UpdateManager::startup()
 		return;
 	started = true;
 	moveToCurrentLayout();
+	placeBootModule();
+	readInstallResult(); /* before cleanup: a failed install's download is kept for "Try Again" */
 	cleanupAfterInstall();
 	loadStaged();
 	obs_log(LOG_INFO, "Updates: %s", kindText().toUtf8().constData());
@@ -740,9 +775,12 @@ void UpdateManager::writeReady(const QString &payload)
 	QFile f(QDir(stagingDir(m_latest)).filePath("ready.json"));
 	if (f.open(QIODevice::WriteOnly))
 		f.write(QJsonDocument(o).toJson());
-	obs_log(LOG_INFO, "Update %s is downloaded and verified; it installs when OBS closes",
-		m_latest.toUtf8().constData());
+	m_bootFailed = false;
+	writePending();
+	obs_log(LOG_INFO, "Update %s is downloaded and verified; it installs %s", m_latest.toUtf8().constData(),
+		m_pendingWritten ? "the next time OBS starts" : "when OBS closes");
 	setState(State::Ready);
+	emit readyToInstall();
 }
 
 void UpdateManager::skipThisVersion()
@@ -757,6 +795,7 @@ void UpdateManager::skipThisVersion()
 
 void UpdateManager::dontInstall()
 {
+	removePending();
 	if (!m_latest.isEmpty())
 		QDir(stagingDir(m_latest)).removeRecursively();
 	m_readyFile.clear();
@@ -774,18 +813,17 @@ bool UpdateManager::restartNow(QString *whyNot)
 			*whyNot = "No update is downloaded yet.";
 		return false;
 	}
-	if (obs_frontend_streaming_active() || obs_frontend_recording_active() ||
-	    obs_frontend_virtualcam_active()) {
+	if (outputsActive()) {
 		if (whyNot)
 			*whyNot = "OBS is streaming, recording or running the virtual camera. Stop it first, or "
-				  "let the update install when you close OBS.";
+				  "let the update install the next time OBS starts.";
 		return false;
 	}
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	if (!main)
 		return false;
 	m_restartRequested = true;
-	obs_log(LOG_INFO, "Closing OBS to install update %s", m_latest.toUtf8().constData());
+	obs_log(LOG_INFO, "Restarting OBS to install update %s", m_latest.toUtf8().constData());
 	QTimer::singleShot(0, main, [main]() { main->close(); });
 	/* if closing was cancelled (OBS asked and the answer was no), forget the restart */
 	QTimer::singleShot(5000, this, [this]() { m_restartRequested = false; });
@@ -800,6 +838,13 @@ void UpdateManager::onObsExit()
 	}
 	if (m_state != State::Ready)
 		return;
+	if (m_pendingWritten && QFileInfo::exists(QDir(stagingRoot()).filePath("pending.json"))) {
+		/* tallyfox-boot installs it, with a progress bar, when OBS starts again */
+		obs_log(LOG_INFO, "Update %s installs the next time OBS starts", m_latest.toUtf8().constData());
+		if (m_restartRequested)
+			relaunchWhenClosed();
+		return;
+	}
 	install(m_restartRequested);
 }
 
@@ -1002,4 +1047,298 @@ bool UpdateManager::install(bool restart)
 	if (restart)
 		relaunchWhenClosed();
 	return true;
+}
+
+/* ------------------------------------------------------------------ install while OBS starts */
+
+bool UpdateManager::outputsActive()
+{
+	return obs_frontend_streaming_active() || obs_frontend_recording_active() || obs_frontend_virtualcam_active();
+}
+
+bool UpdateManager::bootLoaded() const
+{
+	return obs_get_module("tallyfox-boot") != nullptr;
+}
+
+/* tallyfox-boot travels in this plugin's data (boot/); it goes next to this plugin, in the same
+ * layout(s), so OBS loads it (just before tallyfox-studio) from the next start on */
+void UpdateManager::placeBootModule()
+{
+	const QString embedded = QDir(moduleDataPath()).filePath("boot/" + bootFileName());
+	if (!QFileInfo::exists(embedded))
+		return;
+	const QString bin = moduleBinaryPath();
+	const QString binary = QFileInfo(bin).fileName();
+	QStringList targets;
+	QString macPlist;
+	switch (m_kind) {
+	case Kind::WindowsFolder: {
+		const QString root = windowsPluginRoot();
+		const QString parent = QFileInfo(root).absolutePath();
+		if (QFileInfo::exists(root + "/" + binary))
+			targets << parent + "/tallyfox-boot/" + bootFileName();
+		if (QFileInfo::exists(root + "/bin/64bit/" + binary))
+			targets << parent + "/tallyfox-boot/bin/64bit/" + bootFileName();
+		break;
+	}
+	case Kind::LinuxUserFolder: {
+		const QString newRoot = linuxNewUserRoot(), oldRoot = linuxOldUserRoot();
+		if (QFileInfo::exists(newRoot + "/" + binary))
+			targets << QFileInfo(newRoot).absolutePath() + "/tallyfox-boot/" + bootFileName();
+		if (QFileInfo::exists(oldRoot + "/bin/64bit/" + binary))
+			targets << QFileInfo(oldRoot).absolutePath() + "/tallyfox-boot/bin/64bit/" + bootFileName();
+		break;
+	}
+	case Kind::MacBundle: {
+		QDir d(QFileInfo(bin).absolutePath()); /* .../tallyfox-studio.plugin/Contents/MacOS */
+		d.cdUp();
+		d.cdUp();
+		const QString plugin = QFileInfo(d.absolutePath()).absolutePath() + "/tallyfox-boot.plugin";
+		targets << plugin + "/Contents/MacOS/" + bootFileName();
+		macPlist = plugin + "/Contents/Info.plist";
+		break;
+	}
+	default:
+		return; /* system packages install it themselves */
+	}
+	for (const QString &t : targets) {
+		if (sameContents(embedded, t))
+			continue;
+		QString err;
+		QDir().mkpath(QFileInfo(t).absolutePath());
+		const QString tmp = t + ".new";
+		QFile::remove(tmp);
+		bool ok = QFile::copy(embedded, tmp);
+#ifdef _WIN32
+		/* it's loaded (OBS loaded it this time): move it aside, then put the new one in */
+		if (ok && QFileInfo::exists(t)) {
+			QFile::remove(t + ".old");
+			ok = QFile::remove(t) || QFile::rename(t, t + ".old");
+		}
+		ok = ok && QFile::rename(tmp, t);
+#else
+		ok = ok && ::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(t).constData()) == 0;
+#endif
+		QFile::remove(tmp);
+		if (ok)
+			obs_log(LOG_INFO, "Put the update installer in %s", QDir::toNativeSeparators(t).toUtf8().constData());
+		else
+			obs_log(LOG_WARNING, "Couldn't put the update installer in %s; updates install when OBS closes",
+				QDir::toNativeSeparators(t).toUtf8().constData());
+	}
+	if (!macPlist.isEmpty() && !QFileInfo::exists(macPlist)) {
+		QFile f(macPlist);
+		if (f.open(QIODevice::WriteOnly))
+			f.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+				"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+				"\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+				"<plist version=\"1.0\">\n<dict>\n"
+				"\t<key>CFBundleExecutable</key>\n\t<string>tallyfox-boot</string>\n"
+				"\t<key>CFBundleIdentifier</key>\n\t<string>com.tallyfox.studio.boot</string>\n"
+				"\t<key>CFBundleName</key>\n\t<string>tallyfox-boot</string>\n"
+				"\t<key>CFBundlePackageType</key>\n\t<string>BNDL</string>\n"
+				"</dict>\n</plist>\n");
+	}
+	/* leftovers of replacing it while it was loaded */
+	for (const QString &t : targets)
+		QFile::remove(t + ".old");
+}
+
+/* what tallyfox-boot does to install the staged update; empty (and why) if it can't */
+QJsonArray UpdateManager::installSteps(QString &whyNot) const
+{
+	QJsonArray steps;
+	auto copy = [&steps](const QString &from, const QString &to, const QString &label) {
+		steps.append(QJsonObject{{"op", "copy"}, {"from", from}, {"to", to}, {"label", label}});
+	};
+	switch (m_kind) {
+	case Kind::WindowsFolder: {
+		const QString root = windowsPluginRoot();
+		if (!dirWritable(root) || (QFileInfo(root + "/bin/64bit").isDir() && !dirWritable(root + "/bin/64bit")) ||
+		    (QFileInfo(root + "/data").isDir() && !dirWritable(root + "/data"))) {
+			whyNot = "the plugin's folder needs administrator rights";
+			return {};
+		}
+		copy(m_readyPayload, root, "Copying the new plugin files");
+		break;
+	}
+	case Kind::LinuxUserFolder: {
+		const QString binary = QFileInfo(moduleBinaryPath()).fileName();
+		const QString newRoot = linuxNewUserRoot(), oldRoot = linuxOldUserRoot();
+		const bool data = QFileInfo(m_readyPayload + "/data").isDir();
+		if (QFileInfo::exists(m_readyPayload + "/" + binary)) {
+			copy(m_readyPayload + "/" + binary, newRoot + "/" + binary, "Copying the plugin (OBS 33 and newer)");
+			if (data)
+				copy(m_readyPayload + "/data", newRoot + "/data", "Copying the plugin's data (OBS 33 and newer)");
+		}
+		if (QFileInfo::exists(m_readyPayload + "/bin/64bit/" + binary)) {
+			copy(m_readyPayload + "/bin/64bit", oldRoot + "/bin/64bit", "Copying the plugin (OBS 31 and 32)");
+			if (data)
+				copy(m_readyPayload + "/data", oldRoot + "/data", "Copying the plugin's data (OBS 31 and 32)");
+		}
+		break;
+	}
+	case Kind::MacBundle: {
+		QDir d(QFileInfo(moduleBinaryPath()).absolutePath());
+		d.cdUp();
+		d.cdUp();
+		if (!dirWritable(QFileInfo(d.absolutePath()).absolutePath())) {
+			whyNot = "the plugins folder isn't writable";
+			return {};
+		}
+		steps.append(QJsonObject{{"op", "swap"},
+					 {"from", m_readyPayload},
+					 {"to", d.absolutePath()},
+					 {"label", "Replacing tallyfox-studio.plugin"}});
+		break;
+	}
+	case Kind::LinuxDeb:
+		steps.append(QJsonObject{{"op", "run"},
+					 {"program", "/usr/bin/pkexec"},
+					 {"args", QJsonArray{"/usr/bin/dpkg", "-i", m_readyFile}},
+					 {"label", "Installing the package (enter your password when asked)"}});
+		break;
+	case Kind::LinuxPacman:
+		steps.append(QJsonObject{{"op", "run"},
+					 {"program", "/usr/bin/pkexec"},
+					 {"args", QJsonArray{"/usr/bin/pacman", "-U", "--noconfirm", m_readyFile}},
+					 {"label", "Installing the package (enter your password when asked)"}});
+		break;
+	case Kind::Unsupported:
+		whyNot = "this installation can't be updated";
+		return {};
+	}
+	return steps;
+}
+
+bool UpdateManager::writePending()
+{
+	m_pendingWritten = false;
+	const QString path = QDir(stagingRoot()).filePath("pending.json");
+	if (m_latest.isEmpty())
+		return false;
+	if (!bootLoaded()) {
+		obs_log(LOG_INFO, "Update installer (tallyfox-boot) isn't loaded; the update installs when OBS closes");
+		QFile::remove(path);
+		return false;
+	}
+	QString why;
+	const QJsonArray steps = installSteps(why);
+	if (steps.isEmpty()) {
+		obs_log(LOG_INFO, "The update can't install while OBS starts (%s); it installs when OBS closes",
+			why.toUtf8().constData());
+		QFile::remove(path);
+		return false;
+	}
+	QJsonObject o;
+	o["version"] = m_latest;
+	o["from"] = currentVersion();
+	o["page"] = m_page;
+	o["notes"] = m_notes;
+	o["attempts"] = 0;
+	o["steps"] = steps;
+	QDir().mkpath(stagingRoot());
+	QFile f(path + ".new");
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+		return false;
+	f.write(QJsonDocument(o).toJson());
+	f.close();
+	QFile::remove(path);
+	m_pendingWritten = QFile::rename(path + ".new", path);
+	return m_pendingWritten;
+}
+
+void UpdateManager::removePending()
+{
+	QFile::remove(QDir(stagingRoot()).filePath("pending.json"));
+	m_pendingWritten = false;
+}
+
+void UpdateManager::readInstallResult()
+{
+	auto &st = OpenMixSettings::get();
+	const QString cur = currentVersion();
+	const QString resultPath = QDir(stagingRoot()).filePath("result.json");
+	QFile f(resultPath);
+	if (f.open(QIODevice::ReadOnly)) {
+		const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+		f.close();
+		QFile::remove(resultPath);
+		m_result.known = true;
+		m_result.version = o.value("version").toString();
+		m_result.from = o.value("from").toString();
+		m_result.notes = o.value("notes").toString();
+		m_result.page = o.value("page").toString();
+		m_result.ok = o.value("ok").toBool();
+		m_result.error = o.value("error").toString();
+		if (m_result.ok && compareVersions(cur, m_result.version) != 0) {
+			m_result.ok = false;
+			m_result.error = QStringLiteral("The files were put in place, but OBS loaded Tallyfox %1. "
+							"Another copy of Tallyfox may be installed in a folder OBS "
+							"looks at first.")
+						 .arg(cur);
+		}
+		if (!m_result.ok)
+			m_bootFailed = true;
+		obs_log(m_result.ok ? LOG_INFO : LOG_WARNING, "Update %s %s%s%s", m_result.version.toUtf8().constData(),
+			m_result.ok ? "was installed while OBS started" : "couldn't be installed: ",
+			m_result.ok ? "" : m_result.error.toUtf8().constData(), "");
+	} else {
+		/* installed another way: when OBS closed (also by versions before 0.8, which didn't
+		 * remember the last version), or by hand */
+		QFile ready(QDir(stagingDir(cur)).filePath("ready.json"));
+		const bool updatedHere = ready.open(QIODevice::ReadOnly);
+		const bool newer = !st.lastRunVersion.isEmpty() && compareVersions(cur, st.lastRunVersion) > 0;
+		if (updatedHere || newer) {
+			m_result.known = true;
+			m_result.ok = true;
+			m_result.version = cur;
+			m_result.from = newer ? st.lastRunVersion : QString();
+			if (updatedHere) {
+				const QJsonObject o = QJsonDocument::fromJson(ready.readAll()).object();
+				m_result.notes = o.value("notes").toString();
+				m_result.page = o.value("page").toString();
+			}
+		}
+	}
+	if (st.lastRunVersion != cur) {
+		st.lastRunVersion = cur;
+		st.save();
+	}
+	if (m_result.known)
+		QTimer::singleShot(3000, this, [this]() { emit installReported(); });
+}
+
+UpdateManager::InstallResult UpdateManager::takeInstallResult()
+{
+	InstallResult r = m_result;
+	m_result = InstallResult();
+	return r;
+}
+
+void UpdateManager::installWhenClosing()
+{
+	removePending();
+	m_bootFailed = true;
+	obs_log(LOG_INFO, "Update %s installs when OBS closes", m_latest.toUtf8().constData());
+	emit changed();
+}
+
+bool UpdateManager::tryAgainAtStart(QString *whyNot)
+{
+	if (m_state != State::Ready) {
+		if (whyNot)
+			*whyNot = "The downloaded update isn't there any more. It is downloaded again at the next check.";
+		return false;
+	}
+	m_bootFailed = false;
+	if (!writePending()) {
+		if (whyNot)
+			*whyNot = "The update can't be installed while OBS starts here, so it installs when OBS closes.";
+		emit changed();
+		return false;
+	}
+	emit changed();
+	return restartNow(whyNot);
 }

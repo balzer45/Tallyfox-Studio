@@ -112,3 +112,41 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE plugin-support)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# tallyfox-boot: a small second plugin that OBS loads just before tallyfox-studio (plugins load in
+# name order). It installs a downloaded update with a progress window while OBS starts. A copy
+# travels inside tallyfox-studio's data (boot/), and Tallyfox puts it next to itself in the plugins
+# folder; system packages (.deb, pacman) install it directly.
+add_library(tallyfox-boot MODULE src/boot/tallyfox-boot.cpp)
+target_link_libraries(tallyfox-boot PRIVATE OBS::libobs Qt6::Core Qt6::Widgets Qt6::Gui)
+set_target_properties(tallyfox-boot PROPERTIES PREFIX "")
+target_compile_options(
+  tallyfox-boot
+  PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
+)
+add_dependencies(${CMAKE_PROJECT_NAME} tallyfox-boot)
+if(WIN32)
+  target_compile_definitions(tallyfox-boot PRIVATE NOMINMAX)
+  install(FILES "$<TARGET_FILE:tallyfox-boot>" DESTINATION "${CMAKE_PROJECT_NAME}/data/boot")
+elseif(APPLE)
+  set_target_properties(tallyfox-boot PROPERTIES SUFFIX "" XCODE_ATTRIBUTE_PRODUCT_NAME tallyfox-boot)
+  add_custom_command(
+    TARGET ${CMAKE_PROJECT_NAME}
+    POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${CMAKE_PROJECT_NAME}>/Resources/boot"
+    COMMAND
+      "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:tallyfox-boot>"
+      "$<TARGET_BUNDLE_CONTENT_DIR:${CMAKE_PROJECT_NAME}>/Resources/boot/tallyfox-boot"
+    COMMENT "Put tallyfox-boot into the plugin bundle"
+    VERBATIM
+  )
+else()
+  install(TARGETS tallyfox-boot LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/obs-modules/plugins)
+  install(TARGETS tallyfox-boot LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/obs-plugins)
+  foreach(data_root IN ITEMS obs-modules/plugins obs-plugins)
+    install(
+      FILES "$<TARGET_FILE:tallyfox-boot>"
+      DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/obs/${data_root}/${CMAKE_PROJECT_NAME}/boot
+    )
+  endforeach()
+endif()

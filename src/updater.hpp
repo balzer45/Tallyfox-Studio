@@ -4,9 +4,11 @@
  * Every release on GitHub carries an update.json (version, and the SHA-256 and size of each
  * file). Tallyfox reads the latest one (at startup, then every few hours), downloads the file
  * for this system with the system's own curl, checks its SHA-256, and unpacks it next to its
- * settings. The update is installed when OBS closes, so a running show is never touched, and
- * is in use the next time OBS starts. "Restart OBS Now" closes OBS, installs and starts it
- * again.
+ * settings. A running show is never touched: Tallyfox asks to restart OBS, and the update is
+ * installed the next time OBS starts by tallyfox-boot (src/boot), a small plugin that OBS loads
+ * just before Tallyfox; it shows a progress bar and writes the outcome, which Tallyfox reports
+ * once it has loaded. Without tallyfox-boot (or after it failed) the update installs when OBS
+ * closes, as before.
  *
  * How it installs depends on how Tallyfox was installed:
  *   Windows (plugins folder)     replaces the plugin's files (asks for admin rights only
@@ -21,6 +23,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QJsonArray>
 #include <QString>
 
 class QProcess;
@@ -61,11 +64,28 @@ public:
 	QString message() const { return m_message; }
 	int progress() const { return m_progress; } /* 0-100 while downloading */
 
+	/* the update installs while OBS starts (tallyfox-boot is in place); otherwise when it closes */
+	bool installsAtStart() const { return m_pendingWritten; }
+	/* after a failed install at start: install when OBS closes instead / try again at start */
+	void installWhenClosing();
+	bool tryAgainAtStart(QString *whyNot);
+	static bool outputsActive(); /* streaming, recording or virtual camera */
+
+	/* the outcome of the last install, reported once after OBS started */
+	struct InstallResult {
+		bool known = false;
+		bool ok = false;
+		QString version, from, error, notes, page;
+	};
+	InstallResult takeInstallResult();
+
 	/* "1.2.3" > "1.2.3-beta2" > "1.2.2" */
 	static int compareVersions(const QString &a, const QString &b);
 
 signals:
 	void changed();
+	void readyToInstall();   /* a download finished: ask to restart */
+	void installReported();  /* takeInstallResult() has news */
 
 private:
 	explicit UpdateManager(QObject *parent = nullptr);
@@ -86,6 +106,12 @@ private:
 	void relaunchWhenClosed(const QString &waitForFile = QString());
 	QString findPluginRoot(const QString &payload) const;
 	void moveToCurrentLayout(); /* OBS 33+: copy a legacy-folder install to the new folder */
+	void placeBootModule();     /* puts tallyfox-boot next to this plugin */
+	bool bootLoaded() const;
+	QJsonArray installSteps(QString &whyNot) const;
+	bool writePending();
+	void removePending();
+	void readInstallResult();
 	QString curlPath() const;
 	QStringList curlArgs() const;
 	QString manifestUrl() const;
@@ -101,6 +127,9 @@ private:
 	QString m_readyFile;    /* downloaded file (deb / pacman package) */
 	QString m_readyPayload; /* unpacked plugin (Windows / macOS / per-user Linux) */
 	bool m_restartRequested = false;
+	bool m_pendingWritten = false;
+	bool m_bootFailed = false; /* tallyfox-boot couldn't install the staged version */
+	InstallResult m_result;
 	bool m_userAsked = false;
 	QPointer<QProcess> m_proc;
 	QTimer *m_periodic = nullptr;

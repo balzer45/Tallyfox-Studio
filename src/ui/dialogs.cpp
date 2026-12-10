@@ -3268,7 +3268,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	auto *uf = new QFormLayout(upd);
 	m_updateCheck = new QCheckBox("Check for updates when OBS starts and every 6 hours", upd);
 	m_updateCheck->setChecked(st.updateCheck);
-	m_updateAuto = new QCheckBox("Download updates by themselves and install them when OBS closes", upd);
+	m_updateAuto = new QCheckBox("Download updates by themselves (Tallyfox then asks to restart OBS to install them)", upd);
 	m_updateAuto->setChecked(st.updateAutoInstall);
 	m_updateAuto->setEnabled(UPDATER->canInstall());
 	uf->addRow("Version", new QLabel(QStringLiteral("Tallyfox %1").arg(UPDATER->currentVersion()), upd));
@@ -3286,7 +3286,12 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 			t = QStringLiteral("Downloading %1… %2%").arg(UPDATER->latestVersion()).arg(UPDATER->progress());
 			break;
 		case UpdateManager::State::Ready:
-			t = QStringLiteral("Version %1 is downloaded and installs when OBS closes.").arg(UPDATER->latestVersion());
+			t = UPDATER->installsAtStart()
+				    ? QStringLiteral("Version %1 is downloaded. It installs, with a progress bar, the next "
+						     "time OBS starts (use Help → Check for Updates… to restart now).")
+					      .arg(UPDATER->latestVersion())
+				    : QStringLiteral("Version %1 is downloaded and installs when OBS closes.")
+					      .arg(UPDATER->latestVersion());
 			break;
 		case UpdateManager::State::Failed: t = UPDATER->message(); break;
 		default: t = "Not checked yet."; break;

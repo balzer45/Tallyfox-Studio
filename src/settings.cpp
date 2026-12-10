@@ -50,6 +50,7 @@ void OpenMixSettings::load()
 	updateCheck = obs_data_get_bool(d, "update_check");
 	updateAutoInstall = obs_data_get_bool(d, "update_auto_install");
 	updateSkipVersion = QString::fromUtf8(obs_data_get_string(d, "update_skip_version"));
+	lastRunVersion = QString::fromUtf8(obs_data_get_string(d, "last_run_version"));
 	if (obs_data_has_user_value(d, "auto_gain_target"))
 		autoGainTarget = std::clamp((int)obs_data_get_int(d, "auto_gain_target"), -40, -6);
 	if (obs_data_has_user_value(d, "auto_gain_max_boost"))
@@ -93,6 +94,7 @@ void OpenMixSettings::save() const
 	obs_data_set_bool(d, "update_check", updateCheck);
 	obs_data_set_bool(d, "update_auto_install", updateAutoInstall);
 	obs_data_set_string(d, "update_skip_version", updateSkipVersion.toUtf8().constData());
+	obs_data_set_string(d, "last_run_version", lastRunVersion.toUtf8().constData());
 	obs_data_set_int(d, "auto_gain_target", autoGainTarget);
 	obs_data_set_int(d, "auto_gain_max_boost", autoGainMaxBoost);
 	obs_data_set_int(d, "auto_gain_max_cut", autoGainMaxCut);

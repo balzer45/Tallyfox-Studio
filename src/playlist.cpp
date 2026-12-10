@@ -579,9 +579,11 @@ void Playlists::mediaEnded(const QString &key)
 	/* a stale end (the next clip was loaded in the meantime) */
 	if (obs_source_media_get_state(in->source) != OBS_MEDIA_STATE_ENDED)
 		return;
+	const int n = nextIndex(key); /* -1: nothing after this one (and not looping) */
+	if (n < 0 && autoNext(key))
+		emit listEnded(key);
 	if (!autoNext(key))
 		return;
-	const int n = nextIndex(key);
 	if (n >= 0) {
 		load(key, n, true);
 		return;

@@ -140,6 +140,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		afterCollectionLoaded();
+		OpenMixWindow::connectUpdatePrompts();
 		UPDATER->startup();
 		TRIGGERS->onStartup();
 		if (OpenMixSettings::get().openOnStartup)
