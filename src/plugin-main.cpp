@@ -32,6 +32,7 @@
 #include "ui/monitor-window.hpp"
 #include "global-audio.hpp"
 #include "audio-monitor.hpp"
+#include "playlist.hpp"
 #include "updater.hpp"
 
 OBS_DECLARE_MODULE()
@@ -257,6 +258,7 @@ bool obs_module_load(void)
 	OUTPUTS;
 	TRIGGERS;
 	AUDIOMON;
+	PLAYLISTS;
 	(void)FUNCTIONS;
 	API_SERVER;
 	Calls::startWatchdog();
@@ -279,6 +281,13 @@ bool obs_module_load(void)
 	/* a listened-to input may have been removed or rebuilt */
 	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, AUDIOMON, &AudioMonitor::reapply);
 	QObject::connect(ENGINE, &OpenMixEngine::inputUpdated, AUDIOMON, &AudioMonitor::reapply);
+	/* List inputs */
+	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, PLAYLISTS, &Playlists::sync);
+	QObject::connect(ENGINE, &OpenMixEngine::stateLoaded, PLAYLISTS, &Playlists::sync);
+	QObject::connect(ENGINE, &OpenMixEngine::inputDuplicated, PLAYLISTS, [](const QString &, const QString &) {
+		PLAYLISTS->sync();
+	});
+	QObject::connect(ENGINE, &OpenMixEngine::mediaEnded, PLAYLISTS, &Playlists::mediaEnded);
 
 	obs_frontend_add_tools_menu_item("Tallyfox Studio", [](void *) { showWindow(); }, nullptr);
 	obs_frontend_add_event_callback(frontendEvent, nullptr);
@@ -304,6 +313,7 @@ void obs_module_unload(void)
 	MonitorManager::destroyInstance();
 	GlobalAudio::stop();
 	AudioMonitor::destroyInstance();
+	Playlists::destroyInstance();
 	ApiServer::destroyInstance();
 	TriggerManager::destroyInstance();
 	ExternalOutputManager::destroyInstance();

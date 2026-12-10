@@ -1,5 +1,6 @@
 #include "media-files.hpp"
 #include "engine.hpp"
+#include "playlist.hpp"
 
 #include <obs.h>
 
@@ -167,22 +168,11 @@ QStringList addFolder(const QString &dir, QString &why)
 		why = "no pictures, videos or music in it";
 		return {};
 	}
-	if (typeAvailable("vlc_source")) {
-		setFileList(s, "playlist", {dir});
-		obs_data_set_bool(s, "loop", true);
-		QString key = make("vlc_source", title, s);
-		if (key.isEmpty())
-			why = "OBS couldn't create the playlist";
-		return key.isEmpty() ? QStringList() : QStringList{key};
-	}
-	QStringList keys;
-	for (const QString &f : media) {
-		QString w;
-		QString key = addFile(f, kindOf(f), w);
-		if (!key.isEmpty())
-			keys << key;
-	}
-	return keys;
+	/* a List that follows the folder */
+	QString key = PLAYLISTS->createList(title, media, dir);
+	if (key.isEmpty())
+		why = "OBS couldn't create the list";
+	return key.isEmpty() ? QStringList() : QStringList{key};
 }
 
 } // namespace

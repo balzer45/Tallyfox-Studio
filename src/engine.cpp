@@ -15,6 +15,7 @@
  */
 #include "engine.hpp"
 #include "input-props.hpp"
+#include "playlist.hpp"
 #include "plugin-support.h"
 
 #include <obs-frontend-api.h>
@@ -765,6 +766,13 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	if (!dup)
 		return newKey;
 	obs_source_copy_filters(dup->source, in->source);
+	{
+		/* a List's items and options */
+		OBSDataAutoRelease from = obs_source_get_private_settings(in->source);
+		OBSDataAutoRelease to = obs_source_get_private_settings(dup->source);
+		obs_data_apply(to, from);
+	}
+	dup->loop = in->loop;
 	dup->audioAlwaysOn = in->audioAlwaysOn;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
@@ -787,6 +795,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		applyLayer(dup, l);
 	}
 	emit inputDuplicated(key, newKey);
+	emit inputUpdated(newKey);
 	return newKey;
 }
 
@@ -1610,7 +1619,7 @@ void OpenMixEngine::mediaSetLoop(const QString &key, bool loop)
 	OBSDataAutoRelease s = obs_source_get_settings(in->source);
 	QString t = in->typeId();
 	if (t == "ffmpeg_source")
-		obs_data_set_bool(s, "looping", loop);
+		obs_data_set_bool(s, "looping", loop && !Playlists::isList(in)); /* a List loops itself */
 	else if (t == "vlc_source")
 		obs_data_set_bool(s, "loop", loop);
 	else if (t.startsWith("slideshow"))
@@ -1627,13 +1636,17 @@ void OpenMixEngine::mediaSeek(const QString &key, int64_t ms)
 
 void OpenMixEngine::mediaNext(const QString &key)
 {
-	if (Input *in = inputByKey(key))
+	if (Playlists::isList(key))
+		PLAYLISTS->next(key);
+	else if (Input *in = inputByKey(key))
 		obs_source_media_next(in->source);
 }
 
 void OpenMixEngine::mediaPrevious(const QString &key)
 {
-	if (Input *in = inputByKey(key))
+	if (Playlists::isList(key))
+		PLAYLISTS->previous(key);
+	else if (Input *in = inputByKey(key))
 		obs_source_media_previous(in->source);
 }
 

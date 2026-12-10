@@ -3,6 +3,39 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.7.0
+
+### New
+- **List inputs: a better playlist.** Add Input → **Video list (playlist)**, drop a folder of
+  videos or music on the window, or right-click a video → **Make a List from this File**.
+  - **Tick and untick clips at any time**, also while the list is on air. Unticked clips are
+    skipped, and the clip that is playing carries on.
+  - **See how long is left:** the tile shows which clip is playing (e.g. "2/7  Intro") and
+    that clip's own time left. The list window shows every clip's length, a countdown on the
+    one playing, and the time left in the whole list.
+  - **Auto Next** (on by default): when a clip ends, the next ticked clip plays.
+  - **Auto First:** whenever the list goes to output, it starts from the first ticked clip.
+    While the list is off air, that clip is already loaded and ready.
+  - **Loop:** after the last ticked clip, it starts again from the first.
+  - Auto Next, Auto First and Loop follow whatever is ticked, in the order shown, so changing
+    the list changes what plays next straight away. The list window shows what comes next.
+  - **A List made from a folder follows the folder:** files added to it join the list in
+    name order, and deleted ones leave it.
+  - Open the list with ☰ on the tile, by double-clicking the tile, or right-click →
+    **Edit List…**. In it you can drag to reorder, drop files to add them, and double-click
+    a clip to play it.
+  - A List is an ordinary OBS Media Source, so meters, headphones, auto gain and filters work
+    as for any video. It doesn't need VLC, and it works the same on macOS, Windows and
+    Linux. Clips change over in a few frames, holding the last frame until the next clip
+    starts.
+  - Functions `ListAdd`, `ListRemove`, `ListRemoveAll`, `SelectIndex`, `ListItemOn`,
+    `ListItemOff`, `ListItemToggle`, `AutoPlayNext(On/Off)`, `AutoPlayFirst(On/Off)`;
+    `NextItem` and `PreviousItem` skip unticked clips. `AddInput` takes `List|<folder>`.
+  - The XML gives a List `type="VideoList"`, `selectedIndex`, `autoNext`, `autoFirst` and a
+    `<list>` with each clip (`selected`, `enabled`, `duration`).
+- Dropping a folder of videos or music now makes a List instead of a VLC playlist. VLC
+  playlists you already have keep working, and Add Input still offers **VLC playlist**.
+
 ## 0.6.1
 
 ### Fixed

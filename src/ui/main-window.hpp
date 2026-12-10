@@ -82,7 +82,9 @@ private:
 	bool m_wide;
 	QLabel *m_title = nullptr;
 	QLabel *m_left = nullptr;
-	QPushButton *m_play, *m_prev, *m_next, *m_loop;
+	QPushButton *m_play, *m_prev, *m_next, *m_loop, *m_list;
+	QLabel *m_item = nullptr; /* List inputs: "2/7  clip name" (under a tile) */
+	bool m_isList = false;
 	QSlider *m_seek;
 	QLabel *m_elapsed;
 	QString m_remaining;

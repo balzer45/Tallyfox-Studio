@@ -4,6 +4,8 @@
 #include "main-window.hpp"
 #include "../media-files.hpp"
 #include "../input-props.hpp"
+#include "../playlist.hpp"
+#include "list-editor.hpp"
 #include <QDrag>
 #include <QRegularExpression>
 #include <QMimeData>
@@ -335,6 +337,7 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 	m_next->setIcon(mediaIcon(MediaIcon::Next));
 	m_loop = mkm("Loop", "Loop");
 	m_loop->setCheckable(true);
+	m_list = mkm("☰", "Edit the list: tick clips, reorder, Auto Next / Auto First");
 
 	if (m_wide) {
 		/* [name] [buttons] 00:12 [------seek------] -01:48 */
@@ -347,6 +350,7 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 		m_title->setMaximumWidth(180);
 		m_left = new QLabel(this);
 		m_left->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
+		m_title->setMaximumWidth(260);
 		for (QPushButton *b : findChildren<QPushButton *>())
 			if (b->text() == "Loop")
 				b->setMinimumWidth(48);
@@ -361,6 +365,10 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 		auto *tv = new QVBoxLayout(this);
 		tv->setContentsMargins(0, 0, 0, 0);
 		tv->setSpacing(1);
+		m_item = new QLabel(this);
+		m_item->setStyleSheet("color:#c9ced6;font-size:10px;");
+		m_item->setVisible(false);
+		tv->addWidget(m_item);
 		auto *seekRow = new QHBoxLayout();
 		seekRow->setSpacing(4);
 		seekRow->addWidget(m_elapsed);
@@ -378,6 +386,11 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
 	connect(m_next, &QPushButton::clicked, this, [this]() { ENGINE->mediaNext(m_key); });
 	connect(m_loop, &QPushButton::clicked, this, [this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
+	connect(m_list, &QPushButton::clicked, this, [this]() { ListEditor::openWindow(m_key, window()); });
+	connect(PLAYLISTS, &Playlists::listChanged, this, [this](const QString &k) {
+		if (k == m_key)
+			refresh();
+	});
 	connect(m_seek, &QSlider::sliderPressed, this, [this]() { m_seeking = true; });
 	connect(m_seek, &QSlider::sliderMoved, this, [this](int v) {
 		if (Input *in = ENGINE->inputByKey(m_key)) {
@@ -411,14 +424,32 @@ void MediaTransport::refresh()
 	if (!in)
 		return;
 	QString t = in->typeId();
-	bool playlist = t == "vlc_source" || t.startsWith("slideshow");
+	m_isList = Playlists::isList(in);
+	bool playlist = t == "vlc_source" || t.startsWith("slideshow") || m_isList;
 	m_prev->setVisible(playlist);
 	m_next->setVisible(playlist);
+	m_list->setVisible(m_isList);
 	m_loop->setChecked(in->loop);
+	/* a List: which clip, of how many */
+	QString item;
+	if (m_isList) {
+		const QVector<ListItem> items = PLAYLISTS->items(m_key);
+		const int cur = PLAYLISTS->current(m_key);
+		item = cur >= 0 && cur < items.size()
+			       ? QStringLiteral("%1/%2  %3").arg(cur + 1).arg(items.size()).arg(items[cur].name())
+			       : QStringLiteral("empty list");
+	}
 	if (m_title) {
 		QString name = QStringLiteral("%1  %2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title);
+		if (!item.isEmpty())
+			name += "  ·  " + item;
 		m_title->setText(m_title->fontMetrics().elidedText(name, Qt::ElideRight, m_title->maximumWidth()));
-		m_title->setToolTip(in->title);
+		m_title->setToolTip(item.isEmpty() ? in->title : in->title + "\n" + item);
+	}
+	if (m_item) {
+		m_item->setVisible(m_isList);
+		m_item->setText(m_item->fontMetrics().elidedText(item, Qt::ElideRight, 210));
+		m_item->setToolTip(item);
 	}
 	tick();
 }
@@ -470,7 +501,10 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	m_display->setFixedHeight(118);
 	v->addWidget(m_display);
 	connect(m_display, &OMDisplay::clicked, this, [this]() { ENGINE->setPreview(m_key); });
-	connect(m_display, &OMDisplay::doubleClicked, this, [this]() { emit settingsRequested(m_key); });
+	connect(m_display, &OMDisplay::doubleClicked, this, [this]() {
+		emit settingsRequested(m_key, Playlists::isList(m_key) ? InputSettingsDialog::List
+								       : InputSettingsDialog::General);
+	});
 	connect(m_display, &OMDisplay::rightClicked, this, [this](const QPoint &p) { contextMenu(p); });
 	connect(m_display, &OMDisplay::dragRequested, this, &InputTile::startDrag);
 
@@ -659,6 +693,10 @@ void InputTile::contextMenu(const QPoint &pos)
 		});
 		m.addSeparator();
 	}
+	if (Playlists::isList(in)) {
+		m.addAction("Edit List…", [this]() { ListEditor::openWindow(m_key, window()); });
+		m.addSeparator();
+	}
 	m.addAction("Input Settings…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::General); });
 	m.addAction("Layers…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Layers); });
 	m.addAction("Triggers for this input…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Triggers); });
@@ -693,6 +731,14 @@ void InputTile::contextMenu(const QPoint &pos)
 	m.addAction("Move Right", [this, idx]() { ENGINE->moveInput(m_key, idx + 1); })
 		->setEnabled(idx < ENGINE->inputCount() - 1);
 	m.addAction("Duplicate", [this]() { ENGINE->duplicateInput(m_key); });
+	if (in->typeId() == "ffmpeg_source" && !Playlists::isList(in)) {
+		OBSDataAutoRelease s = obs_source_get_settings(in->source);
+		if (obs_data_get_bool(s, "is_local_file"))
+			m.addAction("Make a List from this File", [this]() {
+				if (PLAYLISTS->makeList(m_key))
+					ListEditor::openWindow(m_key, window());
+			});
+	}
 	m.addAction("Copy Properties", [this]() { InputProps::copy(m_key); });
 	QAction *paste = m.addAction(InputProps::hasCopy() ? QStringLiteral("Paste Properties from \"%1\"…")
 								     .arg(InputProps::copiedTitle())

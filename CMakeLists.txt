@@ -83,6 +83,8 @@ target_sources(
     src/auto-gain.cpp
     src/auto-gain.hpp
     src/input-props.cpp
+    src/playlist.cpp
+    src/ui/list-editor.cpp
     src/input-props.hpp
     src/triggers.cpp
     src/triggers.hpp

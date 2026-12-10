@@ -16,6 +16,8 @@
 #include "../media-files.hpp"
 #include "../calls.hpp"
 #include "../input-props.hpp"
+#include "../playlist.hpp"
+#include "list-editor.hpp"
 
 #include <obs-frontend-api.h>
 
@@ -33,6 +35,7 @@
 #include <util/platform.h>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QDir>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QDesktopServices>
@@ -262,6 +265,73 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	fl->addRow("File", frow);
 	int pFile = page(file);
 
+	/* list (playlist) */
+	auto *list = new QWidget(this);
+	auto *ll = new QVBoxLayout(list);
+	ll->setContentsMargins(0, 0, 0, 0);
+	ll->addWidget(new QLabel("Clips play one after another. You can tick, untick, add and reorder them at any "
+				 "time, also while the list is on air.",
+				 list));
+	m_listFiles = new QListWidget(list);
+	ll->addWidget(m_listFiles, 1);
+	auto *lrow = new QHBoxLayout();
+	auto *lAddFiles = new QPushButton("Add Files…", list);
+	auto *lAddFolder = new QPushButton("Add Folder…", list);
+	auto *lClear = new QPushButton("Clear", list);
+	lrow->addWidget(lAddFiles);
+	lrow->addWidget(lAddFolder);
+	lrow->addWidget(lClear);
+	lrow->addStretch(1);
+	ll->addLayout(lrow);
+	m_listFollow = new QCheckBox("Follow the folder (files added to it later join the list)", list);
+	m_listFollow->setChecked(true);
+	m_listFollow->setEnabled(false);
+	m_listAutoNext = new QCheckBox("Auto Next: when a clip ends, play the next ticked clip", list);
+	m_listAutoNext->setChecked(true);
+	m_listAutoFirst = new QCheckBox("Auto First: start from the first ticked clip whenever it goes to output", list);
+	ll->addWidget(m_listFollow);
+	ll->addWidget(m_listAutoNext);
+	ll->addWidget(m_listAutoFirst);
+	auto addListPath = [this](const QString &p) {
+		auto *it = new QListWidgetItem(QFileInfo(p).fileName(), m_listFiles);
+		it->setData(Qt::UserRole, p);
+		it->setToolTip(QDir::toNativeSeparators(p));
+	};
+	connect(lAddFiles, &QPushButton::clicked, this, [this, addListPath]() {
+		const QString filter = QStringLiteral("Video and music (%1 %2);;All files (*)")
+					       .arg(MediaFiles::videoPatterns(), MediaFiles::audioPatterns());
+		const QStringList files = QFileDialog::getOpenFileNames(this, "Add to the list", QString(), filter);
+		for (const QString &f : files)
+			addListPath(f);
+	});
+	connect(lAddFolder, &QPushButton::clicked, this, [this, addListPath]() {
+		const QString dir = QFileDialog::getExistingDirectory(this, "Add a folder");
+		if (dir.isEmpty())
+			return;
+		const QFileInfoList files = QDir(dir).entryInfoList(QDir::Files | QDir::Readable,
+								    QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
+		for (const QFileInfo &f : files) {
+			const MediaFiles::Kind k = MediaFiles::kindOf(f.absoluteFilePath());
+			if (k == MediaFiles::Kind::Video || k == MediaFiles::Kind::Audio)
+				addListPath(f.absoluteFilePath());
+		}
+		if (m_listFolder.isEmpty()) {
+			m_listFolder = dir;
+			m_listFollow->setEnabled(true);
+			m_listFollow->setText(QStringLiteral("Follow %1 (files added to it later join the list)")
+						      .arg(QFileInfo(dir).fileName()));
+			if (m_title->text().isEmpty() || m_title->property("auto").toBool())
+				m_title->setText(QFileInfo(dir).fileName());
+		}
+	});
+	connect(lClear, &QPushButton::clicked, this, [this]() {
+		m_listFiles->clear();
+		m_listFolder.clear();
+		m_listFollow->setEnabled(false);
+		m_listFollow->setText("Follow the folder (files added to it later join the list)");
+	});
+	m_listPage = page(list);
+
 	/* web */
 	auto *web = new QWidget(this);
 	auto *wl = new QFormLayout(web);
@@ -366,7 +436,8 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"NDI®", {"ndi_source"}, pNdi},
 		{"Blackmagic (SDI/HDMI in)", {"decklink-input"}, pGeneric},
 		{"Video / Audio file", {"ffmpeg_source"}, pFile},
-		{"Video playlist", {"vlc_source"}, pGeneric},
+		{"Video list (playlist)", {"ffmpeg_source"}, m_listPage},
+		{"VLC playlist", {"vlc_source"}, pGeneric},
 		{"Image", {"image_source"}, pFile},
 		{"Image slideshow", {"slideshow_v2", "slideshow"}, pGeneric},
 		{"Stream / SRT", {"ffmpeg_source"}, pStream},
@@ -424,7 +495,7 @@ void AddInputDialog::onCategory(int row)
 	if (c.types.contains("decklink-input"))
 		m_hint->setText("Requires Blackmagic Desktop Video drivers.");
 	if (m_title->text().isEmpty() || m_title->property("auto").toBool()) {
-		m_title->setText(c.name.section(' ', 0, 0).remove("…"));
+		m_title->setText(c.page == m_listPage ? QStringLiteral("List") : c.name.section(' ', 0, 0).remove("…"));
 		m_title->setProperty("auto", true);
 	}
 }
@@ -538,6 +609,25 @@ void AddInputDialog::accept()
 		title = c.name;
 	OBSDataAutoRelease s = obs_data_create();
 	bool openProps = c.page == 0 || c.page == m_pages->indexOf(m_otherType->parentWidget());
+
+	if (c.page == m_listPage) {
+		QStringList files;
+		for (int i = 0; i < m_listFiles->count(); i++)
+			files << m_listFiles->item(i)->data(Qt::UserRole).toString();
+		const QString key = PLAYLISTS->createList(
+			title, files,
+			m_listFollow->isEnabled() && m_listFollow->isChecked() ? m_listFolder : QString());
+		if (key.isEmpty()) {
+			QMessageBox::warning(this, "Add Input", "Could not create the list.");
+			return;
+		}
+		PLAYLISTS->setAutoNext(key, m_listAutoNext->isChecked());
+		PLAYLISTS->setAutoFirst(key, m_listAutoFirst->isChecked());
+		QDialog::accept();
+		if (files.isEmpty())
+			ListEditor::openWindow(key, parentWidget());
+		return;
+	}
 
 	const bool isCall = c.page == m_pages->indexOf(m_callGuest->parentWidget());
 	Calls::Info callInfo;
@@ -707,6 +797,8 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, in
 	auto *trig = new TriggersDialog(tabs, key, true);
 	tabs->addTab(trig, "Triggers");
 	connect(this, &QDialog::finished, trig, &TriggersDialog::save);
+	if (Playlists::isList(in))
+		tabs->addTab(new ListEditor(key, tabs), "List");
 	resize(1100, 680);
 	tabs->setCurrentIndex(std::clamp(page, 0, tabs->count() - 1));
 

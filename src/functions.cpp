@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include "engine.hpp"
+#include "playlist.hpp"
 #include "media-files.hpp"
 #include "input-props.hpp"
 #include "outputs.hpp"
@@ -21,6 +22,7 @@
 #include <QDateTime>
 #include <cstring>
 #include <QFile>
+#include <QFileInfo>
 #include <QStandardPaths>
 
 FunctionRegistry &FunctionRegistry::instance()
@@ -391,12 +393,27 @@ void FunctionRegistry::registerAll()
 	});
 	add("AddInput", I,
 	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
-	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>' or 'File|<file or folder>' "
-	    "(the kind is recognised from the file)",
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>' "
+	    "or 'File|<file or folder>' (the kind is recognised from the file)",
 	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
 		    static const QStringList fileKinds = {"file", "video", "image", "audio", "photos", "folder",
 							  "playlist", "browser", "text"};
+		    const QString kind = p.value(0).trimmed().toLower();
+		    if (p.size() >= 1 && (kind == "list" || kind == "videolist")) {
+			    /* List|<folder, file or title> */
+			    const QString arg = p.mid(1).join('|').trimmed();
+			    const QFileInfo fi(arg);
+			    QString key;
+			    if (!arg.isEmpty() && fi.isDir())
+				    key = PLAYLISTS->createList(fi.fileName(), {}, fi.absoluteFilePath());
+			    else if (!arg.isEmpty() && fi.isFile())
+				    key = PLAYLISTS->createList(fi.completeBaseName(), {fi.absoluteFilePath()});
+			    else
+				    key = PLAYLISTS->createList(arg.isEmpty() ? QStringLiteral("List") : arg, {});
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the list")
+						 : FunctionResult::success(key);
+		    }
 		    if (p.size() >= 2 && fileKinds.contains(p[0].trimmed().toLower())) {
 			    const QString path = p.mid(1).join('|').trimmed();
 			    MediaFiles::Result r = MediaFiles::addPaths({path});
@@ -1046,6 +1063,113 @@ void FunctionRegistry::registerAll()
 		ENGINE->mediaPrevious(in->key);
 		return FunctionResult::success();
 	});
+
+	/* ---- List inputs ---- */
+	auto listOf = [](const FunctionCall &c, Input *&in) -> bool {
+		in = inputOrPreview(c);
+		return in && Playlists::isList(in);
+	};
+	auto notList = [](const FunctionCall &c, Input *in) {
+		return in ? FunctionResult::fail(QStringLiteral("Input %1 is not a List").arg(in->title)) : noInput(c);
+	};
+	auto itemIndex = [](const FunctionCall &c, Input *in, int &i) -> bool {
+		bool ok = false;
+		i = c.value.toInt(&ok) - 1;
+		return ok && i >= 0 && i < PLAYLISTS->count(in->key);
+	};
+	add("ListAdd", M, "Add the file (or a folder's files) Value to the end of List Input", true, "path",
+	    [=](const FunctionCall &c) {
+		    Input *in = nullptr;
+		    if (!listOf(c, in))
+			    return notList(c, in);
+		    const int before = PLAYLISTS->count(in->key);
+		    PLAYLISTS->addFiles(in->key, {c.value.trimmed()});
+		    return PLAYLISTS->count(in->key) > before
+				   ? FunctionResult::success()
+				   : FunctionResult::fail("No video or music file at " + c.value.trimmed());
+	    });
+	add("ListRemove", M, "Remove item Value (1-based) from List Input", true, "index", [=](const FunctionCall &c) {
+		Input *in = nullptr;
+		int i = -1;
+		if (!listOf(c, in))
+			return notList(c, in);
+		if (!itemIndex(c, in, i))
+			return FunctionResult::fail("No item " + c.value);
+		PLAYLISTS->removeAt(in->key, i);
+		return FunctionResult::success();
+	});
+	add("ListRemoveAll", M, "Remove every item from List Input", true, "", [=](const FunctionCall &c) {
+		Input *in = nullptr;
+		if (!listOf(c, in))
+			return notList(c, in);
+		PLAYLISTS->clear(in->key);
+		return FunctionResult::success();
+	});
+	add("SelectIndex", M, "Play item Value (1-based) of List Input", true, "index", [=](const FunctionCall &c) {
+		Input *in = nullptr;
+		int i = -1;
+		if (!listOf(c, in))
+			return notList(c, in);
+		if (!itemIndex(c, in, i))
+			return FunctionResult::fail("No item " + c.value);
+		PLAYLISTS->select(in->key, i, true);
+		return FunctionResult::success();
+	});
+	struct CheckFn {
+		const char *name;
+		const char *desc;
+		int mode; /* 1 on, 0 off, -1 toggle */
+	};
+	static const CheckFn checks[] = {
+		{"ListItemOn", "Check item Value (1-based) of List Input, so it plays", 1},
+		{"ListItemOff", "Uncheck item Value (1-based) of List Input, so it is skipped", 0},
+		{"ListItemToggle", "Check / uncheck item Value (1-based) of List Input", -1},
+	};
+	for (const CheckFn &f : checks) {
+		const int mode = f.mode;
+		add(f.name, M, f.desc, true, "index", [=](const FunctionCall &c) {
+			Input *in = nullptr;
+			int i = -1;
+			if (!listOf(c, in))
+				return notList(c, in);
+			if (!itemIndex(c, in, i))
+				return FunctionResult::fail("No item " + c.value);
+			const bool on = mode < 0 ? !PLAYLISTS->items(in->key)[i].on : mode == 1;
+			PLAYLISTS->setChecked(in->key, i, on);
+			return FunctionResult::success();
+		});
+	}
+	struct AutoFn {
+		const char *name;
+		const char *desc;
+		bool first;
+		int mode;
+	};
+	static const AutoFn autos[] = {
+		{"AutoPlayNext", "Toggle Auto Next of List Input (play the next checked item when a clip ends)", false, -1},
+		{"AutoPlayNextOn", "Turn Auto Next of List Input on", false, 1},
+		{"AutoPlayNextOff", "Turn Auto Next of List Input off", false, 0},
+		{"AutoPlayFirst", "Toggle Auto First of List Input (start from the first checked item when it goes to output)",
+		 true, -1},
+		{"AutoPlayFirstOn", "Turn Auto First of List Input on", true, 1},
+		{"AutoPlayFirstOff", "Turn Auto First of List Input off", true, 0},
+	};
+	for (const AutoFn &f : autos) {
+		const bool first = f.first;
+		const int mode = f.mode;
+		add(f.name, M, f.desc, true, "", [=](const FunctionCall &c) {
+			Input *in = nullptr;
+			if (!listOf(c, in))
+				return notList(c, in);
+			const bool cur = first ? PLAYLISTS->autoFirst(in->key) : PLAYLISTS->autoNext(in->key);
+			const bool on = mode < 0 ? !cur : mode == 1;
+			if (first)
+				PLAYLISTS->setAutoFirst(in->key, on);
+			else
+				PLAYLISTS->setAutoNext(in->key, on);
+			return FunctionResult::success();
+		});
+	}
 
 	/* ---- titles / data ---- */
 	add("SetText", S, "Set the text of a text Input", true, "text", [](const FunctionCall &c) {

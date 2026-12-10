@@ -4,6 +4,8 @@
 #include "api-server.hpp"
 #include "engine.hpp"
 #include "audio-monitor.hpp"
+#include <QDir>
+#include "playlist.hpp"
 #include "triggers.hpp"
 #include "functions.hpp"
 #include "outputs.hpp"
@@ -346,6 +348,8 @@ static QString inputTypeName(Input *in)
 	QString t = in->typeId();
 	if (t == "ndi_source")
 		return "NDI";
+	if (Playlists::isList(in))
+		return "VideoList";
 	if (t == "ffmpeg_source" || t == "vlc_source")
 		return "Video";
 	if (t == "image_source" || t.startsWith("slideshow"))
@@ -569,7 +573,28 @@ QString ApiServer::stateXml()
 			x.chop(1);
 			x += call;
 		}
+		const bool isList = Playlists::isList(in);
+		if (isList) {
+			/* vMix's selectedIndex, plus Tallyfox's Auto Next / Auto First */
+			x.chop(1);
+			x += QStringLiteral(" selectedIndex=\"%1\" autoNext=\"%2\" autoFirst=\"%3\">")
+				     .arg(PLAYLISTS->current(in->key) + 1)
+				     .arg(boolStr(PLAYLISTS->autoNext(in->key)), boolStr(PLAYLISTS->autoFirst(in->key)));
+		}
 		x += esc(in->title);
+		if (isList) {
+			/* vMix's list, plus each item's check box and length */
+			const QVector<ListItem> items = PLAYLISTS->items(in->key);
+			const int cur = PLAYLISTS->current(in->key);
+			x += "<list>";
+			for (int k = 0; k < items.size(); k++)
+				x += QStringLiteral("<item%1 enabled=\"%2\" duration=\"%3\">%4</item>")
+					     .arg(k == cur ? QStringLiteral(" selected=\"true\"") : QString())
+					     .arg(boolStr(items[k].on))
+					     .arg(std::max<int64_t>(items[k].durMs, 0))
+					     .arg(esc(QDir::toNativeSeparators(items[k].path)));
+			x += "</list>";
+		}
 		for (int l = 0; l < kMaxLayers; l++) {
 			const InputLayer &L = in->layers[l];
 			Input *li = e->inputByKey(L.inputKey);

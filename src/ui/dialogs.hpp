@@ -59,6 +59,13 @@ private:
 	QComboBox *m_callReturnFeed = nullptr;
 	QComboBox *m_callBus = nullptr;
 	QCheckBox *m_callMixMinus = nullptr;
+	/* list page */
+	QListWidget *m_listFiles = nullptr;
+	QString m_listFolder;
+	QCheckBox *m_listFollow = nullptr;
+	QCheckBox *m_listAutoNext = nullptr;
+	QCheckBox *m_listAutoFirst = nullptr;
+	int m_listPage = -1;
 	QLabel *m_hint;
 	struct Category {
 		QString name;
@@ -72,7 +79,7 @@ private:
 class InputSettingsDialog : public QDialog {
 	Q_OBJECT
 public:
-	enum Page { General = 0, Layers = 1, Triggers = 2 };
+	enum Page { General = 0, Layers = 1, Triggers = 2, List = 3 /* List inputs only */ };
 	InputSettingsDialog(const QString &key, QWidget *parent = nullptr, int page = General);
 
 private:
