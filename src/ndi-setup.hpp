@@ -17,8 +17,11 @@ namespace NdiSetup {
 
 /* true if OBS can make NDI sources (DistroAV loaded with the NDI Runtime) */
 bool available();
-/* after a scene collection loaded: ask once per session if it needs NDI and it isn't there */
-void checkCollection(QWidget *parent);
+/* true if the current scene collection uses NDI but OBS can't make NDI sources (set by checkCollection) */
+bool needed();
+/* after a scene collection loaded: ask once per session if it needs NDI and it isn't there.
+ * Waits for other dialogs (e.g. the update report) to close, and shows over the Tallyfox window. */
+void checkCollection();
 /* the dialog itself: explains, then downloads and opens the installers */
 void offerInstall(QWidget *parent, const QString &why);
 

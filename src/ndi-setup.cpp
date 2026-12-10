@@ -15,6 +15,8 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QWidget>
+#include <obs-frontend-api.h>
 #include <QTimer>
 #include <QUrl>
 
@@ -249,7 +251,23 @@ bool collectionUsesNdi()
 	return false;
 }
 
+bool s_needed = false;
+
+/* the Tallyfox window if it is open, otherwise OBS's own */
+QWidget *promptParent()
+{
+	for (QWidget *w : QApplication::topLevelWidgets())
+		if (w->inherits("OpenMixWindow") && w->isVisible())
+			return w;
+	return static_cast<QWidget *>(obs_frontend_get_main_window());
+}
+
 } // namespace
+
+bool needed()
+{
+	return s_needed && !available();
+}
 
 bool available()
 {
@@ -259,9 +277,12 @@ bool available()
 void offerInstall(QWidget *parent, const QString &why)
 {
 	const bool plugin = !distroAvLoaded();
+	if (!parent)
+		parent = promptParent();
 	QMessageBox box(parent);
 	box.setIcon(QMessageBox::Warning);
 	box.setWindowTitle("NDI isn't installed");
+	box.setWindowModality(Qt::ApplicationModal);
 	box.setText(why);
 #if defined(_WIN32) || defined(__APPLE__)
 	box.setInformativeText(
@@ -281,6 +302,10 @@ void offerInstall(QWidget *parent, const QString &why)
 	QPushButton *never = box.addButton("Don't Ask Again", QMessageBox::DestructiveRole);
 	Q_UNUSED(later);
 	box.setDefaultButton(install);
+	QTimer::singleShot(0, &box, [&box]() {
+		box.raise();
+		box.activateWindow();
+	});
 	box.exec();
 	if (box.clickedButton() == never) {
 		OpenMixSettings::get().ndiDontAsk = true;
@@ -298,16 +323,30 @@ void offerInstall(QWidget *parent, const QString &why)
 #endif
 }
 
-void checkCollection(QWidget *parent)
+void checkCollection()
 {
-	static bool askedThisSession = false;
-	if (available() || askedThisSession || OpenMixSettings::get().ndiDontAsk || !collectionUsesNdi())
+	s_needed = !available() && collectionUsesNdi();
+	if (!s_needed)
 		return;
+	static bool logged = false;
+	if (!logged) {
+		logged = true;
+		obs_log(LOG_WARNING, "This scene collection uses NDI, but OBS has no NDI source (DistroAV %s)",
+			distroAvLoaded() ? "is loaded without the NDI Runtime" : "isn't installed");
+	}
+	static bool askedThisSession = false;
+	static int waits = 0;
+	if (askedThisSession || OpenMixSettings::get().ndiDontAsk)
+		return;
+	/* another dialog is up (the update report, a project warning): ask once it has closed */
+	if (QApplication::activeModalWidget() && waits++ < 120) {
+		QTimer::singleShot(1500, qApp, []() { checkCollection(); });
+		return;
+	}
 	askedThisSession = true;
-	obs_log(LOG_WARNING, "This scene collection uses NDI, but OBS has no NDI source (DistroAV %s)",
-		distroAvLoaded() ? "is loaded without the NDI Runtime" : "isn't installed");
-	offerInstall(parent, "This project uses NDI, but NDI isn't working in this OBS, so its NDI inputs "
-			     "and outputs are blank.");
+	obs_log(LOG_INFO, "NDI setup: offering to install");
+	offerInstall(nullptr, "This project uses NDI, but NDI isn't working in this OBS, so its NDI inputs "
+			      "and outputs are blank.");
 }
 
 } // namespace NdiSetup

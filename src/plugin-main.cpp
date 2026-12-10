@@ -116,9 +116,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 static void afterCollectionLoaded()
 {
 	/* NDI inputs without DistroAV: offer to install it (once OBS has settled) */
-	QTimer::singleShot(2500, qApp, []() {
-		NdiSetup::checkCollection(static_cast<QWidget *>(obs_frontend_get_main_window()));
-	});
+	QTimer::singleShot(4000, qApp, []() { NdiSetup::checkCollection(); });
 	Calls::startWatchdog();
 	GlobalAudio::start();
 	if (!ENGINE->isInitialized()) {

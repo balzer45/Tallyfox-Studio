@@ -2,6 +2,7 @@
  * Tallyfox Studio - main switcher window
  */
 #include "main-window.hpp"
+#include "../ndi-setup.hpp"
 #include "../media-files.hpp"
 #include "../input-props.hpp"
 #include "../playlist.hpp"
@@ -1475,6 +1476,38 @@ void OpenMixWindow::buildMenus()
 	ch->setSpacing(6);
 	ch->addWidget(update);
 	ch->addWidget(debug);
+	/* the project needs NDI and OBS can't do it: stays up until NDI works (or Tallyfox restarts) */
+	auto *ndi = new QToolButton(this);
+	ndi->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	ndi->setText("⚠ NDI not installed: Install…");
+	ndi->setStyleSheet("QToolButton { background:#b91c1c; color:white; }");
+	ndi->setToolTip("This project uses NDI, but OBS has no NDI plugin (DistroAV) or NDI Runtime. "
+			"Click to download and install them.");
+	ndi->setVisible(false);
+	connect(ndi, &QToolButton::clicked, this, [this]() {
+		NdiSetup::offerInstall(this, "This project uses NDI, but NDI isn't working in this OBS, so its NDI "
+					     "inputs and outputs are blank.");
+	});
+	ch->insertWidget(0, ndi);
+	auto *ndiTimer = new QTimer(this);
+	connect(ndiTimer, &QTimer::timeout, this, [ndi, corner, mb]() {
+		const bool show = NdiSetup::needed();
+		if (show == ndi->isVisible())
+			return;
+		ndi->setVisible(show);
+		corner->adjustSize();
+		QResizeEvent ev(mb->size(), mb->size());
+		QCoreApplication::sendEvent(mb, &ev);
+	});
+	ndiTimer->start(2000);
+	help->addSeparator();
+	help->addAction("Install NDI (DistroAV + NDI Runtime)…", this, [this]() {
+		if (NdiSetup::available())
+			QMessageBox::information(this, "NDI", "NDI is already working in this OBS (DistroAV and the "
+							     "NDI Runtime are installed).");
+		else
+			NdiSetup::offerInstall(this, "NDI isn't working in this OBS.");
+	});
 	menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
 	connect(UPDATER, &UpdateManager::changed, update, refreshUpdate);
 	refreshUpdate();

@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.4
+
+- The offer to install NDI is now easy to see: it waits until other dialogs (such as the
+  "update installed" report) have closed, then appears in front of the Tallyfox window.
+- While a project uses NDI and OBS has none, a red **⚠ NDI not installed: Install…** button
+  stays in the top-right corner of the Tallyfox window.
+- New **Help → Install NDI (DistroAV + NDI Runtime)…**, available at any time.
+
 ## 0.8.3
 
 ### New

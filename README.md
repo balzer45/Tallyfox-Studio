@@ -395,6 +395,10 @@ Runtime**. If a project uses NDI and OBS has no NDI, Tallyfox says so after the 
 and offers to install both: on macOS and Windows it downloads the NDI Runtime (from NDI) and
 DistroAV's latest release (from GitHub) into Downloads/Tallyfox NDI Setup and opens their
 installers. Restart OBS afterwards. On Linux it opens DistroAV's install page.
+The question waits until other dialogs (such as the update report) are closed and appears
+over the Tallyfox window. Until NDI works, a red **⚠ NDI not installed: Install…** button
+stays in the top-right corner of the Tallyfox window, and **Help → Install NDI (DistroAV +
+NDI Runtime)…** is always there.
 
 ## Updates
 
