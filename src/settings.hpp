@@ -33,6 +33,7 @@ struct OpenMixSettings {
 	bool updateCheck = true;       /* look for new versions at startup and every few hours */
 	bool updateAutoInstall = true; /* download them and install when OBS closes */
 	QString updateSkipVersion;     /* "Skip This Version" */
+	bool ndiDontAsk = false;       /* "Don't Ask Again" about installing DistroAV */
 	QString lastRunVersion;        /* the version that ran last time: "updated to X" once */
 	/* automatic gain: where inputs with Auto gain on are held */
 	int autoGainTarget = -20;   /* dBFS, short-term RMS after the input's filters */

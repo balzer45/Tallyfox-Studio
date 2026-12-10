@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.8.3
+
+### New
+- **NDI setup help.** When a project uses NDI but NDI isn't working in OBS (the DistroAV
+  plugin isn't installed, or its NDI Runtime is missing), Tallyfox says so right after the
+  project loads and offers **Install DistroAV and NDI Runtime**. On macOS and Windows it
+  downloads the NDI Runtime from NDI and the latest DistroAV from its GitHub releases, then
+  opens their installers (they ask for your password); restart OBS afterwards. On Linux it
+  opens DistroAV's install page. **Don't Ask Again** turns the question off.
+
 ## 0.8.2
 
 ### Fixed

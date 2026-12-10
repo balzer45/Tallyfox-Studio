@@ -84,6 +84,8 @@ target_sources(
     src/auto-gain.hpp
     src/input-props.cpp
     src/playlist.cpp
+    src/ndi-setup.cpp
+    src/ndi-setup.hpp
     src/ui/list-editor.cpp
     src/input-props.hpp
     src/triggers.cpp

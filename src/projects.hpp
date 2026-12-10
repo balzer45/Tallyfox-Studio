@@ -35,6 +35,8 @@ void importInputs(QWidget *parent);
 
 /* the current scene collection's name, and the project file it is linked to (may be empty) */
 QString currentName();
+/* the JSON file OBS keeps the current scene collection in (may be empty) */
+QString currentCollectionFile();
 QString currentFile();
 
 } // namespace Projects

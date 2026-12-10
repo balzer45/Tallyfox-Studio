@@ -388,6 +388,14 @@ External output = obs_view (own GPU mix of the feed) ─► decklink_output / nd
 | `src/api-server.*` | HTTP + TCP API server (background thread, commands run on the UI thread) |
 | `src/ui/*` | Switcher window, input tiles, mixer, projector, dialogs |
 
+## NDI
+
+NDI sources and outputs come from the **DistroAV** plugin, which needs the free **NDI
+Runtime**. If a project uses NDI and OBS has no NDI, Tallyfox says so after the project loads
+and offers to install both: on macOS and Windows it downloads the NDI Runtime (from NDI) and
+DistroAV's latest release (from GitHub) into Downloads/Tallyfox NDI Setup and opens their
+installers. Restart OBS afterwards. On Linux it opens DistroAV's install page.
+
 ## Updates
 
 Once installed, Tallyfox keeps itself up to date. It checks this repository's latest

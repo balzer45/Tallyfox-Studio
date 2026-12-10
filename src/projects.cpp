@@ -1001,4 +1001,9 @@ void buildFileMenu(QMenu *file, QWidget *parent)
 	});
 }
 
+QString currentCollectionFile()
+{
+	return collectionFile(currentName());
+}
+
 } // namespace Projects
