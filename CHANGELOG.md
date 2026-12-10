@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.1
+
+- OBS hotkeys for Tallyfox (Cut, Transition 1–4 and the rest under Settings → Hotkeys) now work while the Tallyfox window or the monitor wall has focus, on every system. Before, macOS without Input Monitoring and Linux on Wayland never passed those keys to OBS when Tallyfox was the active window.
+- A key bound both as a Tallyfox shortcut (Settings → Shortcuts) and as an OBS hotkey now runs its action once. Before, it ran twice, so a Cut cut and then cut straight back.
+- Hotkeys are ignored while you type in a text field.
+- Quitting OBS while a call return feed is still connecting no longer reports a stopped output to OBS during shutdown.
+
 ## 0.9.0
 
 - **Unlimited announcers on calls, each with their own mix-minus.** Every call's return

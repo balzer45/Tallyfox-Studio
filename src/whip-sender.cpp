@@ -531,7 +531,9 @@ public:
 	explicit TallyfoxWhip(obs_output_t *o) : output(o) {}
 	~TallyfoxWhip()
 	{
+		destroying = true; /* the output is going away: no more signals to OBS about it */
 		abortFlag = true;
+		gatherCv.notify_all();
 		std::lock_guard<std::mutex> l(lifecycle);
 		if (worker.joinable())
 			worker.join();
@@ -613,6 +615,7 @@ private:
 	std::atomic<bool> abortFlag{false};
 	std::atomic<bool> running{false};
 	std::atomic<bool> closing{false};
+	std::atomic<bool> destroying{false};
 
 	std::atomic<int> pc{-1};
 	std::atomic<int> audioTrack{-1};
@@ -663,7 +666,7 @@ private:
 	static void onState(int id, int state, void *ptr)
 	{
 		auto *s = self(ptr);
-		if (!s || s->closing)
+		if (!s || s->closing || s->destroying)
 			return;
 		switch (state) {
 		case RTC_CONNECTING:
@@ -707,6 +710,8 @@ private:
 			return;
 		}
 		teardown();
+		if (destroying)
+			return;
 		/* stopped by the user while connecting: OBS still wants its stop signal */
 		obs_output_signal_stop(output, abortFlag ? OBS_OUTPUT_SUCCESS : code);
 	}
@@ -940,7 +945,7 @@ private:
 				obs_log(LOG_INFO, "[WebRTC] DELETE of the WHIP session failed: %s", del.error.c_str());
 			resourceUrl.clear();
 		}
-		if (running && signal)
+		if (running && signal && !destroying)
 			obs_output_signal_stop(output, OBS_OUTPUT_SUCCESS);
 		running = false;
 		totalBytes = 0;

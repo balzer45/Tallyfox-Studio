@@ -6,10 +6,110 @@
 #include "engine.hpp"
 #include "plugin-support.h"
 
+#include <obs-interaction.h>
+
+#include <QAbstractSpinBox>
+#include <QApplication>
+#include <QComboBox>
+#include <QDateTime>
+#include <QKeyEvent>
+#include <QKeySequenceEdit>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QShortcut>
+#include <QTextEdit>
 #include <QWidget>
 
 static ShortcutManager *g_shortcuts = nullptr;
+
+/* The same action bound twice (a Tallyfox shortcut and an OBS hotkey on the same key) would
+ * run twice per press: two Cuts put the old input straight back. The second, from the
+ * other kind of binding, is dropped. */
+enum class KeySource { Shortcut, ObsHotkey };
+static bool isEchoOfOtherBinding(const QString &signature, KeySource source)
+{
+	static QString lastSig;
+	static KeySource lastSource = KeySource::Shortcut;
+	static qint64 lastMs = 0;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	if (signature == lastSig && source != lastSource && now - lastMs < 300)
+		return true;
+	lastSig = signature;
+	lastSource = source;
+	lastMs = now;
+	return false;
+}
+
+/* OBS only hears its hotkeys in its own windows (and, with Input Monitoring on macOS or
+ * X11 on Linux, in the background). Keys pressed in Tallyfox's windows are passed on to
+ * OBS the way its own windows do, so "Tallyfox: Cut" etc. work there everywhere. */
+static int obsModifiers(Qt::KeyboardModifiers mods)
+{
+	int m = INTERACT_NONE;
+	if (mods.testFlag(Qt::ShiftModifier))
+		m |= INTERACT_SHIFT_KEY;
+	if (mods.testFlag(Qt::AltModifier))
+		m |= INTERACT_ALT_KEY;
+#ifdef __APPLE__
+	if (mods.testFlag(Qt::ControlModifier))
+		m |= INTERACT_COMMAND_KEY;
+	if (mods.testFlag(Qt::MetaModifier))
+		m |= INTERACT_CONTROL_KEY;
+#else
+	if (mods.testFlag(Qt::ControlModifier))
+		m |= INTERACT_CONTROL_KEY;
+	if (mods.testFlag(Qt::MetaModifier))
+		m |= INTERACT_COMMAND_KEY;
+#endif
+	return m;
+}
+
+static bool typingInto(QWidget *w)
+{
+	if (!w)
+		return false;
+	if (qobject_cast<QLineEdit *>(w) || qobject_cast<QTextEdit *>(w) || qobject_cast<QPlainTextEdit *>(w) ||
+	    qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QKeySequenceEdit *>(w))
+		return true;
+	auto *cb = qobject_cast<QComboBox *>(w);
+	return cb && cb->isEditable();
+}
+
+class HotkeyForwarder : public QObject {
+public:
+	using QObject::QObject;
+	bool eventFilter(QObject *o, QEvent *e) override
+	{
+		if (e->type() != QEvent::KeyPress && e->type() != QEvent::KeyRelease)
+			return false;
+		auto *w = qobject_cast<QWidget *>(o);
+		if (!w)
+			return false;
+		/* once per key event: at the widget it is delivered to first */
+		QWidget *focus = QApplication::focusWidget();
+		if (focus ? w != focus : !w->isWindow())
+			return false;
+		QWidget *win = w->window();
+		if (!win || !(win->inherits("OpenMixWindow") || win->inherits("MonitorWindow")))
+			return false;
+		auto *ke = static_cast<QKeyEvent *>(e);
+		if (ke->isAutoRepeat() || typingInto(focus))
+			return false;
+		obs_key_combination_t combo = {0, OBS_KEY_NONE};
+		switch (ke->key()) {
+		case Qt::Key_Shift:
+		case Qt::Key_Control:
+		case Qt::Key_Alt:
+		case Qt::Key_Meta:
+			break;
+		default:
+			combo.key = obs_key_from_virtual_key((int)ke->nativeVirtualKey());
+		}
+		combo.modifiers = (uint32_t)obsModifiers(ke->modifiers());
+		obs_hotkey_inject_event(combo, e->type() == QEvent::KeyPress);
+		return false; /* Tallyfox's own shortcuts still see the key */
+	}
+};
 
 ShortcutManager *ShortcutManager::instance()
 {
@@ -53,6 +153,11 @@ void ShortcutManager::setList(const QVector<Shortcut> &l)
 
 void ShortcutManager::attach(QWidget *window)
 {
+	static HotkeyForwarder *forwarder = nullptr;
+	if (!forwarder && qApp) {
+		forwarder = new HotkeyForwarder(qApp);
+		qApp->installEventFilter(forwarder);
+	}
 	m_window = window;
 	rebind();
 }
@@ -72,6 +177,8 @@ void ShortcutManager::rebind()
 		qs->setContext(Qt::WindowShortcut);
 		Shortcut copy = sc;
 		QObject::connect(qs, &QShortcut::activated, [copy]() {
+			if (isEchoOfOtherBinding(copy.function + '|' + copy.input + '|' + copy.value, KeySource::Shortcut))
+				return;
 			FunctionCall c;
 			c.name = copy.function;
 			c.input = copy.input;
@@ -134,7 +241,12 @@ static void runHotkey(int index)
 {
 	if (index < 0 || index >= g_hotkeyDefs.size())
 		return;
-	FUNCTIONS.execute(g_hotkeyDefs[index].function, g_hotkeyDefs[index].input);
+	const HotkeyDef &d = g_hotkeyDefs[index];
+	if (isEchoOfOtherBinding(d.function + '|' + d.input + '|', KeySource::ObsHotkey))
+		return;
+	FunctionResult r = FUNCTIONS.execute(d.function, d.input);
+	if (!r.ok)
+		obs_log(LOG_WARNING, "Hotkey %s: %s", d.desc.toUtf8().constData(), r.message.toUtf8().constData());
 }
 
 static void obsHotkeyCallback(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
