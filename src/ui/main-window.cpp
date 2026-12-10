@@ -2,6 +2,8 @@
  * Tallyfox Studio - main switcher window
  */
 #include "main-window.hpp"
+#include "../input-delay.hpp"
+static void openDelayDialog(const QString &key, QWidget *parent);
 #include "../ndi-setup.hpp"
 #include "../media-files.hpp"
 #include "../input-props.hpp"
@@ -45,6 +47,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QDialogButtonBox>
 #include <functional>
 #include <QInputDialog>
 #include <QPainter>
@@ -763,6 +766,12 @@ void InputTile::contextMenu(const QPoint &pos)
 	m.addAction("Triggers for this input…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::Triggers); });
 	m.addAction("Source Properties…", [in]() { obs_frontend_open_source_properties(in->source); });
 	m.addAction("Filters (colour, chroma key, LUT…)…", [in]() { obs_frontend_open_source_filters(in->source); });
+	{
+		const int vd = InputDelay::videoMs(in->source), ad = InputDelay::audioMs(in->source);
+		const QString label = vd || ad ? QStringLiteral("Delay (%1 ms picture, %2 ms sound)…").arg(vd).arg(ad)
+					       : QStringLiteral("Delay…");
+		m.addAction(label, [this]() { openDelayDialog(m_key, window()); });
+	}
 	if (!Playlists::isList(in)) {
 		/* swap what the input shows; its number, name, layers, triggers, shortcuts and audio stay */
 		QMenu *rep = m.addMenu("Replace with");
@@ -1170,6 +1179,76 @@ void ProjectorWindow::mouseDoubleClickEvent(QMouseEvent *)
 /* at their small default size and centres the form otherwise), long   */
 /* help text that wraps instead of forcing a width, a size grip, and a */
 /* size that fits on the screen.                                       */
+
+static void openDelayDialog(const QString &key, QWidget *parent)
+{
+	Input *in = ENGINE->inputByKey(key);
+	if (!in)
+		return;
+	QDialog d(parent);
+	d.setWindowTitle(QStringLiteral("Delay: %1").arg(in->title));
+	auto *form = new QFormLayout(&d);
+	auto *info = new QLabel("Hold this input back, for example to line graphics or a local camera up with a "
+				"remote feed that arrives late. The delay follows the input everywhere: Preview, "
+				"Program, layers, overlays and outputs.");
+	info->setWordWrap(true);
+	form->addRow(info);
+	auto *video = new QSpinBox();
+	video->setRange(0, InputDelay::kMaxVideoDelayMs);
+	video->setSingleStep(10);
+	video->setSuffix(" ms");
+	video->setValue(InputDelay::videoMs(in->source));
+	auto *frames = new QLabel();
+	auto *videoRow = new QHBoxLayout();
+	videoRow->addWidget(video, 1);
+	videoRow->addWidget(frames);
+	form->addRow("Picture delay", videoRow);
+	auto *audio = new QSpinBox();
+	audio->setRange(-950, InputDelay::kMaxAudioDelayMs);
+	audio->setSingleStep(10);
+	audio->setSuffix(" ms");
+	audio->setValue(InputDelay::audioMs(in->source));
+	form->addRow("Sound delay", audio);
+	auto *same = new QCheckBox("Sound follows the picture delay");
+	same->setChecked(audio->value() == video->value());
+	form->addRow(QString(), same);
+	auto *mem = new QLabel();
+	mem->setWordWrap(true);
+	form->addRow(mem);
+	const bool hasVideo = obs_source_get_output_flags(in->source) & OBS_SOURCE_VIDEO;
+	const bool hasAudio = obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO;
+	video->setEnabled(hasVideo);
+	auto refresh = [=]() {
+		if (same->isChecked())
+			audio->setValue(video->value());
+		audio->setEnabled(!same->isChecked());
+		frames->setText(QStringLiteral("= %1 frames").arg(InputDelay::msToFrames(video->value())));
+		const int mb = InputDelay::estimateMB(in->source, video->value());
+		mem->setText(!hasVideo ? QStringLiteral("This input has no picture.")
+			     : mb ? QStringLiteral("Holds about %1 MB of video memory.%2")
+					    .arg(mb)
+					    .arg(mb > 1024 ? QStringLiteral(" That is a lot: check your graphics card has room.")
+							   : QString())
+				  : QString());
+		if (!hasAudio)
+			audio->setEnabled(false);
+	};
+	QObject::connect(video, qOverload<int>(&QSpinBox::valueChanged), &d, refresh);
+	QObject::connect(same, &QCheckBox::toggled, &d, refresh);
+	refresh();
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+	form->addRow(buttons);
+	if (d.exec() != QDialog::Accepted)
+		return;
+	in = ENGINE->inputByKey(key); /* may have gone while the dialog was open */
+	if (!in)
+		return;
+	InputDelay::setVideoMs(in->source, video->value());
+	if (hasAudio)
+		InputDelay::setAudioMs(in->source, audio->value());
+}
 
 namespace {
 

@@ -3,6 +3,7 @@
  */
 #include "api-server.hpp"
 #include "engine.hpp"
+#include "input-delay.hpp"
 #include "audio-monitor.hpp"
 #include <QDir>
 #include "playlist.hpp"
@@ -552,7 +553,8 @@ QString ApiServer::stateXml()
 		x += QStringLiteral("<input key=\"%1\" number=\"%2\" type=\"%3\" title=\"%4\" shortTitle=\"%4\" "
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
 				    "volume=\"%10\" balance=\"%17\" solo=\"%14\" audiobusses=\"%13\" "
-				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\">")
+				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\" frameDelay=\"%18\" "
+				    "videoDelay=\"%19\" audioDelay=\"%20\">")
 			     .arg(in->key)
 			     .arg(i + 1)
 			     .arg(Calls::isCall(in) ? QStringLiteral("VideoCall") : inputTypeName(in))
@@ -569,7 +571,10 @@ QString ApiServer::stateXml()
 			     .arg(boolStr(AUDIOMON->isListening("input:" + in->key)))
 			     .arg(in->autoGain ? in->autoGainDb : 0.0f, 0, 'f', 1)
 			     .arg(boolStr(in->autoGain))
-			     .arg(obs_source_get_balance_value(in->source) * 2.0f - 1.0f, 0, 'f', 2);
+			     .arg(obs_source_get_balance_value(in->source) * 2.0f - 1.0f, 0, 'f', 2)
+			     .arg(InputDelay::msToFrames(InputDelay::videoMs(in->source)))
+			     .arg(InputDelay::videoMs(in->source))
+			     .arg(InputDelay::audioMs(in->source));
 		if (Calls::isCall(in)) {
 			/* vMix call attributes go before the closing '>' */
 			Calls::Info ci = Calls::info(in);

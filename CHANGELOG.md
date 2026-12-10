@@ -3,6 +3,20 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.2
+
+- **Delay for any input.** Right-click an input → **Delay…** to hold back its picture (up to 10 seconds) and its sound (up to 20 seconds). Use it, for example, to line graphics or local cameras up with a remote feed that arrives late.
+  - The delay applies everywhere the input appears: Preview, Program, layers, overlays, outputs and the multiview.
+  - **Sound follows the picture delay** keeps them in step, or set the sound separately.
+  - The dialog shows the delay in frames and how much video memory it uses.
+  - A replaced input keeps its delay.
+- New functions:
+  - `SetVideoDelay` (ms)
+  - `SetFrameDelay` (frames, the vMix name)
+  - `SetInputDelay` (picture and sound together, ms)
+  - `SetAudioDelay` (ms), now limited to OBS's range.
+- The API XML reports each input's `frameDelay`, so Companion's `input_…_framedelay` variable works. It also reports `videoDelay` and `audioDelay` in ms.
+
 ## 0.9.1
 
 - OBS hotkeys for Tallyfox (Cut, Transition 1–4 and the rest under Settings → Hotkeys) now work while the Tallyfox window or the monitor wall has focus, on every system. Before, macOS without Input Monitoring and Linux on Wayland never passed those keys to OBS when Tallyfox was the active window.

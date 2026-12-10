@@ -97,6 +97,8 @@ target_sources(
     src/api-server.hpp
     src/whip-sender.cpp
     src/program-source.cpp
+    src/input-delay.cpp
+    src/input-delay.hpp
     src/program-source.hpp
     src/whip-sender.hpp
     src/web-controller.hpp

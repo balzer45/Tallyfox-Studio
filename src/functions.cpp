@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include "engine.hpp"
+#include "input-delay.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
 #include "input-props.hpp"
@@ -920,9 +921,34 @@ void FunctionRegistry::registerAll()
 		Input *in = inputOrProgram(c);
 		if (!in)
 			return noInput(c);
-		obs_source_set_sync_offset(in->source, c.value.toLongLong() * 1000000LL);
+		InputDelay::setAudioMs(in->source, c.value.toInt());
 		return FunctionResult::success();
 	});
+	add("SetVideoDelay", A, "Delay Input's picture by Value ms (0 = off, up to 10000)", true, "ms",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    InputDelay::setVideoMs(in->source, c.value.toInt());
+		    return FunctionResult::success();
+	    });
+	add("SetFrameDelay", A, "Delay Input's picture by Value frames (vMix name; 0 = off)", true, "frames",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    InputDelay::setVideoMs(in->source, InputDelay::framesToMs(c.value.toInt()));
+		    return FunctionResult::success();
+	    });
+	add("SetInputDelay", A, "Delay Input's picture and sound together by Value ms (0 = off)", true, "ms",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    InputDelay::setVideoMs(in->source, c.value.toInt());
+		    InputDelay::setAudioMs(in->source, c.value.toInt());
+		    return FunctionResult::success();
+	    });
 
 	/* ---- headphones / monitoring ---- */
 	auto headphoneTarget = [](const FunctionCall &c, QString &target) -> bool {

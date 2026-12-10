@@ -14,6 +14,7 @@
  * overlays, giving a clean program feed for external outputs.
  */
 #include "engine.hpp"
+#include "input-delay.hpp"
 #include "program-source.hpp"
 #include "input-props.hpp"
 #include "playlist.hpp"
@@ -742,6 +743,7 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 	const bool muted = obs_source_muted(old);
 	const float balance = obs_source_get_balance_value(old);
 	const int64_t syncOffset = obs_source_get_sync_offset(old);
+	const int videoDelay = InputDelay::videoMs(old);
 	const obs_monitoring_type monitoring = obs_source_get_monitoring_type(old);
 	const bool autoGainWasOn = in->autoGain;
 
@@ -763,6 +765,8 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 
 	if (copyFilters)
 		obs_source_copy_filters(source, old);
+	if (InputDelay::videoMs(source) != videoDelay)
+		InputDelay::setVideoMs(source, videoDelay); /* the input's delay stays with the input */
 	in->source = source;
 	obs_source_set_name(source, in->title.toUtf8().constData());
 	in->mainItem = obs_scene_add(in->scene, source);
