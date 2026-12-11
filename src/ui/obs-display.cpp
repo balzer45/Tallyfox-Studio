@@ -450,6 +450,30 @@ void OMDisplay::resizeEvent(QResizeEvent *e)
 {
 	QWidget::resizeEvent(e);
 	createDisplay();
+	/* resizing the GPU surface is slow (on Windows a new swap chain each time): while a window
+	 * or splitter is dragged, do it at most every 50 ms, and once more at the final size */
+	if (!m_resizeTimer) {
+		m_resizeTimer = new QTimer(this);
+		m_resizeTimer->setSingleShot(true);
+		m_resizeTimer->setInterval(50);
+		connect(m_resizeTimer, &QTimer::timeout, this, [this]() {
+			if (m_resizePending) {
+				m_resizePending = false;
+				applySize();
+				m_resizeTimer->start();
+			}
+		});
+	}
+	if (m_resizeTimer->isActive()) {
+		m_resizePending = true;
+		return;
+	}
+	applySize();
+	m_resizeTimer->start();
+}
+
+void OMDisplay::applySize()
+{
 	if (obs_display_t *display = m_display.load()) {
 		QSize size = this->size() * devicePixelRatioF();
 		obs_display_resize(display, (uint32_t)size.width(), (uint32_t)size.height());

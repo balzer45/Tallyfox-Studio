@@ -73,5 +73,8 @@ private:
 	std::mutex m_mutex;
 	OBSSource m_source;
 	bool m_showing = false;
+	QTimer *m_resizeTimer = nullptr; /* resizes at most every 50 ms while dragging */
+	bool m_resizePending = false;
+	void applySize();
 	uint32_t m_bg = 0x26282d; /* around the picture; the picture area itself is black */
 };

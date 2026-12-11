@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.8
+
+- **Smoother resizing, especially on Windows.** Dragging the window edge or the dividers
+  resized every Preview, Output and thumbnail picture surface on each mouse move, which is slow
+  on Windows and made resizing lag and flicker. Each picture now resizes at most every 50 ms
+  while you drag, and once more at the exact size when you stop.
+
 ## 0.15.7
 
 - **The grey around Preview and Output now really shows on Macs.** 0.15.6 drew it, but Apple
