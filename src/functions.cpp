@@ -8,6 +8,7 @@
 #include "engine.hpp"
 #include "input-delay.hpp"
 #include "title-source.hpp"
+#include "data-sources.hpp"
 #include "activity-log.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
@@ -1347,6 +1348,45 @@ void FunctionRegistry::registerAll()
 			return FunctionResult::success();
 		});
 	};
+	/* data sources, vMix style: Value=Name[,Table][,Row] (row from 0) */
+	auto dsFn = [this, S](const char *name, const char *desc, int mode) {
+		add(name, S, desc, false, "Name,Table,Row", [mode](const FunctionCall &c) {
+			const QStringList p = c.value.split(',');
+			DataSource *ds = DATASOURCES->byName(p.value(0).trimmed());
+			if (!ds)
+				return FunctionResult::fail("No data source named " + p.value(0).trimmed());
+			switch (mode) {
+			case 0: {
+				bool ok = false;
+				const int row = p.value(p.size() >= 3 ? 2 : 1).trimmed().toInt(&ok);
+				if (!ok)
+					return FunctionResult::fail("Value needs a row number: Name,Table,Row");
+				DATASOURCES->selectRow(ds, row);
+				break;
+			}
+			case 1: DATASOURCES->nextRow(ds, 1); break;
+			case 2: DATASOURCES->nextRow(ds, -1); break;
+			case 3: DATASOURCES->setAutoNext(ds, true); break;
+			case 4: DATASOURCES->setAutoNext(ds, false); break;
+			case 5: DATASOURCES->setAutoNext(ds, !ds->autoNext); break;
+			case 6:
+				ds->lastData.clear();
+				DATASOURCES->reload(ds);
+				break;
+			}
+			return FunctionResult::success();
+		});
+	};
+	dsFn("DataSourceSelectRow", "Select a data source row: Value=Name,Table,Row (row from 0)", 0);
+	dsFn("DataSourceNextRow", "Next row of a data source: Value=Name,Table", 1);
+	dsFn("DataSourcePreviousRow", "Previous row of a data source: Value=Name,Table", 2);
+	dsFn("DataSourceAutoNextOn", "Step through the rows automatically: Value=Name,Table", 3);
+	dsFn("DataSourceAutoNextOff", "Stop stepping through the rows: Value=Name,Table", 4);
+	dsFn("DataSourceAutoNextOnOff", "Toggle stepping through the rows: Value=Name,Table", 5);
+	dsFn("DataSourcePlay", "Step through the rows automatically: Value=Name,Table", 3);
+	dsFn("DataSourcePause", "Stop stepping through the rows: Value=Name,Table", 4);
+	dsFn("DataSourcePlayPause", "Toggle stepping through the rows: Value=Name,Table", 5);
+	dsFn("DataSourceReload", "Read a data source again now: Value=Name", 6);
 	countdownFn("StartCountdown", "Start a title's countdown", TitleSource::Countdown::Start, "");
 	countdownFn("StopCountdown", "Stop a title's countdown and reset it", TitleSource::Countdown::Stop, "");
 	countdownFn("PauseCountdown", "Pause or resume a title's countdown", TitleSource::Countdown::Pause, "");

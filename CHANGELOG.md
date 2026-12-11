@@ -3,6 +3,21 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.11.0
+
+- **Data Sources** (Automation → Data Sources…, Ctrl+Shift+S). Fill titles from:
+  - Excel files (.xlsx; pick the sheet)
+  - CSV and tab-separated files
+  - Google Sheets (paste the sheet's link; share it as "anyone with the link can view")
+  - JSON (optionally a path such as `data.items`)
+  - XML or RSS feeds
+  - text files, one row per line
+
+  Files can be on disk or on the web. Local files reload the moment they are saved; web sources reload on a timer.
+- Bind any column to a title field, or to a text, image or browser input. Click a row to put it on air, step with Previous and Next, or turn on Auto next every few seconds. A column that is missing leaves its field alone.
+- vMix data source functions: `DataSourceSelectRow`, `DataSourceNextRow`, `DataSourcePreviousRow`, `DataSourceAutoNextOn`, `DataSourceAutoNextOff`, `DataSourceAutoNextOnOff`, `DataSourcePlay`, `DataSourcePause` and `DataSourcePlayPause`, all with `Value=Name,Table,Row`. There is also `DataSourceReload`.
+- Fixed: designed titles no longer leak a little memory each when OBS quits.
+
 ## 0.10.0
 
 - **Title designer (GT-style titles).** Add Input → **Title (designer)** starts from a template: lower third, one-line lower third, full-screen title, scoreboard, ticker, clock or countdown. The **Title Designer** then opens, and you can open it again later from the input's right-click menu with **Edit Title…**.

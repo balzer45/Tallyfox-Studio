@@ -58,6 +58,8 @@ public:
 	const QVector<Entry> &entries() const { return m_entries; }
 	const Entry *find(const QString &name) const;
 	QByteArray read(const Entry &e, qint64 maxSize = 64 * 1024 * 1024);
+	/* like read(), also for deflated entries (spreadsheets and other ordinary zips) */
+	QByteArray readAny(const Entry &e, qint64 maxSize = 64 * 1024 * 1024);
 	bool extract(const Entry &e, const QString &destPath, const ZipProgress &progress = {});
 	quint64 totalSize() const;
 	QString error() const { return m_error; }

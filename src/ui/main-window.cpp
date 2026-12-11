@@ -75,6 +75,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QTimer>
 #include <cmath>
 #include "title-editor.hpp"
+#include "data-sources-dialog.hpp"
 #include "../title-source.hpp"
 
 static const char *kStyle = R"CSS(
@@ -1720,6 +1721,7 @@ void OpenMixWindow::buildMenus()
 	QMenu *tools = menuBar()->addMenu("&Automation");
 	tools->addAction("Triggers…", QKeySequence("Ctrl+T"), this, &OpenMixWindow::showTriggers);
 	tools->addAction("Shortcuts…", QKeySequence("Ctrl+K"), this, &OpenMixWindow::showShortcuts);
+	tools->addAction("Data Sources…", QKeySequence("Ctrl+Shift+S"), this, [this]() { DataSourcesDialog::open(this); });
 	tools->addAction("Function Reference…", this, &OpenMixWindow::showFunctionReference);
 
 	QMenu *settings = menuBar()->addMenu("&Settings");

@@ -1,4 +1,5 @@
 #include "zip-store.hpp"
+#include "inflate.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -454,6 +455,25 @@ QByteArray ZipReader::read(const Entry &e, qint64 maxSize)
 	QByteArray data = m_file.read((qint64)e.size);
 	if ((quint64)data.size() != e.size || crcUpdate(0, data.constData(), data.size()) != e.crc) {
 		m_error = QStringLiteral("%1 is damaged in the bundle.").arg(e.name);
+		return {};
+	}
+	return data;
+}
+
+QByteArray ZipReader::readAny(const Entry &e, qint64 maxSize)
+{
+	if (e.method == 0)
+		return read(e, maxSize);
+	quint64 off = 0;
+	if ((e.flags & 1) || e.method != 8 || (qint64)e.size > maxSize || (qint64)e.compressedSize > maxSize ||
+	    !dataOffset(e, off) || !m_file.seek((qint64)off))
+		return {};
+	const QByteArray packed = m_file.read((qint64)e.compressedSize);
+	if ((quint64)packed.size() != e.compressedSize)
+		return {};
+	QByteArray data = Inflate::raw(packed, (qint64)e.size, maxSize);
+	if ((quint64)data.size() != e.size || crcUpdate(0, data.constData(), data.size()) != e.crc) {
+		m_error = QStringLiteral("%1 could not be unpacked.").arg(e.name);
 		return {};
 	}
 	return data;

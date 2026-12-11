@@ -101,6 +101,12 @@ target_sources(
     src/activity-log.hpp
     src/input-delay.cpp
     src/title-doc.cpp
+    src/data-sources.cpp
+    src/data-sources.hpp
+    src/inflate.cpp
+    src/inflate.hpp
+    src/ui/data-sources-dialog.cpp
+    src/ui/data-sources-dialog.hpp
     src/title-doc.hpp
     src/title-source.cpp
     src/title-source.hpp
