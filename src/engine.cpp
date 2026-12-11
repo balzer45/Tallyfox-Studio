@@ -611,6 +611,105 @@ static void mediaStartedSignal(void *data, calldata_t *cd)
 		Qt::QueuedConnection);
 }
 
+/* A video file set to restart when it goes live is stopped by OBS when it goes off air, and its
+ * picture cleared; the decoder can still hand over one last frame after that, so the input then
+ * sat on an old frame (or black) and the next take showed it for a frame or two before the
+ * restart arrived. OBS keeps the file's first frame decoded for exactly this moment: show it once
+ * the input is off air (and after loading), so Preview and the take both start on frame one. */
+static void mediaDeactivatedSignal(void *data, calldata_t *)
+{
+	auto *in = static_cast<Input *>(data);
+	QMetaObject::invokeMethod(
+		ENGINE,
+		[key = in->key]() {
+			QTimer::singleShot(200, ENGINE, [key]() { ENGINE->showFirstFrame(key); });
+		},
+		Qt::QueuedConnection);
+}
+
+void OpenMixEngine::showFirstFrame(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (!in || obs_source_active(in->source))
+		return;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	if (!obs_data_get_bool(s, "is_local_file") || !obs_data_get_bool(s, "restart_on_activate") ||
+	    !(obs_data_get_bool(s, "clear_on_media_end") || obs_data_get_bool(s, "looping")))
+		return; /* OBS only keeps the first frame with one of those two on */
+	obs_media_state st = obs_source_media_get_state(in->source);
+	if (st == OBS_MEDIA_STATE_PLAYING || st == OBS_MEDIA_STATE_PAUSED)
+		return; /* someone is playing it off air */
+	obs_source_show_preloaded_video(in->source);
+}
+
+struct MediaCollect {
+	std::vector<obs_source_t *> *out;
+	int depth;
+};
+
+static void collectMedia(obs_source_t *src, std::vector<obs_source_t *> &out, int depth)
+{
+	if (!src || depth > 4)
+		return;
+	if (obs_scene_t *scene = obs_scene_from_source(src)) {
+		MediaCollect c{&out, depth + 1};
+		obs_scene_enum_items(
+			scene,
+			[](obs_scene_t *, obs_sceneitem_t *item, void *p) {
+				auto *c = static_cast<MediaCollect *>(p);
+				if (obs_sceneitem_visible(item))
+					collectMedia(obs_sceneitem_get_source(item), *c->out, c->depth);
+				return true;
+			},
+			&c);
+		return;
+	}
+	if (strcmp(obs_source_get_unversioned_id(src), "ffmpeg_source") == 0)
+		out.push_back(src);
+}
+
+/* OBS restarts such a clip only once the take has made it live, so the first frames of the take
+ * showed whatever the clip had on screen before: where it was rolling in Preview, or an old frame.
+ * Put frame one up first. OBS keeps that frame decoded while the clip is stopped; a clip that is
+ * rolling (or was scrubbed) is stopped so OBS decodes frame one again, and the take waits for it. */
+bool OpenMixEngine::cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake)
+{
+	if (m_cuePending && retake)
+		return true; /* the take already waiting will happen; don't stack another */
+	std::vector<obs_source_t *> media;
+	collectMedia(dest, media, 0);
+	bool wait = false;
+	for (obs_source_t *src : media) {
+		if (obs_source_active(src))
+			continue; /* already live: OBS will not restart it */
+		OBSDataAutoRelease s = obs_source_get_settings(src);
+		if (!obs_data_get_bool(s, "is_local_file") || !obs_data_get_bool(s, "restart_on_activate"))
+			continue;
+		obs_media_state st = obs_source_media_get_state(src);
+		bool rolling = st == OBS_MEDIA_STATE_PLAYING || st == OBS_MEDIA_STATE_PAUSED;
+		if (rolling && retake && !m_cueRetake) {
+			obs_source_media_stop(src);
+			wait = true;
+			continue;
+		}
+		if (rolling)
+			obs_source_media_play_pause(src, true); /* no more frames from the Preview roll */
+		obs_source_output_video(src, nullptr);          /* drop frames already queued */
+		if (obs_data_get_bool(s, "clear_on_media_end") || obs_data_get_bool(s, "looping"))
+			obs_source_show_preloaded_video(src); /* frame one */
+	}
+	if (!wait)
+		return false;
+	m_cuePending = true;
+	QTimer::singleShot(60, this, [this, retake]() {
+		m_cuePending = false;
+		m_cueRetake = true;
+		retake();
+		m_cueRetake = false;
+	});
+	return true;
+}
+
 void OpenMixEngine::attachInputRuntime(Input *in)
 {
 	uint32_t flags = obs_source_get_output_flags(in->source);
@@ -622,6 +721,10 @@ void OpenMixEngine::attachInputRuntime(Input *in)
 	signal_handler_t *sh = obs_source_get_signal_handler(in->source);
 	in->mediaEndedSignal.Connect(sh, "media_ended", mediaEndedSignal, this);
 	in->mediaStartedSignal.Connect(sh, "media_started", mediaStartedSignal, this);
+	if (strcmp(obs_source_get_unversioned_id(in->source), "ffmpeg_source") == 0) {
+		in->deactivateSignal.Connect(sh, "deactivate", mediaDeactivatedSignal, in);
+		QTimer::singleShot(500, this, [this, key = in->key]() { showFirstFrame(key); });
+	}
 
 	in->busItem = obs_scene_add(m_audioBus, in->source);
 	obs_sceneitem_set_visible(in->busItem, false);
@@ -633,6 +736,7 @@ void OpenMixEngine::detachInputRuntime(Input *in)
 	AutoGain::release(in);
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
+	in->deactivateSignal.Disconnect();
 	if (in->volmeter) {
 		obs_volmeter_remove_callback(in->volmeter, volmeterCallback, in->levels.get());
 		obs_volmeter_detach_source(in->volmeter);
@@ -753,6 +857,7 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 		AutoGain::setEnabled(in, false); /* takes its filter off the old source */
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
+	in->deactivateSignal.Disconnect();
 	if (in->volmeter) {
 		obs_volmeter_remove_callback(in->volmeter, volmeterCallback, in->levels.get());
 		obs_volmeter_detach_source(in->volmeter);
@@ -1081,6 +1186,8 @@ void OpenMixEngine::cut()
 	Input *pv = inputByKey(m_previewKey);
 	if (!pv || m_previewKey == m_programKey)
 		return;
+	if (cueMediaForTake(pv->sceneSource(), [this]() { cut(); }))
+		return;
 	obs_transition_set(m_transitions[m_activeSlot].source, pv->sceneSource());
 	swapAfterTransition(pv->key);
 }
@@ -1090,6 +1197,8 @@ void OpenMixEngine::cutDirect(const QString &key)
 	if (m_tbarActive)
 		return;
 	Input *in = inputByKey(key);
+	if (in && key != m_programKey && cueMediaForTake(in->sceneSource(), [this, key]() { cutDirect(key); }))
+		return;
 	obs_source_t *dest = in ? in->sceneSource() : obs_scene_get_source(m_empty);
 	obs_transition_set(m_transitions[m_activeSlot].source, dest);
 	QString old = m_programKey;
@@ -1107,6 +1216,8 @@ void OpenMixEngine::transition(int button)
 		return;
 	Input *pv = inputByKey(m_previewKey);
 	if (!pv || m_previewKey == m_programKey)
+		return;
+	if (cueMediaForTake(pv->sceneSource(), [this, button]() { transition(button); }))
 		return;
 	TransitionSlot &t = m_transitions[button];
 	startTransition(button, t.type, t.durationMs, pv->sceneSource());
@@ -1129,6 +1240,10 @@ void OpenMixEngine::transitionWith(const QString &type, int durationMs, obs_data
 				slot = i;
 	if (settings && slot == m_activeSlot && isTransitioning())
 		return; /* do not restyle a transition that is running */
+	if (cueMediaForTake(pv->sceneSource(), [this, type, durationMs, keep = OBSData(settings)]() {
+		    transitionWith(type, durationMs, keep);
+	    }))
+		return;
 	if (settings) {
 		TransitionSlot &adhoc = m_transitions[kTransitionButtons];
 		if (adhoc.type != type) {
@@ -1181,6 +1296,7 @@ void OpenMixEngine::setTBar(double position)
 			obs_transition_set(t.source, progSrc);
 			showTransitionSlot(0);
 		}
+		cueMediaForTake(pv->sceneSource()); /* a T-bar move can't wait: best effort */
 		obs_transition_set_manual_torque(t.source, 8.0f, 0.05f);
 		obs_transition_start(t.source, OBS_TRANSITION_MODE_MANUAL, 0, pv->sceneSource());
 		m_tbarActive = true;
@@ -1343,6 +1459,9 @@ void OpenMixEngine::overlayIn(int ch, const QString &key)
 		return;
 	Input *in = inputByKey(key);
 	if (!in)
+		return;
+	if (m_overlays[ch].inputKey != key &&
+	    cueMediaForTake(in->sceneSource(), [this, ch, key]() { overlayIn(ch, key); }))
 		return;
 	/* an input can only live on one overlay channel at a time */
 	for (int other = 0; other < m_overlayCount; other++) {
@@ -1681,8 +1800,14 @@ void OpenMixEngine::masterAudioCallback(void *param, size_t, struct audio_data *
 
 void OpenMixEngine::mediaPlay(const QString &key)
 {
-	if (Input *in = inputByKey(key))
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	obs_media_state s = obs_source_media_get_state(in->source);
+	if (s == OBS_MEDIA_STATE_PLAYING || s == OBS_MEDIA_STATE_PAUSED)
 		obs_source_media_play_pause(in->source, false);
+	else
+		obs_source_media_restart(in->source); /* stopped or ended: pausing back in does nothing */
 }
 
 void OpenMixEngine::mediaPause(const QString &key)

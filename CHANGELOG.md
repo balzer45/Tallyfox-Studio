@@ -3,6 +3,20 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.4
+
+- **Clips set to restart when live now start cleanly on frame one.** Taking a video to Program
+  (Cut, any transition, Quick Play, T-bar, overlay channel) used to show a frame or two of
+  whatever the clip last had on screen, or black, before it restarted. Tallyfox now puts the
+  clip back on its first frame just before the take. You can still roll or scrub a clip in
+  Preview: when you take it, it restarts from the top with nothing of the Preview playback on air
+  (that take waits about 60 ms while the clip re-cues; a T-bar move can't wait, so it starts at once).
+- A restart-when-live clip that has gone off air now shows its first frame in Preview and the
+  multiview instead of an old frame or black.
+- The **Play** function (API, Companion, shortcuts, triggers) now starts a stopped or finished
+  clip, like the play button does; before, it did nothing until the clip had been played once.
+- The plugin description and help text no longer describe Tallyfox as "vMix-style".
+
 ## 0.15.3
 
 - An empty Preview or Program now shows a black box in the project's shape, framed in grey. Input thumbnails do the same.

@@ -11,6 +11,7 @@
 
 #include <obs.hpp>
 #include <QObject>
+#include <functional>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -67,6 +68,7 @@ struct Input {
 	std::shared_ptr<AudioLevels> levels = std::make_shared<AudioLevels>();
 	OBSSignal mediaEndedSignal;
 	OBSSignal mediaStartedSignal;
+	OBSSignal deactivateSignal; /* video files: show frame one again once off air */
 	/* automatic gain (auto-gain.cpp) */
 	bool autoGain = false;
 	float autoGainDb = 0.0f;         /* the gain applied now */
@@ -223,6 +225,11 @@ public:
 	void mediaPause(const QString &key);
 	void mediaPlayPause(const QString &key);
 	void mediaRestart(const QString &key);
+	void showFirstFrame(const QString &key);
+	/* before a take: video files that restart when they go live are put back on frame one.
+	 * A clip rolled or scrubbed in Preview needs a moment to re-cue: then the take is run
+	 * again by `retake` ~60 ms later and this returns true (the caller stops there). */
+	bool cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake = {});
 	void mediaStop(const QString &key);
 	void mediaSetLoop(const QString &key, bool loop);
 	void mediaSeek(const QString &key, int64_t ms);
@@ -308,6 +315,8 @@ private:
 	bool m_initialized = false;
 	std::vector<std::unique_ptr<Input>> m_inputs;
 	QString m_previewKey, m_programKey;
+	bool m_cueRetake = false;  /* running a take that already waited for its clips */
+	bool m_cuePending = false; /* a take is waiting for its clips: further takes are ignored */
 
 	OBSScene m_master;    /* public "Tallyfox Program" scene */
 	OBSScene m_clean;     /* program without overlays */
