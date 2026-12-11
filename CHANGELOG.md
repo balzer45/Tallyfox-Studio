@@ -15,7 +15,7 @@ window (Help → Check for Updates… → Show Details…).
   multiview instead of an old frame or black.
 - The **Play** function (API, Companion, shortcuts, triggers) now starts a stopped or finished
   clip, like the play button does; before, it did nothing until the clip had been played once.
-- The plugin description and help text no longer describe Tallyfox as "vMix-style".
+- Reworded the plugin description and help text.
 
 ## 0.15.3
 
@@ -40,7 +40,7 @@ window (Help → Check for Updates… → Show Details…).
   - Right-click the Mix input and choose Mix Controls…. Click an input to put it on the mix's Preview, double-click to take it straight to Program, then Cut or Transition (Fade, Merge, Slide, Wipe or Dip to colour, any duration).
   - Send a Mix to any output (NDI, SRT, a recording, an HDMI screen…), show it in a multiview box, or use it inside the main mix like any other input.
   - Add as many mixes as you need. Each keeps its Preview and Program when the project is saved.
-  - Shortcuts, triggers, Companion and the API: add Mix=1 (the first extra mix), Mix=2 and so on to Cut, CutDirect, Fade, Merge, Wipe, Slide, PreviewInput and ActiveInput, like vMix.
+  - Shortcuts, triggers, Companion and the API: add Mix=1 (the first extra mix), Mix=2 and so on to Cut, CutDirect, Fade, Merge, Wipe, Slide, PreviewInput and ActiveInput.
   - Mixes are video only. Audio stays on the main mixer.
 
 ## 0.14.0
@@ -81,7 +81,7 @@ window (Help → Check for Updates… → Show Details…).
 
   Files can be on disk or on the web. Local files reload the moment they are saved; web sources reload on a timer.
 - Bind any column to a title field, or to a text, image or browser input. Click a row to put it on air, step with Previous and Next, or turn on Auto next every few seconds. A column that is missing leaves its field alone.
-- vMix data source functions: `DataSourceSelectRow`, `DataSourceNextRow`, `DataSourcePreviousRow`, `DataSourceAutoNextOn`, `DataSourceAutoNextOff`, `DataSourceAutoNextOnOff`, `DataSourcePlay`, `DataSourcePause` and `DataSourcePlayPause`, all with `Value=Name,Table,Row`. There is also `DataSourceReload`.
+- Data source functions: `DataSourceSelectRow`, `DataSourceNextRow`, `DataSourcePreviousRow`, `DataSourceAutoNextOn`, `DataSourceAutoNextOff`, `DataSourceAutoNextOnOff`, `DataSourcePlay`, `DataSourcePause` and `DataSourcePlayPause`, all with `Value=Name,Table,Row`. There is also `DataSourceReload`.
 
 ## 0.10.0
 
@@ -91,7 +91,7 @@ window (Help → Check for Updates… → Show Details…).
   - Each element has its own in and out animation (fade, slide from any side, wipe or zoom), with a length and a start delay.
   - Drag and resize elements on the canvas. Save and open designs as `.tftitle` files.
 - Titles play their in animation when they go live. When an overlay channel takes a title off, it plays its out animation first.
-- vMix-style title functions:
+- Title functions:
   - Set fields with `SetText`, `SetImage` and `SetTextColour`, using `SelectedName` (`Headline.Text`) or `SelectedIndex`.
   - Show and hide fields with `SetTextVisibleOn/Off/Toggle` and `SetImageVisibleOn/Off/Toggle`.
   - Play animations with `TitleBeginAnimation` (`TransitionIn` / `TransitionOut`).
@@ -154,7 +154,7 @@ window (Help → Check for Updates… → Show Details…).
   - A replaced input keeps its delay.
 - New functions:
   - `SetVideoDelay` (ms)
-  - `SetFrameDelay` (frames, the vMix name)
+  - `SetFrameDelay` (frames)
   - `SetInputDelay` (picture and sound together, ms)
   - `SetAudioDelay` (ms), now limited to OBS's range.
 - The API XML reports each input's `frameDelay`, so Companion's `input_…_framedelay` variable works. It also reports `videoDelay` and `audioDelay` in ms.
@@ -164,7 +164,7 @@ window (Help → Check for Updates… → Show Details…).
 - OBS hotkeys for Tallyfox (Cut, Transition 1–4 and the rest under Settings → Hotkeys) now work while the Tallyfox window or the monitor wall has focus, on every system. Before, macOS without Input Monitoring and Linux on Wayland never passed those keys to OBS when Tallyfox was the active window.
 - A key bound both as a Tallyfox shortcut (Settings → Shortcuts) and as an OBS hotkey now runs its action once. Before, it ran twice, so a Cut cut and then cut straight back.
 - Hotkeys are ignored while you type in a text field.
-- Bitfocus Companion's vMix variables now pick up more of Tallyfox's state:
+- Bitfocus Companion's variables now pick up more of Tallyfox's state:
   - each input's balance (it always read 0);
   - each input's zoom and pan;
   - each layer's position, size and crop;
@@ -400,7 +400,7 @@ window (Help → Check for Updates… → Show Details…).
 ### New
 - **Drag inputs to reorder them.** Grab an input's picture or name in the input bar and drop it
   where it should go; a blue line shows where it will land, and the bar scrolls when you drag
-  near its edge. Input numbers follow the new order, so the vMix API, Companion and shortcuts
+  near its edge. Input numbers follow the new order, so the API, Companion and shortcuts
   use it straight away.
 - **Drop files on the window to add inputs.** Tallyfox recognises each file and makes the right
   kind of input:
@@ -415,7 +415,7 @@ window (Help → Check for Updates… → Show Details…).
   Files with an unusual extension are recognised by their content. Drop them on the input bar
   to put them at that spot, or anywhere else to add them at the end. Anything that can't be
   added is listed with the reason.
-- `AddInput` takes vMix-style files too: `Video|<file>`, `Image|<file>`, `Audio|<file>`,
+- `AddInput` takes files too: `Video|<file>`, `Image|<file>`, `Audio|<file>`,
   `Photos|<folder>` or `File|<file or folder>`.
 - The update window shows the new version's patch notes (Show Details…).
 
