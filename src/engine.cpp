@@ -848,6 +848,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	}
 	dup->loop = in->loop;
 	dup->audioAlwaysOn = in->audioAlwaysOn;
+	dup->overlayAudio = in->overlayAudio;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
 	setAudioBuses(dup->key, in->audioBuses);
@@ -1350,6 +1351,8 @@ void OpenMixEngine::overlayIn(int ch, const QString &key)
 	QString previous = o.inputKey;
 	o.inputKey = key;
 	o.lastInputKey = key;
+	/* the channel carries the input's audio only if the input allows it */
+	obs_source_set_volume(o.source, in->overlayAudio ? 1.0f : 0.0f);
 	if (o.durationMs <= 0 || o.type == "cut_transition")
 		obs_transition_set(o.source, in->sceneSource());
 	else
@@ -1449,7 +1452,7 @@ void OpenMixEngine::refreshAudioBus()
 	for (auto &in : m_inputs) {
 		if (!in->busItem)
 			continue;
-		bool live = (in->key == m_programKey) || isOnOverlay(in->key);
+		bool live = (in->key == m_programKey) || (in->overlayAudio && isOnOverlay(in->key));
 		bool want = in->audioAlwaysOn && !live;
 		if (obs_sceneitem_visible(in->busItem) != want)
 			obs_sceneitem_set_visible(in->busItem, want);
@@ -1507,6 +1510,20 @@ void OpenMixEngine::setAudioBus(const QString &key, int bus, bool on)
 	if (!in || bus < 0 || bus >= kAudioBuses)
 		return;
 	setAudioBuses(key, on ? (in->audioBuses | (1u << bus)) : (in->audioBuses & ~(1u << bus)));
+}
+
+void OpenMixEngine::setOverlayAudio(const QString &key, bool on)
+{
+	Input *in = inputByKey(key);
+	if (!in || in->overlayAudio == on)
+		return;
+	in->overlayAudio = on;
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		if (m_overlays[ch].inputKey == key && m_overlays[ch].source)
+			obs_source_set_volume(m_overlays[ch].source, on ? 1.0f : 0.0f);
+	refreshAudioBus();
+	emit inputUpdated(key);
+	emit tallyChanged(); /* audio gates (taps, mix-minus) follow isAudible */
 }
 
 void OpenMixEngine::setAudioAlwaysOn(const QString &key, bool on)
@@ -1734,7 +1751,13 @@ bool OpenMixEngine::isAudible(const QString &key) const
 		return false;
 	if (in->audioAlwaysOn)
 		return true;
-	auto live = [this](const QString &k) { return k == m_programKey || isOnOverlay(k); };
+	/* on an overlay channel only an input that lets its audio follow there is heard */
+	auto live = [this](const QString &k) {
+		if (k == m_programKey)
+			return true;
+		Input *i = inputByKey(k);
+		return i && i->overlayAudio && isOnOverlay(k);
+	};
 	if (live(key))
 		return true;
 	for (auto &other : m_inputs) /* a layer of something live is heard too */
@@ -1920,6 +1943,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_string(o, "key", in->key.toUtf8().constData());
 		obs_data_set_string(o, "title", in->title.toUtf8().constData());
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
+		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "audio_buses", in->audioBuses);
 		obs_data_set_bool(o, "loop", in->loop);
@@ -2027,6 +2051,7 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 		keyMap.insert(savedKey, key);
 		added << key;
 		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
+		in->overlayAudio = obs_data_get_bool(o, "overlay_audio");
 		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
 					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
 					 : 1u;

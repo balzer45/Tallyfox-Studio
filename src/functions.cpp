@@ -933,6 +933,18 @@ void FunctionRegistry::registerAll()
 		InputDelay::setAudioMs(in->source, c.value.toInt());
 		return FunctionResult::success();
 	});
+	add("OverlayAudio", A, "Input's audio on overlay channels. Value = on, off or toggle (empty = toggle)", true,
+	    "on|off|toggle", [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    const QString v = c.value.trimmed().toLower();
+		    const bool on = v == "on" || v == "1" || v == "true" ? true
+				    : v == "off" || v == "0" || v == "false" ? false
+									      : !in->overlayAudio;
+		    ENGINE->setOverlayAudio(in->key, on);
+		    return FunctionResult::success();
+	    });
 	add("SetVideoDelay", A, "Delay Input's picture by Value ms (0 = off, up to 10000)", true, "ms",
 	    [](const FunctionCall &c) {
 		    Input *in = inputOrProgram(c);

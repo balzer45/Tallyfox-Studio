@@ -59,6 +59,7 @@ struct Input {
 	obs_sceneitem_t *busItem = nullptr; /* item in the audio bus scene */
 	InputLayer layers[kMaxLayers];
 	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
+	bool overlayAudio = false;  /* heard when on an overlay channel (layers of Program are always heard) */
 	uint32_t audioBuses = 1u;   /* bit 0 = Master, bit 1..5 = buses A..E */
 	bool loop = false;
 	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
@@ -232,6 +233,7 @@ public:
 	/* the input's audio is going out right now: not muted, and always on or live (program,
 	 * an overlay, or a layer of either) */
 	bool isAudible(const QString &key) const;
+	void setOverlayAudio(const QString &key, bool on);
 
 	/* sources used by external outputs & multiview */
 	obs_source_t *masterSource() const { return obs_scene_get_source(m_master); }

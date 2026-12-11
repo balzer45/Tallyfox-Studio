@@ -554,7 +554,7 @@ QString ApiServer::stateXml()
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
 				    "volume=\"%10\" balance=\"%17\" solo=\"%14\" audiobusses=\"%13\" "
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\" frameDelay=\"%18\" "
-				    "videoDelay=\"%19\" audioDelay=\"%20\">")
+				    "videoDelay=\"%19\" audioDelay=\"%20\" overlayAudio=\"%21\">")
 			     .arg(in->key)
 			     .arg(i + 1)
 			     .arg(Calls::isCall(in) ? QStringLiteral("VideoCall") : inputTypeName(in))
@@ -574,7 +574,8 @@ QString ApiServer::stateXml()
 			     .arg(obs_source_get_balance_value(in->source) * 2.0f - 1.0f, 0, 'f', 2)
 			     .arg(InputDelay::msToFrames(InputDelay::videoMs(in->source)))
 			     .arg(InputDelay::videoMs(in->source))
-			     .arg(InputDelay::audioMs(in->source));
+			     .arg(InputDelay::audioMs(in->source))
+			     .arg(boolStr(in->overlayAudio));
 		if (Calls::isCall(in)) {
 			/* vMix call attributes go before the closing '>' */
 			Calls::Info ci = Calls::info(in);

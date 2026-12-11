@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.6
+
+- **Overlay audio is now a per-input choice, off by default.** An input put on an overlay channel shows but isn't heard, unless its Input Settings → **Audio follows on overlays** box is ticked. On Program, and as a layer of what's on Program, an input is heard as before.
+  - "Audio always on" inputs are still heard through the audio bus while they're on an overlay.
+  - The new `OverlayAudio` function (Value = on, off or toggle) sets this from Companion or the API, and the XML reports `overlayAudio` for each input.
+  - **Existing projects:** inputs that were heard on overlays before are now silent there until the box is ticked.
+
 ## 0.9.5
 
 - Fixed the stuck-click problem on macOS for real: buttons greyed when clicked but did nothing (Cut, overlays, everything) until the window was reopened or you right-clicked somewhere. Debug Mode found the cause. macOS sometimes loses the release of a right click, often from a right-click menu, so Qt kept believing the right button was held. While it believed that, every left click's release went astray. Now, when a click arrives while Qt thinks another button is held, Tallyfox asks the system. If that button is actually up, Tallyfox releases it, gives macOS the missing button-up, and passes the click on as normal. The log says "Qt still thought the right mouse button was held" when this happens. This only runs when a click arrives and costs nothing otherwise.

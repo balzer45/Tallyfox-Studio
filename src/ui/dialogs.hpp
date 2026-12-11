@@ -94,6 +94,7 @@ private:
 	QString m_key;
 	QLineEdit *m_title;
 	QCheckBox *m_alwaysOn;
+	QCheckBox *m_overlayAudio;
 	QDoubleSpinBox *m_zoom, *m_panX, *m_panY;
 	/* layers page */
 	QListWidget *m_layerList = nullptr;

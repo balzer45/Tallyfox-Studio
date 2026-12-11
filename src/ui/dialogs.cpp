@@ -750,6 +750,12 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, in
 	m_alwaysOn->setChecked(in && in->audioAlwaysOn);
 	connect(m_alwaysOn, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setAudioAlwaysOn(m_key, on); });
 	gl->addRow("Audio", m_alwaysOn);
+	m_overlayAudio = new QCheckBox("Audio follows on overlays (on Program and as a layer it is always heard)", gen);
+	m_overlayAudio->setToolTip("Off: put on an overlay channel, this input shows but is not heard. "
+				   "On: its audio comes with it, like on Program.");
+	m_overlayAudio->setChecked(in && in->overlayAudio);
+	connect(m_overlayAudio, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setOverlayAudio(m_key, on); });
+	gl->addRow(QString(), m_overlayAudio);
 	{
 		std::vector<QCheckBox *> checks;
 		QWidget *w = makeBusChecks(gen, in ? in->audioBuses : 1u, checks);
