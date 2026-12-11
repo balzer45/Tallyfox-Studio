@@ -150,6 +150,7 @@ private:
 	QLabel *m_peak;           /* peak readout (red when it clips) */
 	QLabel *m_faderDb;        /* the fader's level in dB */
 	int m_readoutTick = 0;
+	bool m_compact = false;
 	QWidget *m_mediaRow;      /* media inputs: play/pause, restart, time */
 	QPushButton *m_play;
 	QLabel *m_time;
@@ -159,6 +160,7 @@ public:
 	void refreshListen();
 	void refreshMedia();
 	void refreshFx();
+	void setStripWidth(int w); /* the mixer fits the strips to its width */
 };
 
 /* fullscreen / windowed output of any feed (multiview, program...) */
@@ -188,6 +190,11 @@ public:
 	void refreshTransitions();
 	void refreshStatus();
 	void openProjector(const QString &feed, int screen);
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *ev) override;
+
+public:
 
 public slots:
 	void showAddInput();
@@ -257,6 +264,14 @@ private:
 	QSlider *m_busFader[kAudioBuses] = {};  /* Master / bus faders */
 	QPushButton *m_busMute[kAudioBuses] = {};
 	void refreshBusLevels();
+	/* bus columns show only for buses in use; strips share the mixer's width */
+	void refreshBusColumns();
+	void layoutMixerStrips();
+	QScrollArea *m_mixerScroll = nullptr;
+	QFrame *m_busFrame = nullptr;
+	QWidget *m_busCol[kAudioBuses] = {};
+	uint32_t m_shownBuses = 0xffffffffu;
+	bool m_layoutQueued = false;
 	void refreshListen();
 	QPushButton *m_multiBtn = nullptr;
 

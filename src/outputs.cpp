@@ -611,6 +611,20 @@ static void refreshMixMinus(ExternalOutput *o)
 	o->audioTap->setSources(list);
 }
 
+uint32_t ExternalOutputManager::busesInUse() const
+{
+	uint32_t mask = 0;
+	for (const auto &o : m_outputs) {
+		if (!o || !supportsAudio(o->kind))
+			continue;
+		if (o->kind == "record")
+			mask |= (uint32_t)obs_data_get_int(o->settings, "audio_buses");
+		else if (audioInputKey(o.get()).isEmpty())
+			mask |= 1u << std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
+	}
+	return mask & kAllAudioBuses;
+}
+
 QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 {
 	if (!o || !supportsAudio(o->kind))

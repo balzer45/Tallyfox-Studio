@@ -146,6 +146,7 @@ QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
 QPushButton#busBtn { padding: 1px 0px; min-width: 18px; font-size: 10px; }
 QPushButton#busBtn:checked { background: #1d4f91; border-color: #3b82f6; color: white; }
 QPushButton#busBtn[trim="true"] { text-decoration: underline; font-style: italic; }
+QPushButton#busBtn[compact="true"] { min-width: 12px; }
 QScrollArea { border: none; background: transparent; }
 QTableWidget, QListWidget, QTreeWidget { background: #15171a; alternate-background-color: #1b1e22; gridline-color: #33373e; border: 1px solid #33373e; }
 QHeaderView::section { background: #2a2d33; padding: 4px; border: none; border-right: 1px solid #3b4048; }
@@ -1139,6 +1140,19 @@ void MixerStrip::refreshFx()
 	setProp(m_fx, "on", in && AudioTools::anyOn(in->source));
 }
 
+void MixerStrip::setStripWidth(int w)
+{
+	if (width() == w && minimumWidth() == w)
+		return;
+	setFixedWidth(w);
+	/* narrow: shorter labels, only the peak readout, slimmer bus buttons */
+	const bool compact = w < 70;
+	m_compact = compact; /* tick() sets the auto gain text */
+	m_faderDb->setVisible(!compact);
+	for (auto *b : m_bus)
+		setProp(b, "compact", compact);
+}
+
 void MixerStrip::refresh()
 {
 	Input *in = ENGINE->inputByKey(m_key);
@@ -1204,9 +1218,10 @@ void MixerStrip::tick()
 		return; /* numbers 10 times a second */
 	showPeak(m_peak, m_meter);
 	const QString ag = m_autoGain->isChecked()
-				   ? QStringLiteral("Auto %1%2").arg(ENGINE->autoGainDb(m_key) >= 0 ? "+" : "")
+				   ? QStringLiteral("%1%2%3")
+					     .arg(m_compact ? "" : "Auto ", ENGINE->autoGainDb(m_key) >= 0 ? "+" : "")
 					     .arg(dbText(ENGINE->autoGainDb(m_key)))
-				   : QStringLiteral("Auto gain");
+				   : (m_compact ? QStringLiteral("Auto") : QStringLiteral("Auto gain"));
 	if (m_autoGain->text() != ag)
 		m_autoGain->setText(ag);
 }
@@ -1642,7 +1657,9 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		auto *bh = new QHBoxLayout();
 		bh->setSpacing(3);
 		for (int b = 1; b < kAudioBuses; b++) {
-			auto *col = new QVBoxLayout();
+			m_busCol[b] = new QWidget(buses);
+			auto *col = new QVBoxLayout(m_busCol[b]);
+			col->setContentsMargins(0, 0, 0, 0);
 			m_busMeters[b] = new LevelMeter(buses);
 			m_busMeters[b]->setLevels(ENGINE->busLevels(b));
 			m_busMeters[b]->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
@@ -1665,10 +1682,11 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busMute[b]->setFixedWidth(34);
 			col->addWidget(m_busMute[b]);
 			col->addWidget(m_busHp[b]);
-			bh->addLayout(col);
+			bh->addWidget(m_busCol[b]);
 		}
 		bv->addLayout(bh, 1);
 		m_mixerLayout->addWidget(buses);
+		m_busFrame = buses;
 		for (int b = 0; b < kAudioBuses; b++) {
 			QPushButton *hp = m_busHp[b];
 			hp->setObjectName("hpBtn");
@@ -1699,10 +1717,26 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			connect(m, &QPushButton::clicked, this, [b](bool on) { ENGINE->setBusMuted(b, on); });
 		}
 		connect(ENGINE, &OpenMixEngine::busLevelsChanged, this, &OpenMixWindow::refreshBusLevels);
+		connect(ENGINE, &OpenMixEngine::busLevelsChanged, this, &OpenMixWindow::refreshBusColumns);
 		refreshBusLevels();
 	}
 	m_mixerLayout->addStretch(1);
 	mixerScroll->setWidget(m_mixerContainer);
+	m_mixerScroll = mixerScroll;
+	mixerScroll->viewport()->installEventFilter(this);
+	/* a bus shows when something uses it: re-check on changes, and now and then for OBS's own
+	 * audio sources (Desktop Audio, Mic/Aux), whose tracks can change in OBS's mixer */
+	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &OpenMixWindow::refreshBusColumns);
+	connect(ENGINE, &OpenMixEngine::inputUpdated, this, &OpenMixWindow::refreshBusColumns);
+	connect(OUTPUTS, &ExternalOutputManager::outputsChanged, this, &OpenMixWindow::refreshBusColumns);
+	connect(AUDIOMON, &AudioMonitor::changed, this, &OpenMixWindow::refreshBusColumns);
+	{
+		auto *busTimer = new QTimer(this);
+		busTimer->setInterval(2000);
+		connect(busTimer, &QTimer::timeout, this, &OpenMixWindow::refreshBusColumns);
+		busTimer->start();
+	}
+	refreshBusColumns();
 	split->addWidget(m_inputScroll);
 	split->addWidget(mixerScroll);
 	split->setStretchFactor(0, 4);
@@ -2437,6 +2471,7 @@ void OpenMixWindow::rebuildInputs()
 			m_strips.append(strip);
 		}
 	}
+	layoutMixerStrips();
 	refreshTally();
 }
 
@@ -2797,6 +2832,69 @@ void OpenMixWindow::showFunctionReference()
 {
 	FunctionReferenceDialog dlg(this);
 	dlg.exec();
+}
+
+static constexpr int kStripMin = 56, kStripMax = 110;
+
+bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
+{
+	if (m_mixerScroll && obj == m_mixerScroll->viewport() && ev->type() == QEvent::Resize)
+		layoutMixerStrips();
+	return QMainWindow::eventFilter(obj, ev);
+}
+
+/* share the mixer's width among the input strips: wider strips when there's room, narrower
+ * (down to kStripMin) to fit more inputs before it scrolls */
+void OpenMixWindow::layoutMixerStrips()
+{
+	if (!m_mixerScroll || m_strips.isEmpty())
+		return;
+	const int spacing = m_mixerLayout->spacing();
+	int avail = m_mixerScroll->viewport()->width() - 8; /* container margins */
+	for (int i = 0; i < m_mixerLayout->count(); i++) {
+		QWidget *w = m_mixerLayout->itemAt(i)->widget();
+		if (w && !w->isHidden() && !qobject_cast<MixerStrip *>(w))
+			avail -= w->sizeHint().width() + spacing;
+	}
+	const int n = (int)m_strips.size();
+	const int w = std::clamp(avail / n - spacing, kStripMin, kStripMax);
+	for (auto *s : m_strips)
+		s->setStripWidth(w);
+}
+
+void OpenMixWindow::refreshBusColumns()
+{
+	if (!m_busFrame)
+		return;
+	uint32_t used = 0;
+	for (int i = 0; i < ENGINE->inputCount(); i++)
+		if (Input *in = ENGINE->inputAt(i))
+			used |= in->audioBuses;
+	for (uint32_t ch = 1; ch <= 6; ch++) { /* OBS's Desktop Audio and Mic/Aux */
+		OBSSourceAutoRelease g = obs_get_output_source(ch);
+		if (g && (obs_source_get_output_flags(g) & OBS_SOURCE_AUDIO))
+			used |= obs_source_get_audio_mixers(g);
+	}
+	used |= OUTPUTS->busesInUse();
+	for (int b = 1; b < kAudioBuses; b++)
+		if (AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)) || ENGINE->busMuted(b) ||
+		    std::lround(ENGINE->busVolume(b)) != 100)
+			used |= 1u << b; /* changed by hand: keep its controls in reach */
+	used &= kAllAudioBuses & ~1u;
+	if (used == m_shownBuses)
+		return;
+	m_shownBuses = used;
+	for (int b = 1; b < kAudioBuses; b++)
+		m_busCol[b]->setVisible(used & (1u << b));
+	m_busFrame->setVisible(used != 0);
+	/* the frame's new width is known once its layout has run */
+	if (!m_layoutQueued) {
+		m_layoutQueued = true;
+		QTimer::singleShot(0, this, [this]() {
+			m_layoutQueued = false;
+			layoutMixerStrips();
+		});
+	}
 }
 
 void OpenMixWindow::refreshBusLevels()

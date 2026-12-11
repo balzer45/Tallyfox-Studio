@@ -125,6 +125,7 @@ public:
 	void stopMultiCorder();
 	bool multiCorderActive();
 	static bool supportsAudio(const QString &kind);
+	uint32_t busesInUse() const; /* buses whose audio an output carries (bit 0 = Master) */
 	/* the input whose audio an output carries alone, or "" for a bus */
 	static QString audioInputKey(const ExternalOutput *o);
 	static QString audioLabel(const ExternalOutput *o); /* "Bus A", "Input 3: Mic" ... */

@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.16.1
+
+- **The mixer fits your window.** Input strips widen or narrow with the mixer's part of the window,
+  so more inputs fit before it scrolls. Narrow strips shorten "Auto gain" to "Auto" and show
+  only the peak readout (the fader's dB is in its tooltip).
+- **Only buses in use are shown.** A bus column appears when an input or OBS audio source
+  (Desktop Audio, Mic/Aux) is routed to it, an output carries it, you're listening to it, or its
+  fader or mute has been changed. With none in use the BUSES section hides. The M A B C D E
+  buttons on every strip stay, so you can always route to a hidden bus.
+
 ## 0.16.0
 
 - **Bus faders and mutes.** Master and buses A–E now each have a fader and a mute button next to
