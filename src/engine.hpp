@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - a vMix-style live production switcher built on OBS
+ * Tallyfox Studio - a live production switcher built on OBS
  * Copyright (C) 2026
  *
  * This program is free software; you can redistribute it and/or modify

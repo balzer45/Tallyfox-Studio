@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - keyboard shortcuts (vMix-style shortcut table)
+ * Tallyfox Studio - keyboard shortcuts (shortcut table)
  */
 #pragma once
 

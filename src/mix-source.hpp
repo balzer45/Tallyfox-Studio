@@ -2,7 +2,7 @@
  * Tallyfox Studio - Mix inputs: extra program mixes, each with its own Preview, Program and transitions
  *
  * A Mix input shows its own Program. Put it on an output (or NDI, recording, a multiview box) to
- * send a second show, or use it inside the main mix like any input. vMix-style functions take
+ * send a second show, or use it inside the main mix like any input. API functions take
  * Mix=1 for the first extra mix (Mix 2), Mix=2 for the next, and so on.
  */
 #pragma once

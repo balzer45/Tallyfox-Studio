@@ -1015,7 +1015,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_afv->setToolTip("Checked: audio follows video. Unchecked: audio always on.");
 	v->addWidget(m_mute);
 	v->addWidget(m_afv);
-	/* vMix-style bus routing: M A B / C D E */
+	/* bus routing: M A B / C D E */
 	auto *busGrid = new QGridLayout();
 	busGrid->setSpacing(2);
 	for (int b = 0; b < kAudioBuses; b++) {

@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - remote guests ("calls"), in the spirit of vMix Call
+ * Tallyfox Studio - remote guests ("calls")
  *
  * A call is a browser input that shows one guest's camera and microphone through
  * VDO.Ninja (WebRTC, peer to peer). The guest opens ONE invite link in any

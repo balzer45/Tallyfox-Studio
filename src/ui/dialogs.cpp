@@ -399,7 +399,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	auto *call = new QWidget(this);
 	auto *cfl = new QFormLayout(call);
 	auto *callHelp = new QLabel(
-		"Bring in a remote guest, vMix Call style. Tallyfox makes an invite link: the guest opens it in "
+		"Bring in a remote guest. Tallyfox makes an invite link: the guest opens it in "
 		"any browser (phone or computer, nothing to install), allows camera and microphone, and appears "
 		"here as an input. Video and audio travel peer-to-peer over WebRTC through VDO.Ninja.",
 		call);

@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - vMix-style projects: File > New / Open / Save / Save As / Save Bundle /
+ * Tallyfox Studio - projects: File > New / Open / Save / Save As / Save Bundle /
  * Import Inputs.
  *
  * A Tallyfox project is the OBS scene collection it lives in (Tallyfox's inputs, overlays,

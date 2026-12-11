@@ -117,7 +117,7 @@ FunctionResult FunctionRegistry::execute(const FunctionCall &call, CallOrigin or
 				.arg(f->name));
 	if (!ENGINE->isInitialized())
 		return FunctionResult::fail("Tallyfox is not initialised yet.");
-	/* vMix-style Mix=N (1 = Mix 2...): transitions and preview/program of an extra mix */
+	/* API Mix=N (1 = Mix 2...): transitions and preview/program of an extra mix */
 	int mixParam = 0;
 	for (auto it = call.extra.begin(); it != call.extra.end(); ++it)
 		if (it.key().compare("mix", Qt::CaseInsensitive) == 0)

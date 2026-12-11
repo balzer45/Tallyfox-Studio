@@ -29,7 +29,7 @@ class QPlainTextEdit;
 class QTreeWidget;
 class BoxCanvas;
 
-/* ---- Add Input (vMix-style category list) ---- */
+/* ---- Add Input (category list) ---- */
 class AddInputDialog : public QDialog {
 	Q_OBJECT
 public:

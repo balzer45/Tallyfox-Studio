@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - a vMix-style live production switcher for OBS Studio
+ * Tallyfox Studio - a live production switcher for OBS Studio
  * Copyright (C) 2026
  *
  * This program is free software; you can redistribute it and/or modify
@@ -51,14 +51,14 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-	return "Tallyfox Studio: vMix-style live production switcher (inputs with layers, overlay channels, "
-	       "T-bar transitions, triggers, unlimited SDI/NDI outputs, vMix-compatible API).";
+	return "Tallyfox Studio: live production switcher (inputs with layers, overlay channels, "
+	       "T-bar transitions, triggers, unlimited SDI/NDI outputs, Companion-compatible API).";
 }
 
 static QPointer<OpenMixWindow> g_window;
 static QTimer *g_autosave = nullptr;
 
-/* vMix-style autosave: any Tallyfox change schedules an OBS project save */
+/* autosave: any Tallyfox change schedules an OBS project save */
 static void scheduleSave()
 {
 	if (g_autosave && ENGINE->isInitialized())

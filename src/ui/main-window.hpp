@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - main switcher window (vMix-style layout)
+ * Tallyfox Studio - main switcher window
  */
 #pragma once
 
