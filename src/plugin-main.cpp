@@ -39,6 +39,7 @@
 #include "updater.hpp"
 #include "whip-sender.hpp"
 #include "program-source.hpp"
+#include "mix-source.hpp"
 #include "input-delay.hpp"
 #include "title-source.hpp"
 #include "data-sources.hpp"
@@ -121,6 +122,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 		TSL->load(d);
 		PTZ->load(d);
 	}
+	MIXES->resolveAll(); /* each Mix input shows its saved Program */
 	SHORTCUTS->load(d);
 	if (d)
 		SHORTCUTS->loadObsHotkeys(d);
@@ -316,6 +318,7 @@ bool obs_module_load(void)
 	AudioMonitor::registerSourceType();
 	registerTallyfoxWhipOutput();
 	ProgramSource::registerType();
+	Mixes::registerSource();
 	TitleSource::registerSource();
 	InputDelay::registerType();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
@@ -387,6 +390,7 @@ void obs_module_unload(void)
 	DataSourceManager::destroyInstance();
 	TslOutput::destroyInstance();
 	Ptz::destroyInstance();
+	Mixes::destroyInstance();
 	ExternalOutputManager::destroyInstance();
 	ShortcutManager::destroyInstance();
 	OpenMixEngine::destroyInstance();

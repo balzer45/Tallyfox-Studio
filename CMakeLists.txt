@@ -116,6 +116,10 @@ target_sources(
     src/audio-tools.hpp
     src/ui/audio-tools-dialog.cpp
     src/ui/audio-tools-dialog.hpp
+    src/mix-source.cpp
+    src/mix-source.hpp
+    src/ui/mix-window.cpp
+    src/ui/mix-window.hpp
     src/inflate.hpp
     src/ui/data-sources-dialog.cpp
     src/ui/data-sources-dialog.hpp

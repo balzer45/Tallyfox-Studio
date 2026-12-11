@@ -79,6 +79,8 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "tsl-dialog.hpp"
 #include "ptz-dialog.hpp"
 #include "audio-tools-dialog.hpp"
+#include "mix-window.hpp"
+#include "../mix-source.hpp"
 #include "../audio-tools.hpp"
 #include "../title-source.hpp"
 
@@ -771,6 +773,10 @@ void InputTile::contextMenu(const QPoint &pos)
 	}
 	if (Playlists::isList(in)) {
 		m.addAction("Edit List…", [this]() { ListEditor::openWindow(m_key, window()); });
+		m.addSeparator();
+	}
+	if (Mixes::isMix(in->source)) {
+		m.addAction("Mix Controls…", [this]() { MixWindow::open(m_key, window()); });
 		m.addSeparator();
 	}
 	m.addAction("PTZ Camera…", [this]() { PtzDialog::open(m_key, window()); });

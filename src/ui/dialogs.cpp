@@ -478,6 +478,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		 {"sck_audio_capture", "coreaudio_output_capture", "wasapi_output_capture", "pulse_output_capture"},
 		 pGeneric},
 		{"Program (layer the show)", {"tallyfox_program"}, pGeneric},
+		{"Mix (extra program output)", {"tallyfox_mix"}, pGeneric},
 		{"Other (any OBS source)…", {}, pOther},
 	};
 	for (const auto &c : m_cats) {

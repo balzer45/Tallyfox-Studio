@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.0
+
+- **Multiple program mixes.** Add Input → Mix (extra program output) creates another show with its own Preview, Program and transitions:
+  - Right-click the Mix input and choose Mix Controls…. Click an input to put it on the mix's Preview, double-click to take it straight to Program, then Cut or Transition (Fade, Merge, Slide, Wipe or Dip to colour, any duration).
+  - Send a Mix to any output (NDI, SRT, a recording, an HDMI screen…), show it in a multiview box, or use it inside the main mix like any other input.
+  - Add as many mixes as you need. Each keeps its Preview and Program when the project is saved.
+  - Shortcuts, triggers, Companion and the API: add Mix=1 (the first extra mix), Mix=2 and so on to Cut, CutDirect, Fade, Merge, Wipe, Slide, PreviewInput and ActiveInput, like vMix.
+  - Mixes are video only. Audio stays on the main mixer.
+
 ## 0.14.0
 
 - **Audio tools on every mixer strip.** Click FX on a strip to open that input's audio tools:

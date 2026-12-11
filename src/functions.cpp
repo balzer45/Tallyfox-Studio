@@ -11,6 +11,7 @@
 #include "data-sources.hpp"
 #include "ptz.hpp"
 #include "audio-tools.hpp"
+#include "mix-source.hpp"
 #include "activity-log.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
@@ -115,7 +116,14 @@ FunctionResult FunctionRegistry::execute(const FunctionCall &call, CallOrigin or
 				.arg(f->name));
 	if (!ENGINE->isInitialized())
 		return FunctionResult::fail("Tallyfox is not initialised yet.");
-	FunctionResult res = f->run(call);
+	/* vMix-style Mix=N (1 = Mix 2...): transitions and preview/program of an extra mix */
+	int mixParam = 0;
+	for (auto it = call.extra.begin(); it != call.extra.end(); ++it)
+		if (it.key().compare("mix", Qt::CaseInsensitive) == 0)
+			mixParam = it.value().toInt();
+	FunctionResult res;
+	if (mixParam <= 0 || !MIXES->handle(call, mixParam, res))
+		res = f->run(call);
 	if (ActivityLog::enabled())
 		ActivityLog::note(QStringLiteral("function %1%2%3 from %4: %5")
 				  .arg(f->name,
