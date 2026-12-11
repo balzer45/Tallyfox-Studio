@@ -324,6 +324,7 @@ private:
 	QCheckBox *m_pauseCovered;
 	QCheckBox *m_pauseAllFullscreen;
 	QSpinBox *m_agcTarget = nullptr;
+	class QCheckBox *m_lowLatencyAudio = nullptr;
 	QSpinBox *m_agcBoost = nullptr;
 	QSpinBox *m_agcCut = nullptr;
 	QComboBox *m_obsGlobalAudio;

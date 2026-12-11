@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.2
+
+- **Low-latency audio** (Settings → Audio). By default, when one source delivers its audio late (often a media file or an NDI feed), OBS delays *all* audio by up to a second (the meters, headphones and stream) and keeps that delay until OBS restarts. Tick Low-latency audio to switch on OBS's low-latency buffering mode instead: OBS keeps a fixed 20 ms of buffering and restarts the late source's audio. It takes effect the next time OBS starts.
+- The debug report now shows which audio buffering mode OBS is using.
+
 ## 0.15.1
 
 - Fixed a memory leak when OBS quit while a call's return feed (or another output) was still connecting.

@@ -3192,6 +3192,13 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	audf->addRow(audNote);
 
 	/* automatic gain (the "Auto gain" box on each mixer strip) */
+	m_lowLatencyAudio = new QCheckBox("Low-latency audio (keeps meters, headphones and outputs in step with the video)", aud);
+	m_lowLatencyAudio->setChecked(GlobalAudio::lowLatencySaved());
+	m_lowLatencyAudio->setToolTip(
+		"OBS's \"Low latency audio buffering mode\". Off, OBS adds up to a second of delay to ALL audio "
+		"(meters, headphones, stream) whenever one source delivers its audio late, and keeps it until OBS "
+		"restarts. On, the late source's audio is restarted instead. Takes effect when OBS restarts.");
+	audf->addRow(m_lowLatencyAudio);
 	auto *agcBox = new QGroupBox("Auto gain", aud);
 	auto *agcf = new QFormLayout(agcBox);
 	auto spin = [agcBox](int lo, int hi, int val, const QString &suffix) {
@@ -3382,6 +3389,12 @@ void SettingsDialog::accept()
 	st.updateCheck = m_updateCheck->isChecked();
 	st.updateAutoInstall = m_updateAuto->isChecked();
 	st.autoGainTarget = m_agcTarget->value();
+	if (m_lowLatencyAudio->isChecked() != GlobalAudio::lowLatencySaved()) {
+		GlobalAudio::setLowLatencySaved(m_lowLatencyAudio->isChecked());
+		if (m_lowLatencyAudio->isChecked() != GlobalAudio::lowLatencyRunning())
+			QMessageBox::information(this, "Low-latency audio",
+						 "Restart OBS for the audio change to take effect.");
+	}
 	st.autoGainMaxBoost = m_agcBoost->value();
 	st.autoGainMaxCut = m_agcCut->value();
 	const int globalAudioWas = st.obsGlobalAudio;

@@ -38,4 +38,11 @@ void warnIfLoop();
 /* lines for the debug report */
 QStringList describe();
 
+/* OBS's "Low latency audio buffering mode" (Settings → Advanced → Audio): a fixed 20 ms buffer,
+ * so one late source can't delay every meter, the headphones and the outputs by up to a second.
+ * The saved setting is read when OBS starts; running() is what this session uses. */
+bool lowLatencySaved();
+void setLowLatencySaved(bool on);
+bool lowLatencyRunning();
+
 } // namespace GlobalAudio

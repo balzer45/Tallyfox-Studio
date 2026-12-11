@@ -2,6 +2,8 @@
  * Tallyfox Studio - OBS's global audio devices (see global-audio.hpp)
  */
 #include "global-audio.hpp"
+#include <util/config-file.h>
+#include <obs-frontend-api.h>
 #include "engine.hpp"
 #include "settings.hpp"
 #include "audio-monitor.hpp"
@@ -148,6 +150,7 @@ void GlobalAudio::apply(bool restore)
 
 void GlobalAudio::start()
 {
+	(void)lowLatencyRunning(); /* OBS 30: note the setting OBS started with */
 	if (s_timer)
 		return;
 	s_timer = new QTimer();
@@ -226,9 +229,49 @@ void GlobalAudio::warnIfLoop()
 	});
 }
 
+static config_t *obsUserConfig()
+{
+#if LIBOBS_API_MAJOR_VER >= 31
+	return obs_frontend_get_user_config();
+#else
+	return obs_frontend_get_global_config();
+#endif
+}
+
+bool GlobalAudio::lowLatencySaved()
+{
+	config_t *c = obsUserConfig();
+	return c && config_get_bool(c, "Audio", "LowLatencyAudioBuffering");
+}
+
+void GlobalAudio::setLowLatencySaved(bool on)
+{
+	config_t *c = obsUserConfig();
+	if (!c)
+		return;
+	config_set_bool(c, "Audio", "LowLatencyAudioBuffering", on);
+	config_save_safe(c, "tmp", nullptr);
+}
+
+bool GlobalAudio::lowLatencyRunning()
+{
+#if LIBOBS_API_MAJOR_VER >= 31
+	obs_audio_info2 ai = {};
+	return obs_get_audio_info2(&ai) && ai.fixed_buffering;
+#else
+	static const bool atStart = lowLatencySaved(); /* OBS 30 can't say; it read the setting at start */
+	return atStart;
+#endif
+}
+
 QStringList GlobalAudio::describe()
 {
 	QStringList out;
+	out << QStringLiteral("Audio buffering: %1%2")
+		       .arg(lowLatencyRunning() ? QStringLiteral("low latency (fixed)")
+						: QStringLiteral("dynamic (grows up to 960 ms when a source is late)"),
+			    lowLatencySaved() != lowLatencyRunning() ? QStringLiteral(", changes when OBS restarts")
+								      : QString());
 	static const char *modes[] = {"Master only", "Master and all buses", "off"};
 	int mode = OpenMixSettings::get().obsGlobalAudio;
 	QString monName;
