@@ -2834,7 +2834,7 @@ void OpenMixWindow::showFunctionReference()
 	dlg.exec();
 }
 
-static constexpr int kStripMin = 56, kStripMax = 110;
+static constexpr int kStripMin = 56, kStripMax = 170;
 
 bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 {
@@ -2872,8 +2872,13 @@ void OpenMixWindow::refreshBusColumns()
 			used |= in->audioBuses;
 	for (uint32_t ch = 1; ch <= 6; ch++) { /* OBS's Desktop Audio and Mic/Aux */
 		OBSSourceAutoRelease g = obs_get_output_source(ch);
-		if (g && (obs_source_get_output_flags(g) & OBS_SOURCE_AUDIO))
-			used |= obs_source_get_audio_mixers(g);
+		if (!g || !(obs_source_get_output_flags(g) & OBS_SOURCE_AUDIO) || obs_source_muted(g))
+			continue;
+		/* OBS puts these on all six tracks by default: count them only once their tracks
+		 * were chosen */
+		const uint32_t m = obs_source_get_audio_mixers(g) & kAllAudioBuses;
+		if (m != kAllAudioBuses)
+			used |= m;
 	}
 	used |= OUTPUTS->busesInUse();
 	for (int b = 1; b < kAudioBuses; b++)
