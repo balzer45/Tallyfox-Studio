@@ -42,6 +42,7 @@
 #include "input-delay.hpp"
 #include "title-source.hpp"
 #include "data-sources.hpp"
+#include "tsl-output.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -99,6 +100,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 		OUTPUTS->save(d);
 		TRIGGERS->save(d);
 		DATASOURCES->save(d);
+		TSL->save(d);
 		SHORTCUTS->save(d);
 		SHORTCUTS->saveObsHotkeys(d);
 		API_SERVER->save(d);
@@ -114,6 +116,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 		OUTPUTS->load(d);
 		TRIGGERS->load(d);
 		DATASOURCES->load(d);
+		TSL->load(d);
 	}
 	SHORTCUTS->load(d);
 	if (d)
@@ -208,6 +211,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		DATASOURCES->clear();
+		TSL->clear();
 		ENGINE->shutdown();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
@@ -226,6 +230,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		DATASOURCES->clear();
+		TSL->clear();
 		SHORTCUTS->unregisterObsHotkeys();
 		ENGINE->shutdown();
 		break;
@@ -375,6 +380,7 @@ void obs_module_unload(void)
 	ApiServer::destroyInstance();
 	TriggerManager::destroyInstance();
 	DataSourceManager::destroyInstance();
+	TslOutput::destroyInstance();
 	ExternalOutputManager::destroyInstance();
 	ShortcutManager::destroyInstance();
 	OpenMixEngine::destroyInstance();

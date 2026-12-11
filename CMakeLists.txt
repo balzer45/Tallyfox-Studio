@@ -104,6 +104,10 @@ target_sources(
     src/data-sources.cpp
     src/data-sources.hpp
     src/inflate.cpp
+    src/tsl-output.cpp
+    src/tsl-output.hpp
+    src/ui/tsl-dialog.cpp
+    src/ui/tsl-dialog.hpp
     src/inflate.hpp
     src/ui/data-sources-dialog.cpp
     src/ui/data-sources-dialog.hpp

@@ -76,6 +76,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <cmath>
 #include "title-editor.hpp"
 #include "data-sources-dialog.hpp"
+#include "tsl-dialog.hpp"
 #include "../title-source.hpp"
 
 static const char *kStyle = R"CSS(
@@ -1694,6 +1695,7 @@ void OpenMixWindow::buildMenus()
 	out->addAction("Windowed Program", [this]() { openProjector("program", -1); });
 	out->addSeparator();
 	out->addAction("Monitor Wall (every source && mix)…", QKeySequence("Ctrl+M"), this, []() { MONITORS->open(-1); });
+	out->addAction("Tally Lights (TSL UMD)…", this, [this]() { TslDialog::open(this); });
 	QMenu *monFs = out->addMenu("Fullscreen Monitor Wall");
 	for (int i = 0; i < screens.size(); i++)
 		monFs->addAction(QStringLiteral("Screen %1 (%2)").arg(i + 1).arg(screens[i]->name()),

@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.12.0
+
+- **Tally lights and under-monitor displays (TSL UMD).** Open Outputs → Tally Lights (TSL UMD)…. Tallyfox sends each input's tally and name to tally lights, multiviewers and UMD displays:
+  - Red means Program, which includes inputs on an overlay channel over Program. Green means Preview.
+  - Protocols: TSL 5.0 over UDP or TCP, and TSL 3.1 over UDP.
+  - Add as many destinations as you need. Each one sets the address of input 1 (input 2 uses the next address, and so on) and, for TSL 5.0, the screen number.
+  - Tally is sent the moment it changes and again every second, so a display that starts later catches up. TCP reconnects on its own, and the status column shows whether each destination is connected.
+
 ## 0.11.0
 
 - **Data Sources** (Automation → Data Sources…, Ctrl+Shift+S). Fill titles from:
