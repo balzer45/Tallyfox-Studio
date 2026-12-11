@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.8
+
+- New option: run OBS in the background. Turn it on in Settings (General): "Run OBS in the background". The OBS window is hidden instead of minimised, so it has no taskbar button and its preview stops drawing. Closing Tallyfox quits OBS. If you are streaming or recording, OBS still asks first.
+- The Inputs menu has a new "OBS Settings…" item, so OBS's settings can be opened without showing its window. "Show OBS Window" brings OBS back.
+
 ## 0.9.7
 
 - The headphones now start off when OBS starts or a project opens, so nothing is heard until you pick something to listen to. Before, whatever you'd been listening to last time (often Master) came straight back on. The headphone device and volume are still remembered.

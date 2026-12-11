@@ -3117,7 +3117,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	m_openOnStartup->setChecked(st.openOnStartup);
 	m_takeOver = new QCheckBox("Make OBS stream/record/virtual-cam use the Tallyfox output", gen);
 	m_takeOver->setChecked(st.takeOverProgram);
-	m_hideObs = new QCheckBox("Minimise the OBS window when Tallyfox opens", gen);
+	m_hideObs = new QCheckBox("Run OBS in the background (hide its window; closing Tallyfox quits OBS)", gen);
 	m_hideObs->setChecked(st.hideObsWindow);
 	gf->addRow("", m_openOnStartup);
 	gf->addRow("", m_takeOver);

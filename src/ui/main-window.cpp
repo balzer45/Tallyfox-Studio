@@ -1629,6 +1629,15 @@ void OpenMixWindow::closeEvent(QCloseEvent *e)
 	/* closing just hides; Tallyfox keeps running inside OBS */
 	OpenMixSettings::get().windowGeometry = saveGeometry();
 	OpenMixSettings::get().save();
+	auto *obsMain = static_cast<QWidget *>(obs_frontend_get_main_window());
+	if (OpenMixSettings::get().hideObsWindow && obsMain && !obsMain->isVisible()) {
+		/* OBS is running in the background: closing Tallyfox quits OBS
+		 * (OBS still asks first if it is streaming or recording; if that is
+		 * cancelled Tallyfox stays open) */
+		e->ignore();
+		QTimer::singleShot(0, obsMain, [obsMain]() { obsMain->close(); });
+		return;
+	}
 	e->accept();
 }
 
@@ -1647,6 +1656,11 @@ void OpenMixWindow::buildMenus()
 		auto *w = static_cast<QWidget *>(obs_frontend_get_main_window());
 		w->show();
 		w->raise();
+	});
+	file->addAction("OBS Settings…", []() {
+		auto *w = static_cast<QWidget *>(obs_frontend_get_main_window());
+		if (auto *a = w ? w->findChild<QAction *>("action_Settings") : nullptr)
+			a->trigger();
 	});
 
 	QMenu *out = menuBar()->addMenu("&Outputs");

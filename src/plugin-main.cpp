@@ -79,8 +79,10 @@ static void showWindow()
 	g_window->activateWindow();
 	if (OpenMixSettings::get().hideObsWindow) {
 		auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-		if (main)
-			main->showMinimized();
+		/* run OBS in the background: hide its window entirely (no taskbar
+		 * button, its preview stops drawing); closing Tallyfox quits OBS */
+		if (main && main->isVisible())
+			main->hide();
 	}
 }
 
