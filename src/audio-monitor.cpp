@@ -625,24 +625,13 @@ void AudioMonitor::load(obs_data_t *data)
 				break;
 			}
 	}
-	QStringList wanted;
-	OBSDataArrayAutoRelease arr = obs_data_get_array(data, "listening");
-	for (size_t i = 0; i < obs_data_array_count(arr); i++) {
-		OBSDataAutoRelease item = obs_data_array_item(arr, i);
-		wanted << QString::fromUtf8(obs_data_get_string(item, "target"));
-	}
-	QString old = QString::fromUtf8(obs_data_get_string(data, "listen")); /* before several */
-	if (!old.isEmpty() && !wanted.contains(old))
-		wanted << old;
-
-	/* start over: the previous scene collection's listeners were stopped by shutdown() */
+	/* the headphones always start off: nothing is heard until someone picks what to listen to
+	 * (what was listened to last time is not turned back on when OBS starts) */
 	{
 		const QSignalBlocker block(this);
 		for (auto &l : m_listeners)
 			stop(l.get());
 		m_listeners.clear();
-		for (const QString &t : wanted)
-			setListening(t, true);
 	}
 	m_running = true;
 	emit changed();

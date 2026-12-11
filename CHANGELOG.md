@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.7
+
+- The headphones now start off when OBS starts or a project opens, so nothing is heard until you pick something to listen to. Before, whatever you'd been listening to last time (often Master) came straight back on. The headphone device and volume are still remembered.
+- The debug log shows each input's own OBS monitoring setting ("Monitor Only" or "Monitor and Output" in OBS's Advanced Audio Properties). That setting plays an input out of the monitoring device on its own, whatever Tallyfox's headphones do.
+
 ## 0.9.6
 
 - **Overlay audio is now a per-input choice, off by default.** An input put on an overlay channel shows but isn't heard, unless its Input Settings → **Audio follows on overlays** box is ticked. On Program, and as a layer of what's on Program, an input is heard as before.

@@ -299,7 +299,16 @@ static QString stateSection()
 			     .arg(i + 1)
 			     .arg(in->title, in->typeId(), e->isMuted(in->key) ? "muted" : "unmuted")
 			     .arg(e->volumePercent(in->key), 0, 'f', 0)
-			     .arg(OpenMixEngine::busMaskString(in->audioBuses), in->audioAlwaysOn ? " always-on" : " AFV"));
+			     .arg(OpenMixEngine::busMaskString(in->audioBuses),
+				  QString(in->audioAlwaysOn ? " always-on" : " AFV") +
+					  (in->overlayAudio ? " overlay-audio" : "") +
+					  /* OBS's own monitoring (Advanced Audio Properties) plays it out of the
+					   * monitoring device whatever Tallyfox's headphones do */
+					  (obs_source_get_monitoring_type(in->source) == OBS_MONITORING_TYPE_MONITOR_ONLY
+						   ? " OBS-MONITOR-ONLY"
+					   : obs_source_get_monitoring_type(in->source) == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
+						   ? " OBS-MONITOR-AND-OUTPUT"
+						   : "")));
 		if (Calls::isCall(in)) {
 			Calls::Info c = Calls::info(in);
 			OBSDataAutoRelease s = obs_source_get_settings(in->source);
