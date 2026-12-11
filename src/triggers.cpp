@@ -41,7 +41,7 @@ QVector<EventType> TriggerManager::eventTypes()
 		{"OverlayOut", "Input goes out of an overlay", true, "channel (blank = any)", ""},
 		{"MediaEnded", "Media input finished playing (OnCompletion)", true, "", ""},
 		{"MediaStarted", "Media input started playing", true, "", ""},
-		{"ListEnded", "List finished its last ticked item (never while Loop is on)", true, "", ""},
+		{"ListEnded", "List finished its last ticked item (never while Loop is on); with Auto Next off, when the current clip finishes", true, "", ""},
 		{"AudioAbove", "Input audio level rises above threshold", true, "threshold dB (e.g. -30)",
 		 "hold ms (e.g. 500)"},
 		{"AudioBelow", "Input audio level falls below threshold (silence)", true, "threshold dB (e.g. -50)",

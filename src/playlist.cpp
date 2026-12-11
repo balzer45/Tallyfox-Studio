@@ -233,6 +233,8 @@ int64_t Playlists::listRemaining(const QString &key) const
 	if (dur <= 0)
 		return -1;
 	total += std::max<int64_t>(0, dur - obs_source_media_get_time(in->source));
+	if (!autoNext(key))
+		return total; /* Auto Next off: the list stops when this clip does */
 	for (int i = cur + 1; i < list.size(); i++) {
 		if (!playable(list[i]))
 			continue;
@@ -580,7 +582,8 @@ void Playlists::mediaEnded(const QString &key)
 	if (obs_source_media_get_state(in->source) != OBS_MEDIA_STATE_ENDED)
 		return;
 	const int n = nextIndex(key); /* -1: nothing after this one (and not looping) */
-	if (n < 0 && autoNext(key))
+	/* with Auto Next off the list stops here, so this is its end too */
+	if (n < 0 || !autoNext(key))
 		emit listEnded(key);
 	if (!autoNext(key))
 		return;

@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.5
+
+- **Lists with Auto Next off:** the list's time left ("list -0:04" on the tile, in the transport
+  and in the list editor) now counts down to the end of the clip playing, since that is where the
+  list stops, and the **ListEnded** trigger fires when that clip finishes. Turning Auto Next on or
+  off updates the time straight away.
+
 ## 0.15.4
 
 - **Clips set to restart when live now start cleanly on frame one.** Taking a video to Program
