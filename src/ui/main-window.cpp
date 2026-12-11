@@ -78,6 +78,8 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "data-sources-dialog.hpp"
 #include "tsl-dialog.hpp"
 #include "ptz-dialog.hpp"
+#include "audio-tools-dialog.hpp"
+#include "../audio-tools.hpp"
 #include "../title-source.hpp"
 
 static const char *kStyle = R"CSS(
@@ -124,6 +126,8 @@ QPushButton#ovTileBtn[active="true"] { background: #d97706; border-color: #f59e0
 QPushButton#mediaBtn { padding: 1px 0px; min-width: 22px; font-size: 11px; }
 QPushButton#mediaBtn:checked { background: #3b82f6; border-color: #3b82f6; }
 QPushButton#hpBtn { padding: 1px 0px; font-size: 11px; }
+QPushButton#fxBtn { padding: 1px 0px; font-size: 10px; }
+QPushButton#fxBtn[on="true"] { background: #1f7a4d; border-color: #34b37a; color: white; font-weight: 600; }
 QPushButton#hpBtn:checked { background: #c98a12; border-color: #f0b43c; color: #111; font-weight: 600; }
 QSlider#seek::groove:horizontal { background: #15171a; height: 4px; border-radius: 2px; }
 QSlider#seek::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }
@@ -1026,7 +1030,18 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_hp->setToolTip("Headphones: listen to this input pre-fader (PFL), even when it's off air or muted. "
 			 "Several inputs and buses can be on at once.");
 	connect(m_hp, &QPushButton::clicked, this, [this](bool on) { AUDIOMON->setListening("input:" + m_key, on); });
-	v->addWidget(m_hp);
+	/* audio tools: noise suppression, gate, EQ, compressor, limiter */
+	m_fx = new QPushButton("FX", this);
+	m_fx->setObjectName("fxBtn");
+	m_fx->setFocusPolicy(Qt::NoFocus);
+	m_fx->setToolTip("Audio tools: noise suppression, gate, EQ, compressor and limiter. Lit when any is on.");
+	connect(m_fx, &QPushButton::clicked, this, [this]() { AudioToolsDialog::open(m_key, window()); });
+	connect(ENGINE, &OpenMixEngine::audioToolsChanged, this, &MixerStrip::refreshFx);
+	auto *hpRow = new QHBoxLayout();
+	hpRow->setSpacing(2);
+	hpRow->addWidget(m_fx);
+	hpRow->addWidget(m_hp);
+	v->addLayout(hpRow);
 
 	/* media: play / pause, restart and time left, right under the fader */
 	m_mediaRow = new QWidget(this);
@@ -1073,6 +1088,12 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	refresh();
 }
 
+void MixerStrip::refreshFx()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	setProp(m_fx, "on", in && AudioTools::anyOn(in->source));
+}
+
 void MixerStrip::refresh()
 {
 	Input *in = ENGINE->inputByKey(m_key);
@@ -1088,6 +1109,7 @@ void MixerStrip::refresh()
 	for (int b = 0; b < kAudioBuses; b++)
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
 	m_mediaRow->setVisible(isMediaInput(in));
+	refreshFx();
 	m_updating = false;
 	refreshListen();
 	refreshMedia();

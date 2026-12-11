@@ -161,6 +161,7 @@ public:
 
 	/* switching */
 	QString previewKey() const { return m_previewKey; }
+	void notifyAudioToolsChanged() { emit audioToolsChanged(); }
 	QString programKey() const { return m_programKey; }
 	void setPreview(const QString &key);
 	void cut();                      /* preview -> program, instantly */
@@ -268,6 +269,7 @@ signals:
 	void inputSourceReplaced(const QString &key);
 	void inputUpdated(const QString &key);
 	void tallyChanged();
+	void audioToolsChanged(); /* an input's EQ/compressor/gate... turned on or off */
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);
 	void overlayChanged(int channel, const QString &inputKey, bool in);
 	void ftbChanged(bool on);

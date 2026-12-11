@@ -112,6 +112,10 @@ target_sources(
     src/ptz.hpp
     src/ui/ptz-dialog.cpp
     src/ui/ptz-dialog.hpp
+    src/audio-tools.cpp
+    src/audio-tools.hpp
+    src/ui/audio-tools-dialog.cpp
+    src/ui/audio-tools-dialog.hpp
     src/inflate.hpp
     src/ui/data-sources-dialog.cpp
     src/ui/data-sources-dialog.hpp

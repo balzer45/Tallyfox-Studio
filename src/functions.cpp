@@ -10,6 +10,7 @@
 #include "title-source.hpp"
 #include "data-sources.hpp"
 #include "ptz.hpp"
+#include "audio-tools.hpp"
 #include "activity-log.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
@@ -1380,6 +1381,23 @@ void FunctionRegistry::registerAll()
 			return FunctionResult::success();
 		});
 	};
+	/* audio tools: Value = NoiseSuppression, Gate, EQ, Compressor or Limiter */
+	auto audioToolFn = [this, S](const char *name, const char *desc, int mode) {
+		add(name, S, desc, true, "Compressor", [mode](const FunctionCall &c) {
+			Input *in = inputOrPreview(c);
+			if (!in)
+				return noInput(c);
+			AudioTools::Tool t;
+			if (!AudioTools::toolFromName(c.value, t))
+				return FunctionResult::fail("Value must be NoiseSuppression, Gate, EQ, Compressor or Limiter.");
+			AudioTools::setOn(in->source, t, mode < 0 ? !AudioTools::isOn(in->source, t) : mode == 1);
+			ENGINE->notifyAudioToolsChanged();
+			return FunctionResult::success();
+		});
+	};
+	audioToolFn("AudioToolOn", "Turn on an input's audio tool (Value = NoiseSuppression, Gate, EQ, Compressor, Limiter)", 1);
+	audioToolFn("AudioToolOff", "Turn off an input's audio tool (Value = NoiseSuppression, Gate, EQ, Compressor, Limiter)", 0);
+	audioToolFn("AudioToolOnOff", "Toggle an input's audio tool (Value = NoiseSuppression, Gate, EQ, Compressor, Limiter)", -1);
 	/* PTZ cameras (VISCA): Value = speed 0-1, or the preset number */
 	auto ptzFn = [this, S](const char *name, const char *desc, std::function<void(const QString &, const QString &)> fn) {
 		add(name, S, desc, true, "", [fn](const FunctionCall &c) {

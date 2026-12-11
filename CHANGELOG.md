@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.14.0
+
+- **Audio tools on every mixer strip.** Click FX on a strip to open that input's audio tools:
+  - Noise suppression (RNNoise or Speex), a noise gate, a 3-band EQ, a compressor with make-up gain, and a limiter. They always run in that order.
+  - Voice Preset turns on noise suppression, the gate, the compressor and the limiter, with settings tuned for a speaking voice.
+  - FX lights green while any tool is on.
+  - The tools are OBS's own audio filters. They are saved with the input and use no CPU while off.
+  - New functions AudioToolOn, AudioToolOff and AudioToolOnOff (Value = NoiseSuppression, Gate, EQ, Compressor or Limiter).
+
 ## 0.13.0
 
 - **PTZ camera control.** Right-click an input and choose PTZ Camera…:
