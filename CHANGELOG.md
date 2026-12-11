@@ -5,14 +5,16 @@ window (Help → Check for Updates… → Show Details…).
 
 ## 0.9.4
 
-- **The debug report now covers the last 10 minutes in detail** (🐞 Copy Debug Log, Help menu, Ctrl+Shift+D). Tallyfox keeps a rolling record of:
+- **Debug Mode** (Help → Debug Mode, off by default). While it's on, the debug log (🐞 Copy Debug Log, Help menu, Ctrl+Shift+D) includes a detailed record of the last 10 minutes:
   - every click, with its press and release and which button or window received each;
   - keys pressed (never what you type into text boxes);
   - which window has focus, and dialogs, menus and popups opening and closing;
   - windows blocked by a dialog, and anything holding the mouse;
   - every function run, from the window, triggers, shortcuts or the API, and its result;
   - Program, Preview and overlay changes, and Qt warnings.
-- The report's OBS log section is the startup header plus the same 10 minutes, with lines that repeat back to back counted instead of copied. The previous session's log is shorter.
+
+  Turn it on to track down a problem and leave it off for shows. While it's off, nothing is watched or recorded.
+- The debug log's OBS section is the startup header plus the last 10 minutes, with lines that repeat back to back counted instead of copied. The previous session's log is shorter. This costs nothing until you copy the log.
 
 ## 0.9.3
 

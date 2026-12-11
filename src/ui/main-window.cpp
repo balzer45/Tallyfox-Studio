@@ -1696,6 +1696,18 @@ void OpenMixWindow::buildMenus()
 	help->addAction("Copy Debug Log to Clipboard", QKeySequence("Ctrl+Shift+D"), this,
 			[this]() { DebugLog::copyToClipboard(this); });
 	help->addAction("Save Debug Log…", this, [this]() { DebugLog::saveToFile(this); });
+	{
+		QAction *dm = help->addAction("Debug Mode: record the last 10 minutes for the debug log");
+		dm->setCheckable(true);
+		dm->setChecked(OpenMixSettings::get().debugMode);
+		dm->setToolTip("While on, Tallyfox notes clicks, keys, windows and functions so the debug log "
+			       "shows what led up to a problem. Leave it off for shows.");
+		connect(dm, &QAction::toggled, this, [](bool on) {
+			OpenMixSettings::get().debugMode = on;
+			OpenMixSettings::get().save();
+			ActivityLog::setEnabled(on);
+		});
+	}
 	help->addSeparator();
 	help->addAction("Check for Updates…", this, [this]() {
 		UPDATER->checkNow(true);
@@ -1789,7 +1801,7 @@ void OpenMixWindow::buildMenus()
 	});
 	grabTimer->start(1000);
 	ClickGuard::install();
-	ActivityLog::install();
+	ActivityLog::setEnabled(OpenMixSettings::get().debugMode);
 	help->addSeparator();
 	help->addAction("Install NDI (DistroAV + NDI Runtime)…", this, [this]() {
 		if (NdiSetup::available())

@@ -7,7 +7,9 @@
  * Qt warnings. Typing into text fields is never recorded. */
 namespace ActivityLog {
 constexpr int kKeepMinutes = 10;
-void install();                 /* once the Qt app runs */
-void note(const QString &line); /* from any thread */
+/* off by default: nothing is watched or kept, so it costs nothing */
+void setEnabled(bool on);
+bool enabled();
+void note(const QString &line); /* from any thread; does nothing while off */
 QString recent();               /* the kept lines, oldest first */
 } // namespace ActivityLog

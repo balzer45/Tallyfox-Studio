@@ -379,7 +379,9 @@ QString buildReport()
 	r += stateSection();
 	r += windowsSection();
 	r += QStringLiteral("\n===== What happened in Tallyfox, last %1 minutes =====\n").arg(ActivityLog::kKeepMinutes);
-	r += ActivityLog::recent();
+	r += ActivityLog::enabled() ? ActivityLog::recent()
+				    : QStringLiteral("(Debug mode is off, so nothing was recorded. Turn it on in Help → Debug Mode, "
+						     "then copy the log again after the problem happens.)\n");
 	r += obsLogs();
 	r += "\n===== end =====\n";
 	return redact(r);

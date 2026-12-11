@@ -109,7 +109,8 @@ FunctionResult FunctionRegistry::execute(const FunctionCall &call, CallOrigin or
 	if (!ENGINE->isInitialized())
 		return FunctionResult::fail("Tallyfox is not initialised yet.");
 	FunctionResult res = f->run(call);
-	ActivityLog::note(QStringLiteral("function %1%2%3 from %4: %5")
+	if (ActivityLog::enabled())
+		ActivityLog::note(QStringLiteral("function %1%2%3 from %4: %5")
 				  .arg(f->name,
 				       call.input.isEmpty() ? QString() : QStringLiteral(" Input=%1").arg(call.input.left(60)),
 				       call.value.isEmpty() ? QString() : QStringLiteral(" Value=%1").arg(call.value.left(80)),

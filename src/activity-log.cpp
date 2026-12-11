@@ -15,6 +15,7 @@
 #include <QTextEdit>
 #include <QTimer>
 #include <QWindow>
+#include <atomic>
 #include <deque>
 #include <mutex>
 
@@ -28,6 +29,7 @@ struct Entry {
 };
 
 std::mutex g_mutex;
+std::atomic<bool> g_on{false};
 std::deque<Entry> g_entries;
 constexpr size_t kMaxEntries = 30000;
 QtMessageHandler g_prevHandler = nullptr;
@@ -116,7 +118,7 @@ public:
 		m_timer.setInterval(250);
 		connect(&m_timer, &QTimer::timeout, this, &Recorder::poll);
 		m_timer.start();
-		ActivityLog::note("activity recording started");
+		ActivityLog::note("debug mode on: activity recording started");
 	}
 
 protected:
@@ -228,17 +230,37 @@ private:
 
 } // namespace
 
-void ActivityLog::install()
+Recorder *g_recorder = nullptr;
+
+void ActivityLog::setEnabled(bool on)
 {
-	static Recorder *r = nullptr;
-	if (r)
+	if (on == g_on.load())
 		return;
-	r = new Recorder();
-	g_prevHandler = qInstallMessageHandler(qtMessages);
+	if (on) {
+		g_on = true;
+		g_recorder = new Recorder();
+		g_prevHandler = qInstallMessageHandler(qtMessages);
+	} else {
+		ActivityLog::note("debug mode off");
+		g_on = false;
+		qInstallMessageHandler(g_prevHandler);
+		g_prevHandler = nullptr;
+		delete g_recorder; /* its destructor removes the event filter */
+		g_recorder = nullptr;
+		std::lock_guard<std::mutex> l(g_mutex);
+		g_entries.clear();
+	}
+}
+
+bool ActivityLog::enabled()
+{
+	return g_on.load(std::memory_order_relaxed);
 }
 
 void ActivityLog::note(const QString &line)
 {
+	if (!g_on.load(std::memory_order_relaxed))
+		return;
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	std::lock_guard<std::mutex> l(g_mutex);
 	/* the same line again (a timer trigger, a retrying output): counted, not copied */
