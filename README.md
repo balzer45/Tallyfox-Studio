@@ -612,9 +612,13 @@ and **Help → Log Files** open them too):
 
 GPL-2.0-or-later (same as OBS Studio).
 
-vMix is a trademark of StudioCoast Pty Ltd, NDI® of Vizrt NDI AB, and Blackmagic Design
-and DeckLink of Blackmagic Design Pty Ltd. Tallyfox Studio is not affiliated with or
-endorsed by any of them; their names are used only to describe compatibility.
+vMix is a trademark of StudioCoast Pty Ltd, OBS and OBS Studio of the OBS Project, NDI® of
+Vizrt NDI AB, Blackmagic Design and DeckLink of Blackmagic Design Pty Ltd, VISCA of Sony Group
+Corporation, PTZOptics of PTZOptics LLC, TSL of TSL Products Ltd, and Google Sheets of Google LLC.
+Tallyfox Studio is an independent project, not affiliated with or endorsed by any of them; their
+names are used only to describe compatibility. Tallyfox contains no code, artwork or title
+templates from vMix: its vMix-compatible API and function names exist so that existing control
+surfaces (Bitfocus Companion, Stream Deck, tally lights) work with it.
 
 Built on [OBS Studio](https://obsproject.com/); remote guest calls use
 [VDO.Ninja](https://vdo.ninja/)'s public servers; NDI through

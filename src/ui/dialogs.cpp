@@ -3301,7 +3301,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 				       "API: http://<this computer>:%4/api/?Function=Cut&Input=1\n"
 				       "Function list: http://<this computer>:%4/functions\n\n"
 				       "The HTTP and TCP APIs follow vMix conventions, so Bitfocus Companion's vMix "
-				       "module, Stream Deck vMix plugins and vMix tally lights can control OpenMix.")
+				       "module, Stream Deck vMix plugins and vMix tally lights can control Tallyfox.")
 				.arg(API_SERVER->httpRunning() ? "running" : "stopped")
 				.arg(API_SERVER->tcpRunning() ? "running" : "stopped")
 				.arg(API_SERVER->lastError().isEmpty() ? QString() : "  (" + API_SERVER->lastError() + ")")
