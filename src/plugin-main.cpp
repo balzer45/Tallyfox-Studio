@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 #include <obs-module.h>
+#include <cstring>
 #include <obs-frontend-api.h>
 #include <obs.hpp>
 
@@ -118,6 +119,42 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 	g_loadedFromCollection = true;
 }
 
+/* Nothing is heard locally until something is picked in Tallyfox's
+ * headphones: turn off OBS's own audio monitoring on every source, which OBS
+ * otherwise restores from the scene collection. */
+static void monitoringOff(obs_source_t *src)
+{
+	if (!src || !(obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO))
+		return;
+	const char *name = obs_source_get_name(src);
+	if (obs_source_get_monitoring_type(src) != OBS_MONITORING_TYPE_NONE) {
+		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_NONE);
+		blog(LOG_INFO, "[tallyfox] Turned off OBS audio monitoring on '%s' (startup)", name);
+	}
+	if (strcmp(obs_source_get_unversioned_id(src), "browser_source") == 0) {
+		OBSDataAutoRelease st = obs_source_get_settings(src);
+		if (!obs_data_get_bool(st, "reroute_audio"))
+			blog(LOG_INFO,
+			     "[tallyfox] Browser source '%s' plays its sound straight to the computer "
+			     "(\"Control audio via OBS\" is off)",
+			     name);
+	}
+}
+
+static void monitoringOffOnLoad()
+{
+	/* OBS's own sources, then Tallyfox's inputs (private, so not enumerated) */
+	obs_enum_sources(
+		[](void *, obs_source_t *src) {
+			monitoringOff(src);
+			return true;
+		},
+		nullptr);
+	for (int i = 0; i < ENGINE->inputCount(); i++)
+		if (auto *in = ENGINE->inputAt(i))
+			monitoringOff(in->source);
+}
+
 static void afterCollectionLoaded()
 {
 	/* NDI inputs without DistroAV: offer to install it (once OBS has settled) */
@@ -132,6 +169,7 @@ static void afterCollectionLoaded()
 		OBSDataAutoRelease empty = obs_data_create();
 		API_SERVER->load(empty);
 	}
+	monitoringOffOnLoad();
 	if (OpenMixSettings::get().takeOverProgram) {
 		/* the frontend restores its own current scene right after loading,
 		 * so take over on the next event-loop pass */

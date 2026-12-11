@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.9
+
+- Nothing is heard on the computer at startup. When OBS starts or a project opens, Tallyfox turns off OBS's own audio monitoring on every source. OBS restores that setting from the project, and Tallyfox's headphones didn't show it. Pick something in the headphones to listen to it.
+- The OBS log notes any browser source whose "Control audio via OBS" is off. Those play their sound straight to the computer, whatever the monitoring is set to.
+
 ## 0.9.8
 
 - New option: run OBS in the background. Turn it on in Settings (General): "Run OBS in the background". The OBS window is hidden instead of minimised, so it has no taskbar button and its preview stops drawing. Closing Tallyfox quits OBS. If you are streaming or recording, OBS still asks first.
