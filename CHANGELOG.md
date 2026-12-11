@@ -16,7 +16,6 @@ window (Help → Check for Updates… → Show Details…).
   Files can be on disk or on the web. Local files reload the moment they are saved; web sources reload on a timer.
 - Bind any column to a title field, or to a text, image or browser input. Click a row to put it on air, step with Previous and Next, or turn on Auto next every few seconds. A column that is missing leaves its field alone.
 - vMix data source functions: `DataSourceSelectRow`, `DataSourceNextRow`, `DataSourcePreviousRow`, `DataSourceAutoNextOn`, `DataSourceAutoNextOff`, `DataSourceAutoNextOnOff`, `DataSourcePlay`, `DataSourcePause` and `DataSourcePlayPause`, all with `Value=Name,Table,Row`. There is also `DataSourceReload`.
-- Fixed: designed titles no longer leak a little memory each when OBS quits.
 
 ## 0.10.0
 
