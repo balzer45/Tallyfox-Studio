@@ -107,6 +107,10 @@ target_sources(
     src/ui/obs-display.cpp
     src/ui/obs-display.hpp
     src/ui/main-window.cpp
+    src/ui/screen-cover.cpp
+    src/ui/click-guard.cpp
+    src/ui/click-guard.hpp
+    src/ui/screen-cover.hpp
     src/ui/main-window.hpp
     src/ui/dialogs.cpp
     src/ui/dialogs.hpp

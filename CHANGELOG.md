@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.3
+
+- Fixed the Tallyfox window getting stuck on macOS, where every click only greyed the button and nothing happened until the window was closed and reopened. The cause: the Mac sometimes never delivers the mouse release, so a click never finishes. Tallyfox now checks with the system and, if the button is already up, finishes the click itself. When this happens, the OBS log says "the system lost a mouse release".
+- On macOS, display outputs, fullscreen projectors and monitor walls no longer use macOS full screen, which moves the window to its own Space with an animation. They now cover the screen with a borderless window above the menu bar. A display output closed or restarted during that animation could leave an invisible window over Tallyfox.
+- Display outputs no longer take keyboard focus from the Tallyfox window when they start.
+- The debug report lists every open window and dialog, which one is active, and what is holding the mouse, to help track down a window that stops responding.
+
 ## 0.9.2
 
 - **Delay for any input.** Right-click an input → **Delay…** to hold back its picture (up to 10 seconds) and its sound (up to 20 seconds). Use it, for example, to line graphics or local cameras up with a remote feed that arrives late.

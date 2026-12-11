@@ -3,6 +3,8 @@
  */
 #include "main-window.hpp"
 #include "../input-delay.hpp"
+#include "screen-cover.hpp"
+#include "click-guard.hpp"
 static void openDelayDialog(const QString &key, QWidget *parent);
 #include "../ndi-setup.hpp"
 #include "../media-files.hpp"
@@ -1122,14 +1124,16 @@ ProjectorWindow::ProjectorWindow(const QString &feed, int screen, QWidget *paren
 	m_display->setBackground(0x000000);
 	l->addWidget(m_display);
 	connect(m_display, &OMDisplay::doubleClicked, this, [this]() {
-		isFullScreen() ? showNormal() : showFullScreen();
+		if (ScreenCover::covering(this))
+			ScreenCover::uncover(this);
+		else
+			ScreenCover::cover(this, QWidget::screen());
 	});
 	refreshSource();
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ProjectorWindow::refreshSource);
 	QList<QScreen *> screens = QGuiApplication::screens();
 	if (screen >= 0 && screen < screens.size()) {
-		setGeometry(screens[screen]->geometry());
-		showFullScreen();
+		ScreenCover::cover(this, screens[screen]);
 	} else {
 		resize(960, 540);
 		show();
@@ -1166,7 +1170,10 @@ void ProjectorWindow::keyPressEvent(QKeyEvent *e)
 
 void ProjectorWindow::mouseDoubleClickEvent(QMouseEvent *)
 {
-	isFullScreen() ? showNormal() : showFullScreen();
+	if (ScreenCover::covering(this))
+		ScreenCover::uncover(this);
+	else
+		ScreenCover::cover(this, screen());
 }
 
 /* ------------------------------------------------------------------ */
@@ -1780,6 +1787,7 @@ void OpenMixWindow::buildMenus()
 		}
 	});
 	grabTimer->start(1000);
+	ClickGuard::install();
 	help->addSeparator();
 	help->addAction("Install NDI (DistroAV + NDI Runtime)…", this, [this]() {
 		if (NdiSetup::available())

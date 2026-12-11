@@ -2,6 +2,7 @@
  * Tallyfox Studio - monitor wall (see monitor-window.hpp)
  */
 #include "monitor-window.hpp"
+#include "screen-cover.hpp"
 #include "main-window.hpp"
 #include "obs-display.hpp"
 #include "../audio-monitor.hpp"
@@ -897,15 +898,12 @@ void MonitorWindow::showOnScreen(int screen)
 	QList<QScreen *> screens = QGuiApplication::screens();
 	if (screen >= 0 && screen < screens.size()) {
 		m_screen = screen;
-		if (isFullScreen())
-			showNormal();
-		setGeometry(screens[screen]->geometry());
-		showFullScreen();
+		ScreenCover::cover(this, screens[screen]);
 	} else {
 		m_screen = -1;
-		showNormal();
+		ScreenCover::uncover(this);
 	}
-	m_toolbar->setVisible(!isFullScreen());
+	m_toolbar->setVisible(!ScreenCover::covering(this));
 	emit stateChanged();
 }
 
@@ -914,12 +912,12 @@ void MonitorWindow::keyPressEvent(QKeyEvent *e)
 	if (e->key() == Qt::Key_Escape) {
 		if (m_zoomed >= 0)
 			toggleZoom(m_zoomed);
-		else if (isFullScreen())
+		else if (ScreenCover::covering(this))
 			showOnScreen(-1);
 		return;
 	}
 	if (e->key() == Qt::Key_F11) {
-		if (isFullScreen()) {
+		if (ScreenCover::covering(this)) {
 			showOnScreen(-1);
 		} else {
 			QScreen *s = screen();
@@ -949,7 +947,7 @@ void MonitorWindow::save(obs_data_t *d) const
 	}
 	obs_data_set_array(d, "feeds", arr);
 	obs_data_set_string(d, "geometry", saveGeometry().toBase64().constData());
-	obs_data_set_int(d, "screen", isFullScreen() ? m_screen : -1);
+	obs_data_set_int(d, "screen", ScreenCover::covering(this) ? m_screen : -1);
 }
 
 void MonitorWindow::load(obs_data_t *d)

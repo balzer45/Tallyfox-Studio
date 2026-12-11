@@ -3,6 +3,7 @@
  * SDI/HDMI (DeckLink), HDMI/DisplayPort screens, NDI, RTMP/SRT/RIST streams and ISO recorders.
  */
 #include "outputs.hpp"
+#include "ui/screen-cover.hpp"
 #include "engine.hpp"
 #include "input-audio-tap.hpp"
 #include "ui/obs-display.hpp"
@@ -1116,8 +1117,8 @@ bool ExternalOutputManager::startDisplay(ExternalOutput *o)
 	auto *w = new DisplayOutputWindow();
 	w->setWindowTitle("Tallyfox Output - " + o->name);
 	w->display->setSource(sourceFor(o));
-	w->setGeometry(screen->geometry());
-	w->showFullScreen();
+	w->setAttribute(Qt::WA_ShowWithoutActivating); /* the Tallyfox window keeps the keyboard */
+	ScreenCover::cover(w, screen);
 	o->window = w;
 	QString id = o->id;
 	connect(w, &QObject::destroyed, this, [this, id]() {
@@ -1769,6 +1770,8 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 	if (o->window) {
 		QWidget *w = o->window;
 		o->window = nullptr;
+		obs_log(LOG_INFO, "Display output '%s' closed", o->name.toUtf8().constData());
+		w->hide();
 		w->close();
 	}
 	std::vector<OBSEncoder> enc = o->audioEncoders;

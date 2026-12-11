@@ -282,10 +282,42 @@ static QString stateSection()
 	return r;
 }
 
+/* every open window: what could be in front of, or blocking, the Tallyfox window */
+QString windowsSection()
+{
+	QString r = "\nWindows (front-most state as the report was made):\n";
+	auto name = [](const QWidget *w) {
+		return w ? QStringLiteral("%1 '%2'").arg(QString::fromUtf8(w->metaObject()->className()), w->windowTitle())
+			 : QStringLiteral("none");
+	};
+	r += "  active window: " + name(QApplication::activeWindow()) + "\n";
+	r += "  modal dialog: " + name(QApplication::activeModalWidget()) + "\n";
+	r += "  popup: " + name(QApplication::activePopupWidget()) + "\n";
+	r += "  holding the mouse: " + name(QWidget::mouseGrabber()) + "\n";
+	r += QStringLiteral("  mouse buttons Qt thinks are down: %1\n").arg((int)QApplication::mouseButtons());
+	for (QWidget *w : QApplication::topLevelWidgets()) {
+		if (!w->isVisible())
+			continue;
+		const QRect g = w->geometry();
+		r += QStringLiteral("  - %1%2%3%4 at %5,%6 %7x%8 opacity %9\n")
+			     .arg(name(w))
+			     .arg(w->isModal() ? QStringLiteral(" [modal]") : QString())
+			     .arg(w->isActiveWindow() ? QStringLiteral(" [active]") : QString())
+			     .arg(w->isFullScreen() ? QStringLiteral(" [full screen]") : QString())
+			     .arg(g.x())
+			     .arg(g.y())
+			     .arg(g.width())
+			     .arg(g.height())
+			     .arg(w->windowOpacity(), 0, 'f', 2);
+	}
+	return r;
+}
+
 QString buildReport()
 {
 	QString r = "===== Tallyfox Studio debug report =====\n";
 	r += stateSection();
+	r += windowsSection();
 	r += obsLogs();
 	r += "\n===== end =====\n";
 	return redact(r);
