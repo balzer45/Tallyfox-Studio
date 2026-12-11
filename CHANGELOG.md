@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.16.2
+
+- Mixer strips now grow up to 170 px wide (was 110), so a few inputs fill a wide mixer.
+- Buses no longer all show just because OBS's Mic/Aux or Desktop Audio is on every track (OBS's
+  default). Those count toward a bus only once you've chosen their tracks in OBS's mixer, and
+  not while they're muted.
+
 ## 0.16.1
 
 - **The mixer fits your window.** Input strips widen or narrow with the mixer's part of the window,
