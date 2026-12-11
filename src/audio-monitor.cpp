@@ -498,7 +498,7 @@ void AudioMonitor::updateGains(Listener *l)
 				const QString key = t->target.mid(6);
 				Input *in = ENGINE->inputByKey(key);
 				if (in && in->source && (in->audioBuses & (1u << bus)) && ENGINE->isAudible(key))
-					g = obs_source_get_volume(in->source);
+					g = obs_source_get_volume(in->source) * ENGINE->sendGain(key, bus);
 			} else {
 				OBSSource src = sourceForTarget(t->target);
 				if (src && !obs_source_muted(src) && (obs_source_get_audio_mixers(src) & (1u << bus)))

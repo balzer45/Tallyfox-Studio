@@ -59,6 +59,7 @@ target_sources(
   PRIVATE
     src/plugin-main.cpp
     src/engine.cpp
+    src/bus-sends.cpp
     src/calls.cpp
     src/debug-log.cpp
     src/calls.hpp

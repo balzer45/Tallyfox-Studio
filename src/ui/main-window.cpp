@@ -48,6 +48,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QToolTip>
 #include <QCheckBox>
 #include <QMenu>
+#include <QWidgetAction>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QDialogButtonBox>
@@ -144,6 +145,7 @@ QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
 QPushButton#busBtn { padding: 1px 0px; min-width: 18px; font-size: 10px; }
 QPushButton#busBtn:checked { background: #1d4f91; border-color: #3b82f6; color: white; }
+QPushButton#busBtn[trim="true"] { text-decoration: underline; font-style: italic; }
 QScrollArea { border: none; background: transparent; }
 QTableWidget, QListWidget, QTreeWidget { background: #15171a; alternate-background-color: #1b1e22; gridline-color: #33373e; border: 1px solid #33373e; }
 QHeaderView::section { background: #2a2d33; padding: 4px; border: none; border-right: 1px solid #3b4048; }
@@ -1026,6 +1028,42 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 		m_bus[b]->setToolTip("Send this input to " + OpenMixEngine::busLongName(b));
 		busGrid->addWidget(m_bus[b], b / 3, b % 3);
 		connect(m_bus[b], &QPushButton::clicked, this, [this, b](bool on) { ENGINE->setAudioBus(m_key, b, on); });
+		/* right-click: this input's own level to the bus */
+		m_bus[b]->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(m_bus[b], &QPushButton::customContextMenuRequested, this, [this, b](const QPoint &pos) {
+			QMenu menu(this);
+			const QString bus = OpenMixEngine::busLongName(b);
+			if (!ENGINE->hasSendLevels(m_key)) {
+				menu.addAction("This input can't have its own level per bus")->setEnabled(false);
+				menu.exec(m_bus[b]->mapToGlobal(pos));
+				return;
+			}
+			auto *box = new QWidget(&menu);
+			auto *bl = new QVBoxLayout(box);
+			bl->setContentsMargins(10, 6, 10, 6);
+			auto *title = new QLabel(box);
+			auto *slider = new QSlider(Qt::Horizontal, box);
+			slider->setObjectName("sendLevel");
+			slider->setRange(0, 100);
+			slider->setMinimumWidth(180);
+			slider->setValue((int)std::lround(ENGINE->sendLevel(m_key, b)));
+			auto show = [title, bus](int v) {
+				title->setText(QStringLiteral("Level to %1: %2 dB").arg(bus, dbText(faderDb(v))));
+			};
+			show(slider->value());
+			connect(slider, &QSlider::valueChanged, &menu, [this, b, show](int v) {
+				show(v);
+				ENGINE->setSendLevel(m_key, b, v);
+			});
+			bl->addWidget(title);
+			bl->addWidget(slider);
+			auto *wa = new QWidgetAction(&menu);
+			wa->setDefaultWidget(box);
+			menu.addAction(wa);
+			menu.addAction("Reset to 0 dB (same as the input fader)", this,
+				       [this, b]() { ENGINE->setSendLevel(m_key, b, 100); });
+			menu.exec(m_bus[b]->mapToGlobal(pos));
+		});
 	}
 	v->addLayout(busGrid);
 
@@ -1113,8 +1151,18 @@ void MixerStrip::refresh()
 	m_afv->setChecked(!in->audioAlwaysOn);
 	m_autoGain->setChecked(in->autoGain);
 	m_faderDb->setText(dbText(faderDb(m_fader->value())));
-	for (int b = 0; b < kAudioBuses; b++)
+	for (int b = 0; b < kAudioBuses; b++) {
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
+		{
+			const double lvl = ENGINE->sendLevel(m_key, b);
+			const bool trim = ENGINE->hasSendLevels(m_key) && lvl < 99.5;
+			setProp(m_bus[b], "trim", trim);
+			m_bus[b]->setToolTip(QStringLiteral("Send this input to %1").arg(OpenMixEngine::busLongName(b)) +
+					     (trim ? QStringLiteral(" at %1 dB").arg(dbText(faderDb(lvl))) : QString()) +
+					     (ENGINE->hasSendLevels(m_key) ? QStringLiteral(". Right-click: its level to this bus.")
+									   : QString()));
+		}
+	}
 	m_mediaRow->setVisible(isMediaInput(in));
 	refreshFx();
 	m_updating = false;
@@ -1554,7 +1602,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	{
 		auto *master = new QFrame(m_mixerContainer);
 		master->setObjectName("strip");
-		master->setFixedWidth(60);
+		master->setFixedWidth(64);
 		auto *mv = new QVBoxLayout(master);
 		mv->setContentsMargins(4, 4, 4, 4);
 		auto *ml = new QLabel("MASTER", master);
@@ -1570,7 +1618,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		m_busPeak[0]->setToolTip("Highest Master peak of the last 2 seconds (dBFS)");
 		mv->addWidget(ml);
 		mv->addWidget(m_busPeak[0]);
-		mv->addWidget(m_masterMeter, 1);
+		auto *mh = new QHBoxLayout();
+		mh->setSpacing(2);
+		mh->addWidget(m_masterMeter, 1);
+		m_busFader[0] = new QSlider(Qt::Vertical, master);
+		mh->addWidget(m_busFader[0]);
+		mv->addLayout(mh, 1);
+		m_busMute[0] = new QPushButton("M", master);
+		mv->addWidget(m_busMute[0]);
 		m_busHp[0] = new QPushButton("🎧", master);
 		m_mixerLayout->addWidget(master);
 		m_busMeters[0] = m_masterMeter;
@@ -1595,12 +1650,20 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busPeak[b] = new QLabel(dbText(-100), buses);
 			m_busPeak[b]->setAlignment(Qt::AlignCenter);
 			m_busPeak[b]->setObjectName("peakReadout");
-			m_busPeak[b]->setFixedWidth(22);
+			m_busPeak[b]->setFixedWidth(34);
 			col->addWidget(m_busPeak[b], 0, Qt::AlignHCenter);
 			/* the bus letter is its headphone button */
 			m_busHp[b] = new QPushButton(OpenMixEngine::busName(b), buses);
-			m_busHp[b]->setFixedWidth(22);
-			col->addWidget(m_busMeters[b], 1, Qt::AlignHCenter);
+			m_busHp[b]->setFixedWidth(34);
+			auto *mf = new QHBoxLayout();
+			mf->setSpacing(1);
+			mf->addWidget(m_busMeters[b]);
+			m_busFader[b] = new QSlider(Qt::Vertical, buses);
+			mf->addWidget(m_busFader[b]);
+			col->addLayout(mf, 1);
+			m_busMute[b] = new QPushButton("M", buses);
+			m_busMute[b]->setFixedWidth(34);
+			col->addWidget(m_busMute[b]);
 			col->addWidget(m_busHp[b]);
 			bh->addLayout(col);
 		}
@@ -1618,6 +1681,25 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		}
 		m_busHp[0]->parentWidget()->layout()->addWidget(m_busHp[0]);
 		connect(AUDIOMON, &AudioMonitor::changed, this, &OpenMixWindow::refreshListen);
+		for (int b = 0; b < kAudioBuses; b++) {
+			QSlider *f = m_busFader[b];
+			f->setRange(0, 100);
+			f->setFocusPolicy(Qt::NoFocus);
+			f->setToolTip(QStringLiteral("%1 fader (scales every input sent to it)")
+					      .arg(OpenMixEngine::busLongName(b)));
+			connect(f, &QSlider::valueChanged, this, [this, b](int v) {
+				if (!m_busFader[b]->signalsBlocked())
+					ENGINE->setBusVolume(b, v);
+			});
+			QPushButton *m = m_busMute[b];
+			m->setObjectName("muteBtn");
+			m->setCheckable(true);
+			m->setFocusPolicy(Qt::NoFocus);
+			m->setToolTip("Mute " + OpenMixEngine::busLongName(b));
+			connect(m, &QPushButton::clicked, this, [b](bool on) { ENGINE->setBusMuted(b, on); });
+		}
+		connect(ENGINE, &OpenMixEngine::busLevelsChanged, this, &OpenMixWindow::refreshBusLevels);
+		refreshBusLevels();
 	}
 	m_mixerLayout->addStretch(1);
 	mixerScroll->setWidget(m_mixerContainer);
@@ -2715,4 +2797,22 @@ void OpenMixWindow::showFunctionReference()
 {
 	FunctionReferenceDialog dlg(this);
 	dlg.exec();
+}
+
+void OpenMixWindow::refreshBusLevels()
+{
+	for (int b = 0; b < kAudioBuses; b++) {
+		if (QSlider *f = m_busFader[b]) {
+			const int v = (int)std::lround(ENGINE->busVolume(b));
+			if (f->value() != v) {
+				QSignalBlocker block(f);
+				f->setValue(v);
+			}
+			f->setToolTip(QStringLiteral("%1 fader: %2 dB (scales every input sent to it)")
+					      .arg(OpenMixEngine::busLongName(b), dbText(faderDb(v))));
+		}
+		if (QPushButton *m = m_busMute[b])
+			if (m->isChecked() != ENGINE->busMuted(b))
+				m->setChecked(ENGINE->busMuted(b));
+	}
 }

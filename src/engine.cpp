@@ -26,6 +26,7 @@
 #include <QUuid>
 #include <QPointer>
 #include <QTimer>
+#include <QDateTime>
 #include <cmath>
 #include <algorithm>
 
@@ -728,11 +729,14 @@ void OpenMixEngine::attachInputRuntime(Input *in)
 
 	in->busItem = obs_scene_add(m_audioBus, in->source);
 	obs_sceneitem_set_visible(in->busItem, false);
-	obs_source_set_audio_mixers(in->source, in->audioBuses);
+	if (BusSends::canSend(in->source))
+		in->sends = std::make_unique<BusSends>(in->source);
+	applyAudioRouting(in);
 }
 
 void OpenMixEngine::detachInputRuntime(Input *in)
 {
+	in->sends.reset(); /* its sends leave every scene */
 	AutoGain::release(in);
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
@@ -958,6 +962,8 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	dup->overlayAudio = in->overlayAudio;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
+	for (int b = 0; b < kAudioBuses; b++)
+		dup->sendPct[b] = in->sendPct[b];
 	setAudioBuses(dup->key, in->audioBuses);
 	dup->zoom = in->zoom;
 	dup->panX = in->panX;
@@ -1017,14 +1023,18 @@ void OpenMixEngine::applyLayer(Input *in, int layer)
 		l.item = nullptr;
 	}
 	Input *src = inputByKey(l.inputKey);
-	if (!src || src == in)
+	if (!src || src == in) {
+		refreshLayerSends(in);
 		return;
+	}
 
 	/* reference the layer input's *primary source* (not its composite)
 	 * so layers can never recurse */
 	l.item = obs_scene_add(in->scene, src->source);
-	if (!l.item)
+	if (!l.item) {
+		refreshLayerSends(in);
 		return;
+	}
 
 	/* keep stacking order: main item at bottom, then layers 1..10 */
 	int pos = 1;
@@ -1045,6 +1055,7 @@ void OpenMixEngine::applyLayer(Input *in, int layer)
 	obs_sceneitem_crop crop = {(int)l.cropL, (int)l.cropT, (int)l.cropR, (int)l.cropB};
 	obs_sceneitem_set_crop(l.item, &crop);
 	obs_sceneitem_set_visible(l.item, l.enabled);
+	refreshLayerSends(in); /* the layer input's bus sends go with it */
 }
 
 void OpenMixEngine::setLayer(const QString &inputKey, int layer, const QString &layerInputKey)
@@ -1068,6 +1079,7 @@ void OpenMixEngine::setLayerEnabled(const QString &inputKey, int layer, bool ena
 	in->layers[layer].enabled = enabled;
 	if (in->layers[layer].item)
 		obs_sceneitem_set_visible(in->layers[layer].item, enabled);
+	refreshLayerSends(in);
 	emit inputUpdated(inputKey);
 	emit tallyChanged();
 }
@@ -1591,6 +1603,8 @@ void OpenMixEngine::refreshAudioBus()
 		bool want = in->audioAlwaysOn && !live;
 		if (obs_sceneitem_visible(in->busItem) != want)
 			obs_sceneitem_set_visible(in->busItem, want);
+		if (in->sends)
+			setSendItemsVisible(m_audioBus, in.get(), want);
 	}
 }
 
@@ -1635,7 +1649,7 @@ void OpenMixEngine::setAudioBuses(const QString &key, uint32_t mask)
 	if (!in)
 		return;
 	in->audioBuses = mask & kAllAudioBuses;
-	obs_source_set_audio_mixers(in->source, in->audioBuses);
+	applyAudioRouting(in);
 	emit inputUpdated(key);
 }
 
@@ -2087,6 +2101,13 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "audio_buses", in->audioBuses);
+		OBSDataArrayAutoRelease sends = obs_data_array_create();
+		for (int b = 0; b < kAudioBuses; b++) {
+			OBSDataAutoRelease v = obs_data_create();
+			obs_data_set_double(v, "level", in->sendPct[b]);
+			obs_data_array_push_back(sends, v);
+		}
+		obs_data_set_array(o, "bus_sends", sends);
 		obs_data_set_bool(o, "loop", in->loop);
 		obs_data_set_double(o, "zoom", in->zoom);
 		obs_data_set_double(o, "pan_x", in->panX);
@@ -2140,6 +2161,14 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_array_push_back(ovs, o);
 	}
 	obs_data_set_array(data, "overlays", ovs);
+	OBSDataArrayAutoRelease buses = obs_data_array_create();
+	for (int b = 0; b < kAudioBuses; b++) {
+		OBSDataAutoRelease v = obs_data_create();
+		obs_data_set_double(v, "volume", m_busPct[b]);
+		obs_data_set_bool(v, "muted", m_busMuted[b]);
+		obs_data_array_push_back(buses, v);
+	}
+	obs_data_set_array(data, "bus_levels", buses);
 	obs_data_set_int(data, "overlay_count", m_overlayCount);
 	obs_data_set_int(data, "overlay_count_version", 2);
 	obs_data_set_int(data, "ftb_duration", m_ftbDurationMs);
@@ -2196,7 +2225,12 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
 					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
 					 : 1u;
-		obs_source_set_audio_mixers(in->source, in->audioBuses);
+		if (OBSDataArrayAutoRelease sends = obs_data_get_array(o, "bus_sends"))
+			for (size_t b = 0; b < obs_data_array_count(sends) && b < (size_t)kAudioBuses; b++) {
+				OBSDataAutoRelease v = obs_data_array_item(sends, b);
+				in->sendPct[b] = std::clamp(obs_data_get_double(v, "level"), 0.0, 100.0);
+			}
+		applyAudioRouting(in);
 		in->loop = obs_data_get_bool(o, "loop");
 		if (obs_data_get_bool(o, "auto_gain"))
 			setAutoGain(key, true);
@@ -2296,6 +2330,20 @@ void OpenMixEngine::load(obs_data_t *data)
 	if (obs_data_has_user_value(data, "ftb_duration"))
 		m_ftbDurationMs = (int)obs_data_get_int(data, "ftb_duration");
 
+	{
+		OBSDataArrayAutoRelease buses = obs_data_get_array(data, "bus_levels");
+		for (int b = 0; b < kAudioBuses; b++) {
+			OBSDataAutoRelease v = buses && (size_t)b < obs_data_array_count(buses)
+						       ? obs_data_array_item(buses, b)
+						       : nullptr;
+			m_busPct[b] = v && obs_data_has_user_value(v, "volume")
+					      ? std::clamp(obs_data_get_double(v, "volume"), 0.0, 100.0)
+					      : 100.0;
+			m_busMuted[b] = v && obs_data_get_bool(v, "muted");
+			applyBusGain(b);
+		}
+		emit busLevelsChanged();
+	}
 	OBSDataArrayAutoRelease inputs = obs_data_get_array(data, "inputs");
 	restoreInputs(inputs, false, {});
 
@@ -2316,4 +2364,182 @@ void OpenMixEngine::load(obs_data_t *data)
 	emit tallyChanged();
 	emit transitionSettingsChanged();
 	emit stateLoaded();
+}
+
+/* ------------------------------------------------------------------ */
+/* bus faders and per-bus send levels (bus-sends.hpp)                 */
+
+void OpenMixEngine::applyBusGain(int bus)
+{
+	BusSends::setBusGain(bus, m_busMuted[bus] ? 0.0f : percentToMul(m_busPct[bus]));
+}
+
+double OpenMixEngine::busVolume(int bus) const
+{
+	return bus >= 0 && bus < kAudioBuses ? m_busPct[bus] : 0.0;
+}
+
+bool OpenMixEngine::busMuted(int bus) const
+{
+	return bus >= 0 && bus < kAudioBuses && m_busMuted[bus];
+}
+
+void OpenMixEngine::setBusVolume(int bus, double percent)
+{
+	if (bus < 0 || bus >= kAudioBuses)
+		return;
+	if (m_busFade[bus]) {
+		m_busFade[bus]->stop();
+		m_busFade[bus]->deleteLater();
+		m_busFade[bus] = nullptr;
+	}
+	m_busPct[bus] = std::clamp(percent, 0.0, 100.0);
+	applyBusGain(bus);
+	emit busLevelsChanged();
+}
+
+void OpenMixEngine::fadeBusVolume(int bus, double percent, int ms)
+{
+	if (bus < 0 || bus >= kAudioBuses)
+		return;
+	const double start = m_busPct[bus], target = std::clamp(percent, 0.0, 100.0);
+	if (ms <= 0) {
+		setBusVolume(bus, target);
+		return;
+	}
+	setBusVolume(bus, start); /* stops a fade already running */
+	auto *timer = new QTimer(this);
+	m_busFade[bus] = timer;
+	const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
+	connect(timer, &QTimer::timeout, this, [this, bus, start, target, ms, t0, timer]() {
+		const double f = std::min(1.0, (QDateTime::currentMSecsSinceEpoch() - t0) / (double)ms);
+		m_busPct[bus] = start + (target - start) * f;
+		applyBusGain(bus);
+		emit busLevelsChanged();
+		if (f >= 1.0) {
+			timer->stop();
+			timer->deleteLater();
+			if (m_busFade[bus] == timer)
+				m_busFade[bus] = nullptr;
+		}
+	});
+	timer->start(20);
+}
+
+void OpenMixEngine::setBusMuted(int bus, bool muted)
+{
+	if (bus < 0 || bus >= kAudioBuses)
+		return;
+	m_busMuted[bus] = muted;
+	applyBusGain(bus);
+	emit busLevelsChanged();
+}
+
+double OpenMixEngine::sendLevel(const QString &key, int bus) const
+{
+	Input *in = inputByKey(key);
+	return in && bus >= 0 && bus < kAudioBuses ? in->sendPct[bus] : 100.0;
+}
+
+bool OpenMixEngine::hasSendLevels(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in && in->sends;
+}
+
+void OpenMixEngine::setSendLevel(const QString &key, int bus, double percent)
+{
+	Input *in = inputByKey(key);
+	if (!in || bus < 0 || bus >= kAudioBuses)
+		return;
+	in->sendPct[bus] = std::clamp(percent, 0.0, 100.0);
+	if (in->sends)
+		in->sends->setLevel(bus, percentToMul(in->sendPct[bus]));
+	emit inputUpdated(key);
+}
+
+/* the input's buses: through its sends (each at its own level) or, for inputs that can't, OBS's
+ * direct routing */
+void OpenMixEngine::applyAudioRouting(Input *in)
+{
+	if (!in->sends) {
+		obs_source_set_audio_mixers(in->source, in->audioBuses);
+		return;
+	}
+	obs_source_set_audio_mixers(in->source, 0);
+	for (int b = 0; b < kAudioBuses; b++)
+		in->sends->setLevel(b, percentToMul(in->sendPct[b]));
+	const std::vector<int> added = in->sends->setRouting(in->audioBuses);
+	if (added.empty())
+		return;
+	const bool busVisible = in->busItem && obs_sceneitem_visible(in->busItem);
+	for (int b : added) {
+		obs_source_t *s = in->sends->send(b);
+		obs_scene_add(in->scene, s);
+		if (obs_sceneitem_t *bi = obs_scene_add(m_audioBus, s))
+			obs_sceneitem_set_visible(bi, busVisible);
+	}
+	for (auto &host : m_inputs)
+		for (auto &l : host->layers)
+			if (l.item && l.inputKey == in->key) {
+				refreshLayerSends(host.get());
+				break;
+			}
+}
+
+static std::vector<obs_sceneitem_t *> sendItemsOf(obs_scene_t *scene)
+{
+	std::vector<obs_sceneitem_t *> items;
+	obs_scene_enum_items(
+		scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *p) {
+			if (BusSends::isSend(obs_sceneitem_get_source(item))) {
+				obs_sceneitem_addref(item);
+				static_cast<std::vector<obs_sceneitem_t *> *>(p)->push_back(item);
+			}
+			return true;
+		},
+		&items);
+	return items; /* each holds a reference: release it */
+}
+
+/* a host input's scene carries the sends of the inputs it shows as layers (they are heard
+ * with the layer, as before), shown and hidden with the layer */
+void OpenMixEngine::refreshLayerSends(Input *host)
+{
+	if (!host->scene)
+		return;
+	for (obs_sceneitem_t *item : sendItemsOf(host->scene)) {
+		if (!host->sends || !host->sends->owns(obs_sceneitem_get_source(item)))
+			obs_sceneitem_remove(item);
+		obs_sceneitem_release(item);
+	}
+	for (auto &l : host->layers) {
+		if (!l.item)
+			continue;
+		Input *src = inputByKey(l.inputKey);
+		if (!src || src == host || !src->sends)
+			continue;
+		for (int b = 0; b < kAudioBuses; b++)
+			if (obs_source_t *s = src->sends->send(b))
+				if (obs_sceneitem_t *item = obs_scene_add(host->scene, s))
+					obs_sceneitem_set_visible(item, l.enabled);
+	}
+}
+
+void OpenMixEngine::setSendItemsVisible(obs_scene_t *scene, Input *in, bool visible)
+{
+	for (obs_sceneitem_t *item : sendItemsOf(scene)) {
+		if (in->sends->owns(obs_sceneitem_get_source(item)) && obs_sceneitem_visible(item) != visible)
+			obs_sceneitem_set_visible(item, visible);
+		obs_sceneitem_release(item);
+	}
+}
+
+float OpenMixEngine::sendGain(const QString &key, int bus) const
+{
+	Input *in = inputByKey(key);
+	if (!in || !in->sends || bus < 0 || bus >= kAudioBuses)
+		return 1.0f; /* direct routing: no send level, no bus fader */
+	return percentToMul(in->sendPct[bus]) * (m_busMuted[bus] ? 0.0f : percentToMul(m_busPct[bus]));
 }

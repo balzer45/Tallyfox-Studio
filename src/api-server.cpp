@@ -784,13 +784,14 @@ QString ApiServer::stateXml()
 	x += "<audio>";
 	for (int b = 0; b < kAudioBuses; b++) {
 		auto lv = ENGINE->busLevels(b);
-		x += QStringLiteral("<%1 volume=\"100\" muted=\"False\" meterF1=\"%2\" meterF2=\"%3\"%4/>")
+		x += QStringLiteral("<%1 volume=\"%5\" muted=\"%6\" meterF1=\"%2\" meterF2=\"%3\"%4/>")
 			     .arg(b == 0 ? QStringLiteral("master") : QStringLiteral("bus") + OpenMixEngine::busName(b))
 			     .arg(std::pow(10.0, lv->peakL.load() / 20.0), 0, 'f', 4)
 			     .arg(std::pow(10.0, lv->peakR.load() / 20.0), 0, 'f', 4)
 			     .arg((b == 0 ? QStringLiteral(" headphonesVolume=\"%1\"").arg(std::lround(AUDIOMON->volume() * 100))
 					      : QString()) +
-				  QStringLiteral(" solo=\"%1\"").arg(boolStr(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)))));
+				  QStringLiteral(" solo=\"%1\"").arg(boolStr(AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b)))))
+			     .arg(QString::number(ENGINE->busVolume(b), 'f', 2), boolStr(ENGINE->busMuted(b)));
 	}
 	x += "</audio>";
 	/* Tallyfox extra (vMix clients ignore it): every trigger, for buttons and the web controller */

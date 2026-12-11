@@ -54,7 +54,7 @@ and in Tallyfox's update window).
 | **Replace an input** | ✅ Right-click an input → **Replace with** → a new source of any type, or the source of another input (that input is removed). The input keeps its number, name, layers, triggers, shortcuts, Companion buttons, audio routing, fader and filters. Function `ReplaceInput` (Value = another input, or `type:<obs source type>`) |
 | **Program as an input** | ✅ Add Input → **Program (layer the show)**: the Program picture as an input, for layers, overlays or outputs that show the programme with more on top. Placed inside Program itself it shows the previous frame (a mirror-in-mirror effect) and can't lock up |
 | **Copy / paste input properties** | ✅ Right-click an input → **Copy Properties**, then right-click another → **Paste Properties…** and tick what to paste: **layers** (all 10 with positions and crops), **filters** (colour, chroma key, LUT, audio filters… in the same order, enabled or not), **the input's triggers**, **audio** (volume, mute, follows video, buses, auto gain), **position** (zoom / pan), **playback** (loop) and, for inputs of the same type, **source settings**. Paste onto several inputs at once by ticking them in the list. Filters and triggers replace the target's own (or are added after them, if you untick that). Functions `CopyInputProperties` and `PasteInputProperties` (Value = `Layers,Filters,Triggers,Audio,Position,Playback,Source`; empty = all but Source) |
-| **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter. Audio-follows-video applies to every bus |
+| **Audio buses** Master + A–E | ✅ Route each input to any mix of buses with the **M A B C D E** buttons on its mixer strip (or Input Settings). Each bus has its own meter, **fader and mute** (Master too). **Right-click a bus button on a strip to set that input's own level to the bus** (the button is underlined when it isn't 0 dB). Audio-follows-video applies to every bus |
 | **Per-output audio** | ✅ Every SDI / NDI / stream output sends the bus you pick (e.g. Master to the stream, Bus A to the truck, Bus B to a translator), **or one input's audio on its own** (Audio → "Only input N"): before its fader and always on, or following its fader, mute and audio-follows-video. Recorder outputs record several buses as separate tracks. Functions `SetOutputAudioBus`, `SetOutputAudioInput` (Value = `output,input[,follow]`) |
 | **External outputs, unlimited** | ✅ Any number of outputs of any kind. **Each output has its own feed** (Program, clean Program, Overlays only for an external keyer, Preview, Multiview, any input as an ISO, or any OBS scene or source) **and its own overlay channels** (e.g. Program with only overlay 1 on the stage screen, and all overlays on the stream) |
 | SDI / HDMI out (Blackmagic) | ✅ DeckLink SDI ports and the HDMI out of UltraStudio, Intensity and Mini Monitor devices, limited only by the physical ports. Fill + key supported |
@@ -346,10 +346,14 @@ in the vMix connection's options; each field then becomes a Companion variable
 - Calls: `VideoCallVideoSource` (Output1 = program, Output2 = clean,
   Output3 = preview, Output4 = multiview, None = stop), `VideoCallAudioSource`.
 
-**Not possible in OBS:** master and bus faders and bus mutes (OBS buses are
-audio tracks with no level of their own: `SetMasterVolume`, `SetBusXVolume`
-and `BusXAudio` return an error saying so, and the XML reports them at 100%),
-preview overlays, Stinger 2–8, Replay, and input types OBS has no equivalent for.
+- Bus faders and mutes: `SetMasterVolume`, `SetMasterVolumeFade`, `MasterAudio(On/Off)`,
+  `SetBusAVolume`…`SetBusEVolume` (+`Fade`), `BusAAudio`…`BusEAudio` (+`On/Off`), `BusXAudio`
+  (+`On/Off`, Value = M or A–E), `SetBusXVolume` (Value = `bus,level`). The XML reports each
+  bus's volume and mute. `SetBusSend` (Input, Value = `bus,level`) sets an input's own level to
+  one bus.
+
+**Not possible in OBS:** sending a bus into Master (`BusXSendToMaster`), preview overlays,
+Stinger 2–8, Replay, and input types OBS has no equivalent for.
 
 OBS Lua script:
 
@@ -524,10 +528,14 @@ monitor wall also changes it in OBS's Settings → Audio → Advanced. Solo is p
 (after the source's own filters). Actual sound playback was not heard on the build machine (it has no
 sound card), only metered.
 
-Audio buses: OBS has six audio tracks, so Tallyfox offers Master plus buses A–E.
-Buses have meters but no fader of their own (OBS has no per-track
-gain); set levels on the input faders. The buses are OBS tracks 1–6, so OBS's own
-Stream / Record settings can use them too.
+Audio buses: OBS has six audio tracks, so Tallyfox offers Master plus buses A–E. The buses are
+OBS tracks 1–6, so OBS's own Stream / Record settings can use them too. OBS tracks have no level
+of their own, so each input routed to a bus gets a private "send" carrying its audio (after its
+filters, balance and mono) into that one track: its level is the input fader × the input's level
+to that bus × the bus fader. Sends sit next to the input wherever it is heard, so they go live,
+fade with transitions and follow audio-follows-video / always-on exactly like the input, and they
+stay sample-aligned with each other (tested by recording a click track on two tracks). Scenes,
+Program and Mix inputs keep OBS's direct routing: they don't follow bus faders or send levels.
 
 Not included (yet): instant replay with slow-motion (the OBS replay buffer is
 wired in), more than five audio buses, and saving overlay state across restarts.

@@ -3,6 +3,21 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.16.0
+
+- **Bus faders and mutes.** Master and buses A–E now each have a fader and a mute button next to
+  their meter in the mixer. They are saved with the project and work from Companion, shortcuts,
+  triggers and the API: `SetMasterVolume`, `SetBusAVolume`…`SetBusEVolume` (and `…Fade`),
+  `MasterAudio`, `BusAAudio`…`BusEAudio`, `BusXAudio` (Value = M or A–E), `SetBusXVolume`.
+  The XML now reports each bus's real volume and mute.
+- **Each input's own level per bus.** Right-click a bus button (M A B C D E) on an input's mixer
+  strip to set how loud that input is on that bus, from −∞ to 0 dB on the input fader's scale.
+  The button is underlined when the level isn't 0 dB. API: `SetBusSend` (Input, Value = `bus,level`).
+- Bus audio still follows the input exactly: live with it, faded by transitions, always-on when
+  AFV is off, heard as a layer, muted with it. Buses stay sample-aligned with Master. The headphone
+  listen of a bus includes the new levels.
+- Scenes, Program and Mix inputs can't have per-bus levels; they keep the routing they had.
+
 ## 0.15.8
 
 - **Smoother resizing, especially on Windows.** Dragging the window edge or the dividers

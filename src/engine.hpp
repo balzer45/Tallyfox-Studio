@@ -12,6 +12,8 @@
 #include <obs.hpp>
 #include <QObject>
 #include <functional>
+#include <memory>
+#include "bus-sends.hpp"
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -62,6 +64,8 @@ struct Input {
 	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
 	bool overlayAudio = false;  /* heard when on an overlay channel (layers of Program are always heard) */
 	uint32_t audioBuses = 1u;   /* bit 0 = Master, bit 1..5 = buses A..E */
+	double sendPct[6] = {100, 100, 100, 100, 100, 100}; /* level to each bus, fader scale */
+	std::unique_ptr<BusSends> sends; /* per-bus levels (bus-sends.hpp); null: direct routing */
 	bool loop = false;
 	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
 	obs_volmeter_t *volmeter = nullptr;
@@ -215,6 +219,17 @@ public:
 	std::shared_ptr<AudioLevels> busLevels(int bus) const { return m_busLevels[std::clamp(bus, 0, kAudioBuses - 1)]; }
 	void setAudioBuses(const QString &key, uint32_t mask);
 	void setAudioBus(const QString &key, int bus, bool on);
+	/* bus faders (0-100, the input fader's scale) and mutes; bus 0 = Master */
+	double busVolume(int bus) const;
+	void setBusVolume(int bus, double percent);
+	void fadeBusVolume(int bus, double percent, int ms);
+	bool busMuted(int bus) const;
+	void setBusMuted(int bus, bool muted);
+	/* an input's level to one bus (0-100, 100 = as the input fader) */
+	double sendLevel(const QString &key, int bus) const;
+	void setSendLevel(const QString &key, int bus, double percent);
+	bool hasSendLevels(const QString &key) const; /* false: this input can't (scene, Program...) */
+	float sendGain(const QString &key, int bus) const; /* send level x bus fader, as a multiplier */
 	static QString busName(int bus);            /* 0 -> "M", 1 -> "A" ... */
 	static QString busLongName(int bus);        /* "Master", "Bus A" ... */
 	static int busIndex(const QString &name);   /* "M"/"Master"/"A".."E"/"1".."6" -> 0..5, -1 if invalid */
@@ -275,6 +290,7 @@ signals:
 	void inputDuplicated(const QString &fromKey, const QString &newKey);
 	void inputSourceReplaced(const QString &key);
 	void inputUpdated(const QString &key);
+	void busLevelsChanged();
 	void tallyChanged();
 	void audioToolsChanged(); /* an input's EQ/compressor/gate... turned on or off */
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);
@@ -315,6 +331,13 @@ private:
 	bool m_initialized = false;
 	std::vector<std::unique_ptr<Input>> m_inputs;
 	QString m_previewKey, m_programKey;
+	double m_busPct[6] = {100, 100, 100, 100, 100, 100};
+	bool m_busMuted[6] = {};
+	QTimer *m_busFade[6] = {};
+	void applyBusGain(int bus);
+	void applyAudioRouting(Input *in);
+	void refreshLayerSends(Input *host);
+	void setSendItemsVisible(obs_scene_t *scene, Input *in, bool visible);
 	bool m_cueRetake = false;  /* running a take that already waited for its clips */
 	bool m_cuePending = false; /* a take is waiting for its clips: further takes are ignored */
 

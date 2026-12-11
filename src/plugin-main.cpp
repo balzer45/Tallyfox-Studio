@@ -21,6 +21,7 @@
 
 #include "plugin-support.h"
 #include "engine.hpp"
+#include "bus-sends.hpp"
 #include "functions.hpp"
 #include "outputs.hpp"
 #include "calls.hpp"
@@ -319,6 +320,7 @@ bool obs_module_load(void)
 	registerTallyfoxWhipOutput();
 	ProgramSource::registerType();
 	Mixes::registerSource();
+	BusSends::registerSource();
 	TitleSource::registerSource();
 	InputDelay::registerType();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);

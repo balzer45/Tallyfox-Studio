@@ -254,6 +254,9 @@ private:
 	LevelMeter *m_busMeters[kAudioBuses] = {};
 	QLabel *m_busPeak[kAudioBuses] = {}; /* peak readouts over Master and the bus meters */
 	QPushButton *m_busHp[kAudioBuses] = {}; /* headphones: listen to Master / bus */
+	QSlider *m_busFader[kAudioBuses] = {};  /* Master / bus faders */
+	QPushButton *m_busMute[kAudioBuses] = {};
+	void refreshBusLevels();
 	void refreshListen();
 	QPushButton *m_multiBtn = nullptr;
 

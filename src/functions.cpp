@@ -652,20 +652,94 @@ void FunctionRegistry::registerAll()
 		return FunctionResult::success();
 	});
 
-	/* ---- vMix names that OBS's audio engine cannot do ----
-	 * OBS mixes every input into every bus (track) at the same level and has no master fader
-	 * (obs_set_master_volume is a no-op since OBS 30), so bus / master faders and mutes cannot
-	 * change what is heard. Answer clearly instead of pretending. */
-	for (QString n : {"SetMasterVolume", "SetMasterVolumeFade", "MasterAudio", "MasterAudioOn", "MasterAudioOff",
-			  "SetBusAVolume", "SetBusBVolume", "SetBusCVolume", "SetBusDVolume", "SetBusEVolume",
-			  "SetBusAVolumeFade", "SetBusBVolumeFade", "SetBusCVolumeFade", "SetBusDVolumeFade",
-			  "SetBusEVolumeFade", "BusXAudio", "BusXAudioOn", "BusXAudioOff", "BusAAudio", "BusAAudioOn",
-			  "BusAAudioOff", "BusBAudio", "BusBAudioOn", "BusBAudioOff", "BusXSendToMaster",
-			  "BusXSendToMasterOn", "BusXSendToMasterOff"})
-		add(n, A, "Not available: OBS has no bus or master faders (set levels on the inputs)", false, "",
+	/* ---- bus faders and mutes (bus-sends.hpp); bus 0 = Master ---- */
+	auto busOf = [](const QString &v) -> int {
+		const QString t = v.trimmed().toUpper();
+		if (t == "M" || t == "MASTER")
+			return 0;
+		if (t.size() == 1 && t[0] >= 'A' && t[0] <= 'E')
+			return t[0].unicode() - 'A' + 1;
+		return -1;
+	};
+	auto badBus = [](const QString &v) {
+		return FunctionResult::fail(QStringLiteral("Bus '%1' doesn't exist: use M (Master) or A-E.").arg(v));
+	};
+	auto busVolume = [](int bus) {
+		return [bus](const FunctionCall &c) {
+			ENGINE->setBusVolume(bus, c.value.toDouble());
+			return FunctionResult::success();
+		};
+	};
+	auto busFade = [](int bus) {
+		return [bus](const FunctionCall &c) {
+			const QStringList p = c.value.split(',');
+			ENGINE->fadeBusVolume(bus, p.value(0).toDouble(), p.value(1, "1000").toInt());
+			return FunctionResult::success();
+		};
+	};
+	auto busAudio = [](int bus, int mode) { /* mode: -1 toggle, 1 on (heard), 0 off (muted) */
+		return [bus, mode](const FunctionCall &) {
+			ENGINE->setBusMuted(bus, mode < 0 ? !ENGINE->busMuted(bus) : mode == 0);
+			return FunctionResult::success();
+		};
+	};
+	add("SetMasterVolume", A, "Set the Master fader 0-100", false, "0-100", busVolume(0));
+	add("SetMasterVolumeFade", A, "Fade the Master fader. Value = 'level,ms'", false, "level,ms", busFade(0));
+	add("MasterAudio", A, "Toggle Master mute", false, "", busAudio(0, -1));
+	add("MasterAudioOn", A, "Unmute Master", false, "", busAudio(0, 1));
+	add("MasterAudioOff", A, "Mute Master", false, "", busAudio(0, 0));
+	for (int b = 1; b < kAudioBuses; b++) {
+		const QString n = OpenMixEngine::busName(b);
+		add("SetBus" + n + "Volume", A, "Set the bus " + n + " fader 0-100", false, "0-100", busVolume(b));
+		add("SetBus" + n + "VolumeFade", A, "Fade the bus " + n + " fader. Value = 'level,ms'", false,
+		    "level,ms", busFade(b));
+		add("Bus" + n + "Audio", A, "Toggle bus " + n + " mute", false, "", busAudio(b, -1));
+		add("Bus" + n + "AudioOn", A, "Unmute bus " + n, false, "", busAudio(b, 1));
+		add("Bus" + n + "AudioOff", A, "Mute bus " + n, false, "", busAudio(b, 0));
+	}
+	for (int mode : {-1, 1, 0}) {
+		const QString n = mode < 0 ? "BusXAudio" : mode == 1 ? "BusXAudioOn" : "BusXAudioOff";
+		add(n, A, mode < 0 ? "Toggle the mute of bus Value (M, A-E)" : mode == 1 ? "Unmute bus Value (M, A-E)"
+										   : "Mute bus Value (M, A-E)",
+		    false, "M|A-E", [=](const FunctionCall &c) {
+			    const int bus = busOf(c.value);
+			    if (bus < 0)
+				    return badBus(c.value);
+			    return busAudio(bus, mode)(c);
+		    });
+	}
+	add("SetBusXVolume", A, "Set the fader of a bus. Value = 'bus,level' (bus M or A-E, level 0-100)", false,
+	    "bus,level", [=](const FunctionCall &c) {
+		    const QStringList p = c.value.split(',');
+		    const int bus = busOf(p.value(0));
+		    if (bus < 0)
+			    return badBus(p.value(0));
+		    ENGINE->setBusVolume(bus, p.value(1).toDouble());
+		    return FunctionResult::success();
+	    });
+	add("SetBusSend", A,
+	    "Set Input's level to one bus. Value = 'bus,level' (bus M or A-E, level 0-100 on the fader's scale; "
+	    "100 = the same as the input fader)",
+	    true, "bus,level", [=](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    const QStringList p = c.value.split(',');
+		    const int bus = busOf(p.value(0));
+		    if (bus < 0)
+			    return badBus(p.value(0));
+		    if (!ENGINE->hasSendLevels(in->key))
+			    return FunctionResult::fail(QStringLiteral("'%1' can't have its own level per bus (scenes, "
+								       "Program and Mix inputs use the input fader only).")
+							    .arg(in->title));
+		    ENGINE->setSendLevel(in->key, bus, p.value(1).toDouble());
+		    return FunctionResult::success();
+	    });
+	for (QString n : {"BusXSendToMaster", "BusXSendToMasterOn", "BusXSendToMasterOff"})
+		add(n, A, "Not available: buses can't be sent into Master (send the inputs to M as well)", false, "",
 		    [n](const FunctionCall &) {
-			    return FunctionResult::fail(n + " is not available: OBS has no bus or master faders. "
-							    "Use the input volumes, or mute an input on a bus with AudioBusOff.");
+			    return FunctionResult::fail(n + " is not available: a bus can't be sent into Master. "
+							    "Send the inputs to M as well (each with its own level).");
 		    });
 	add("SoloPFL", A, "Toggle Input on the headphones (alias of Solo)", true, "",
 	    [](const FunctionCall &c) { return FUNCTIONS.execute(FunctionCall{"Solo", c.input, c.value, {}, {}, {}, {}}); });
