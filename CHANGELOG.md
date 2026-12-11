@@ -3,6 +3,12 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.7
+
+- **The grey around Preview and Output now really shows on Macs.** 0.15.6 drew it, but Apple
+  Silicon's colour conversion turned it nearly black. It is now drawn with exact colour values,
+  so it matches the window's grey on every platform.
+
 ## 0.15.6
 
 - **Preview and Output keep the project's shape on macOS too.** The black picture area stays at the
