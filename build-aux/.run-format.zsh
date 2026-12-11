@@ -1,4 +1,5 @@
 #!/usr/bin/env zsh
+# Tallyfox Studio: format the sources
 
 builtin emulate -L zsh
 setopt EXTENDED_GLOB

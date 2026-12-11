@@ -1,4 +1,5 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/BlankSpruce/gersemi/master/gersemi/configuration.schema.json
+# Tallyfox Studio CMake formatting
 
 definitions: []
 line_length: 120

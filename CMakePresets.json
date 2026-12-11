@@ -1,5 +1,6 @@
 {
   "version": 8,
+  "vendor": { "tallyfox-studio": { "description": "Build presets for Tallyfox Studio" } },
   "cmakeMinimumRequired": {
     "major": 3,
     "minor": 28,

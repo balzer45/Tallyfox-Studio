@@ -1,4 +1,4 @@
-# please use clang-format version 16 or later
+# Tallyfox Studio C/C++ style: please use clang-format version 16 or later
 
 Standard: c++17
 AccessModifierOffset: -8
