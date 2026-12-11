@@ -345,6 +345,12 @@ void OMDisplay::setSource(obs_source_t *source)
 	}
 }
 
+/* m_bg is 0xRRGGBB like Qt's colours; OBS reads colours as 0xAABBGGRR */
+static uint32_t obsColour(uint32_t rgb)
+{
+	return ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+}
+
 void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 {
 	auto *self = static_cast<OMDisplay *>(data);
@@ -371,6 +377,27 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 
 	gs_viewport_push();
 	gs_projection_push();
+	if (self->m_bg != 0) {
+		/* paint the surround ourselves: on macOS the display's own clear colour can come out
+		 * black, which made the whole area look like the picture */
+		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+		vec4 bg;
+		/* same colour handling as OBS's own display clear */
+#if defined(__APPLE__) && defined(__aarch64__)
+		vec4_from_rgba_srgb(&bg, obsColour(self->m_bg));
+#else
+		if (gs_get_color_space() == GS_CS_SRGB)
+			vec4_from_rgba(&bg, obsColour(self->m_bg));
+		else
+			vec4_from_rgba_srgb(&bg, obsColour(self->m_bg));
+#endif
+		bg.w = 1.0f;
+		gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+		gs_set_viewport(0, 0, (int)cx, (int)cy);
+		gs_effect_set_vec4(gs_effect_get_param_by_name(solid, "color"), &bg);
+		while (gs_effect_loop(solid, "Solid"))
+			gs_draw_sprite(nullptr, 0, cx, cy);
+	}
 	gs_ortho(0.0f, (float)sw, 0.0f, (float)sh, -100.0f, 100.0f);
 	gs_set_viewport(x, y, w, h);
 	if (self->m_bg != 0) {
@@ -399,7 +426,7 @@ void OMDisplay::createDisplay()
 	info.zsformat = GS_ZS_NONE;
 	if (!toGsWindow(this, info.window))
 		return;
-	obs_display_t *display = obs_display_create(&info, m_bg);
+	obs_display_t *display = obs_display_create(&info, obsColour(m_bg));
 	if (!display)
 		return;
 	m_display = display;

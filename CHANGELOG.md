@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.6
+
+- **Preview and Output keep the project's shape on macOS too.** The black picture area stays at the
+  project's aspect ratio and the space around it is the same grey as the rest of the window. On
+  Macs the whole panel used to go black, so the black area looked taller than the picture.
+- The grey around the picture was slightly brown on Windows and Linux (red and blue were swapped);
+  it now matches the window.
+
 ## 0.15.5
 
 - **Lists with Auto Next off:** the list's time left ("list -0:04" on the tile, in the transport
