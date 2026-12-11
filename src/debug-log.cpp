@@ -2,6 +2,8 @@
  * Tallyfox Studio - debug report
  */
 #include "debug-log.hpp"
+#include "activity-log.hpp"
+#include <QTime>
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "calls.hpp"
@@ -31,10 +33,9 @@ namespace DebugLog {
 /* lines of the OBS log to keep: the startup header (versions, plugins, video
  * settings) and the most recent part (what just went wrong) */
 static constexpr int kHeadLines = 250;
-static constexpr int kTailLines = 2500;
 /* the previous session: its end is what led up to a crash */
 static constexpr int kPrevHeadLines = 120;
-static constexpr int kPrevTailLines = 1500;
+static constexpr int kPrevTailLines = 400;
 /* a crash report starts with the crashed thread's stack, which is what matters */
 static constexpr int kCrashLines = 400;
 
@@ -75,6 +76,65 @@ static QString excerpt(const QString &path, int headLines, int tailLines)
 	return out.join('\n');
 }
 
+/* OBS log lines are "HH:MM:SS.mmm: text": seconds since midnight, or -1 */
+static int lineSeconds(const QString &line)
+{
+	if (line.size() < 13 || line[2] != ':' || line[5] != ':' || line[8] != '.')
+		return -1;
+	bool a, b, c;
+	const int h = line.mid(0, 2).toInt(&a), m = line.mid(3, 2).toInt(&b), sec = line.mid(6, 2).toInt(&c);
+	return a && b && c ? h * 3600 + m * 60 + sec : -1;
+}
+
+/* the startup header, then every line of the last few minutes; a line that only
+ * repeats the one before it (e.g. a device that keeps failing) is counted, not copied */
+static QString recentExcerpt(const QString &path, int headLines, int minutes)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+		return "(could not read " + QFileInfo(path).fileName() + ")\n";
+	const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+	const QTime now = QTime::currentTime();
+	const int nowSec = now.hour() * 3600 + now.minute() * 60 + now.second();
+	const int window = minutes * 60 + 5;
+	/* first line inside the window: a line with no time stamp belongs with the one before */
+	qsizetype start = lines.size();
+	for (qsizetype i = lines.size() - 1; i >= 0; i--) {
+		const int t = lineSeconds(lines[i]);
+		if (t < 0)
+			continue;
+		const int age = ((nowSec - t) % 86400 + 86400) % 86400;
+		if (age > window)
+			break;
+		start = i;
+	}
+	QStringList out = lines.mid(0, std::min<qsizetype>(headLines, start));
+	if (start > headLines)
+		out << QStringLiteral("... (%1 earlier lines skipped: only the last %2 minutes follow) ...")
+			       .arg(start - headLines)
+			       .arg(minutes);
+	QString prevText;
+	int repeats = 0;
+	auto flush = [&]() {
+		if (repeats > 0)
+			out << QStringLiteral("      (the line above repeated %1 more times)").arg(repeats);
+		repeats = 0;
+	};
+	for (qsizetype i = start; i < lines.size(); i++) {
+		const QString &l = lines[i];
+		const QString text = lineSeconds(l) >= 0 ? l.mid(14) : l;
+		if (!text.isEmpty() && text == prevText) {
+			repeats++;
+			continue;
+		}
+		flush();
+		out << l;
+		prevText = text;
+	}
+	flush();
+	return out.join('\n');
+}
+
 /* this session's log, the one before it (which ends where a crash happened), and the
  * newest crash report if OBS wrote one since that earlier session began (Windows) */
 static QString obsLogs()
@@ -95,7 +155,7 @@ static QString obsLogs()
 		r += excerpt(crashes.first().absoluteFilePath(), kCrashLines, 0);
 	}
 	r += "\n===== OBS log, this session (" + logs[0].fileName() + ") =====\n";
-	r += excerpt(logs[0].absoluteFilePath(), kHeadLines, kTailLines);
+	r += recentExcerpt(logs[0].absoluteFilePath(), kHeadLines, ActivityLog::kKeepMinutes);
 	return r;
 }
 
@@ -318,6 +378,8 @@ QString buildReport()
 	QString r = "===== Tallyfox Studio debug report =====\n";
 	r += stateSection();
 	r += windowsSection();
+	r += QStringLiteral("\n===== What happened in Tallyfox, last %1 minutes =====\n").arg(ActivityLog::kKeepMinutes);
+	r += ActivityLog::recent();
 	r += obsLogs();
 	r += "\n===== end =====\n";
 	return redact(r);

@@ -1,4 +1,5 @@
 #include "click-guard.hpp"
+#include "../activity-log.hpp"
 #include <obs-module.h>
 #include <QApplication>
 #include <QDateTime>
@@ -101,6 +102,7 @@ private:
 		clear();
 		blog(LOG_WARNING, "[tallyfox-studio] the system lost a mouse release in '%s'; delivered it",
 		     w->title().toUtf8().constData());
+		ActivityLog::note("click guard: the system lost a mouse release in '" + w->title() + "'; delivered it");
 		QMouseEvent release(QEvent::MouseButtonRelease, m_local, m_local, m_global, b, Qt::NoButton, m_mods);
 		QCoreApplication::sendEvent(w, &release);
 	}

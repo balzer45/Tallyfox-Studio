@@ -3,6 +3,17 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.9.4
+
+- **The debug report now covers the last 10 minutes in detail** (🐞 Copy Debug Log, Help menu, Ctrl+Shift+D). Tallyfox keeps a rolling record of:
+  - every click, with its press and release and which button or window received each;
+  - keys pressed (never what you type into text boxes);
+  - which window has focus, and dialogs, menus and popups opening and closing;
+  - windows blocked by a dialog, and anything holding the mouse;
+  - every function run, from the window, triggers, shortcuts or the API, and its result;
+  - Program, Preview and overlay changes, and Qt warnings.
+- The report's OBS log section is the startup header plus the same 10 minutes, with lines that repeat back to back counted instead of copied. The previous session's log is shorter.
+
 ## 0.9.3
 
 - Fixed the Tallyfox window getting stuck on macOS, where every click only greyed the button and nothing happened until the window was closed and reopened. The cause: the Mac sometimes never delivers the mouse release, so a click never finishes. Tallyfox now checks with the system and, if the button is already up, finishes the click itself. When this happens, the OBS log says "the system lost a mouse release".

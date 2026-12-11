@@ -5,6 +5,7 @@
 #include "../input-delay.hpp"
 #include "screen-cover.hpp"
 #include "click-guard.hpp"
+#include "../activity-log.hpp"
 static void openDelayDialog(const QString &key, QWidget *parent);
 #include "../ndi-setup.hpp"
 #include "../media-files.hpp"
@@ -1788,6 +1789,7 @@ void OpenMixWindow::buildMenus()
 	});
 	grabTimer->start(1000);
 	ClickGuard::install();
+	ActivityLog::install();
 	help->addSeparator();
 	help->addAction("Install NDI (DistroAV + NDI Runtime)…", this, [this]() {
 		if (NdiSetup::available())
