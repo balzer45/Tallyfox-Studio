@@ -9,6 +9,7 @@
 #include "input-delay.hpp"
 #include "title-source.hpp"
 #include "data-sources.hpp"
+#include "ptz.hpp"
 #include "activity-log.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
@@ -25,6 +26,8 @@
 #include <QUrl>
 #include <QDateTime>
 #include <cstring>
+#include <functional>
+#include <algorithm>
 #include <QFile>
 #include <QFileInfo>
 #include <QColor>
@@ -1377,6 +1380,53 @@ void FunctionRegistry::registerAll()
 			return FunctionResult::success();
 		});
 	};
+	/* PTZ cameras (VISCA): Value = speed 0-1, or the preset number */
+	auto ptzFn = [this, S](const char *name, const char *desc, std::function<void(const QString &, const QString &)> fn) {
+		add(name, S, desc, true, "", [fn](const FunctionCall &c) {
+			Input *in = inputOrPreview(c);
+			if (!in)
+				return noInput(c);
+			if (!PTZ->camera(in->key))
+				return FunctionResult::fail("Input has no PTZ camera set up (tile menu → PTZ Camera…).");
+			fn(in->key, c.value.trimmed());
+			return FunctionResult::success();
+		});
+	};
+	auto spd = [](const QString &v) {
+		bool ok = false;
+		const double d = v.toDouble(&ok);
+		return ok ? std::clamp(d, 0.0, 1.0) : -1.0;
+	};
+	using PD = Ptz::Dir;
+	const struct {
+		const char *n;
+		PD d;
+	} ptzDirs[] = {{"PTZMoveUp", PD::Up},           {"PTZMoveDown", PD::Down},       {"PTZMoveLeft", PD::Left},
+		       {"PTZMoveRight", PD::Right},     {"PTZMoveUpLeft", PD::UpLeft},   {"PTZMoveUpRight", PD::UpRight},
+		       {"PTZMoveDownLeft", PD::DownLeft}, {"PTZMoveDownRight", PD::DownRight}};
+	for (const auto &d : ptzDirs) {
+		const PD dir = d.d;
+		ptzFn(d.n, "Move a PTZ camera until PTZMoveStop (Value = speed 0-1)",
+		      [dir, spd](const QString &k, const QString &v) { PTZ->move(k, dir, spd(v)); });
+	}
+	ptzFn("PTZMoveStop", "Stop a PTZ camera moving", [](const QString &k, const QString &) { PTZ->move(k, PD::Stop); });
+	ptzFn("PTZZoomIn", "Zoom a PTZ camera in until PTZZoomStop (Value = speed 0-1)",
+	      [spd](const QString &k, const QString &v) { PTZ->zoom(k, 1, spd(v)); });
+	ptzFn("PTZZoomOut", "Zoom a PTZ camera out until PTZZoomStop (Value = speed 0-1)",
+	      [spd](const QString &k, const QString &v) { PTZ->zoom(k, -1, spd(v)); });
+	ptzFn("PTZZoomStop", "Stop a PTZ camera zooming", [](const QString &k, const QString &) { PTZ->zoom(k, 0); });
+	ptzFn("PTZFocusAuto", "Turn on a PTZ camera's auto focus", [](const QString &k, const QString &) { PTZ->focusAuto(k, true); });
+	ptzFn("PTZFocusManual", "Turn off a PTZ camera's auto focus", [](const QString &k, const QString &) { PTZ->focusAuto(k, false); });
+	ptzFn("PTZFocusNear", "Focus a PTZ camera nearer until PTZFocusStop (Value = speed 0-1)",
+	      [spd](const QString &k, const QString &v) { PTZ->focus(k, -1, spd(v)); });
+	ptzFn("PTZFocusFar", "Focus a PTZ camera further until PTZFocusStop (Value = speed 0-1)",
+	      [spd](const QString &k, const QString &v) { PTZ->focus(k, 1, spd(v)); });
+	ptzFn("PTZFocusStop", "Stop a PTZ camera focusing", [](const QString &k, const QString &) { PTZ->focus(k, 0); });
+	ptzFn("PTZHome", "Send a PTZ camera to its home position", [](const QString &k, const QString &) { PTZ->home(k); });
+	ptzFn("PTZRecallPreset", "Move a PTZ camera to a preset (Value = preset number)",
+	      [](const QString &k, const QString &v) { PTZ->recallPreset(k, v.toInt()); });
+	ptzFn("PTZStorePreset", "Save a PTZ camera's position as a preset (Value = preset number)",
+	      [](const QString &k, const QString &v) { PTZ->storePreset(k, v.toInt()); });
 	dsFn("DataSourceSelectRow", "Select a data source row: Value=Name,Table,Row (row from 0)", 0);
 	dsFn("DataSourceNextRow", "Next row of a data source: Value=Name,Table", 1);
 	dsFn("DataSourcePreviousRow", "Previous row of a data source: Value=Name,Table", 2);

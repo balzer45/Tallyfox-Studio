@@ -108,6 +108,10 @@ target_sources(
     src/tsl-output.hpp
     src/ui/tsl-dialog.cpp
     src/ui/tsl-dialog.hpp
+    src/ptz.cpp
+    src/ptz.hpp
+    src/ui/ptz-dialog.cpp
+    src/ui/ptz-dialog.hpp
     src/inflate.hpp
     src/ui/data-sources-dialog.cpp
     src/ui/data-sources-dialog.hpp

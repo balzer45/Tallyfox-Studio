@@ -77,6 +77,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "title-editor.hpp"
 #include "data-sources-dialog.hpp"
 #include "tsl-dialog.hpp"
+#include "ptz-dialog.hpp"
 #include "../title-source.hpp"
 
 static const char *kStyle = R"CSS(
@@ -768,6 +769,7 @@ void InputTile::contextMenu(const QPoint &pos)
 		m.addAction("Edit List…", [this]() { ListEditor::openWindow(m_key, window()); });
 		m.addSeparator();
 	}
+	m.addAction("PTZ Camera…", [this]() { PtzDialog::open(m_key, window()); });
 	if (TitleSource::isTitle(in->source)) {
 		m.addAction("Edit Title…", [this]() { TitleEditor::open(m_key, window()); });
 		QMenu *cd = nullptr;

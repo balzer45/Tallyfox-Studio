@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.13.0
+
+- **PTZ camera control.** Right-click an input and choose PTZ Camera…:
+  - Connect over VISCA over IP (Sony cameras, UDP 52381), or plain VISCA over TCP (PTZOptics and most other PTZ cameras, port 5678) or UDP (port 1259).
+  - Hold the arrow buttons to pan and tilt (diagonals too). There is a speed slider, zoom in/out, focus near/far, auto focus and Home.
+  - Presets 1–16: click a number to recall it, or click Store… and then a number to save the camera's current position.
+  - Optionally recall a preset automatically whenever that input goes to Preview, so the camera is framed before you take it.
+  - New functions for shortcuts, triggers, Companion and the API: PTZMoveUp, PTZMoveDown, PTZMoveLeft, PTZMoveRight, PTZMoveUpLeft, PTZMoveUpRight, PTZMoveDownLeft, PTZMoveDownRight, PTZMoveStop, PTZZoomIn, PTZZoomOut, PTZZoomStop, PTZFocusAuto, PTZFocusManual, PTZFocusNear, PTZFocusFar, PTZFocusStop, PTZHome, PTZRecallPreset and PTZStorePreset. Value is the speed (0 to 1) or the preset number.
+
 ## 0.12.0
 
 - **Tally lights and under-monitor displays (TSL UMD).** Open Outputs → Tally Lights (TSL UMD)…. Tallyfox sends each input's tally and name to tally lights, multiviewers and UMD displays:
