@@ -28,6 +28,7 @@
 #include <QSysInfo>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QUuid>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -125,6 +126,13 @@ static QComboBox *makeActionInputCombo(QWidget *parent, const QString &value)
 		c->addItem(QStringLiteral("%1  %2").arg(i + 1).arg(in->title), in->key);
 	}
 	int idx = c->findData(value);
+	if (idx < 0 && !QUuid::fromString(value).isNull()) {
+		/* the step points at an input that has been removed: say so instead of showing a key */
+		c->addItem(QStringLiteral("⚠ Input removed"), value);
+		idx = c->count() - 1;
+		c->setItemData(idx, QColor(0xff, 0x6b, 0x6b), Qt::ForegroundRole);
+		c->setToolTip("This step's input was removed from the project, so the step fails. Pick another input.");
+	}
 	if (idx >= 0)
 		c->setCurrentIndex(idx);
 	else

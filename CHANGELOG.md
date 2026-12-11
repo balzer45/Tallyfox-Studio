@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.1
+
+- Fixed a memory leak when OBS quit while a call's return feed (or another output) was still connecting.
+- A trigger or shortcut step whose input has been removed from the project now shows "⚠ Input removed" in the trigger editor. Running it explains that the input was removed, instead of showing an ID.
+
 ## 0.15.0
 
 - **Multiple program mixes.** Add Input → Mix (extra program output) creates another show with its own Preview, Program and transitions:

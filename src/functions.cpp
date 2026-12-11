@@ -26,6 +26,7 @@
 #include <obs-frontend-api.h>
 #include <QProcess>
 #include <QUrl>
+#include <QUuid>
 #include <QDateTime>
 #include <cstring>
 #include <functional>
@@ -160,6 +161,11 @@ static int durationOr(const FunctionCall &c, int def)
 
 static FunctionResult noInput(const FunctionCall &c)
 {
+	/* a saved key (trigger step, shortcut) whose input has since been removed */
+	if (!QUuid::fromString(c.input).isNull())
+		return FunctionResult::fail(QStringLiteral("The input this refers to was removed (%1). Pick another input "
+							   "in the trigger or shortcut.")
+						    .arg(c.input.left(8)));
 	return FunctionResult::fail(QStringLiteral("Input not found: %1").arg(c.input));
 }
 

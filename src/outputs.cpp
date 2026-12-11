@@ -1961,8 +1961,13 @@ void ExternalOutputManager::shutdown()
 {
 	for (auto &o : m_outputs)
 		teardown(o.get(), false);
-	for (auto &r : m_retiring)
+	for (auto &r : m_retiring) {
+		/* An output that is still connecting (a WHIP call return, a stream) isn't "active" yet, so
+		 * nothing above stopped it. Stop it now so it lets go of its encoders before OBS quits. */
+		if (r.output && r.mayStop && !obs_output_active(r.output))
+			obs_output_force_stop(r.output);
 		finishRetiring(r, true);
+	}
 	m_retiring.clear();
 	m_outputs.clear();
 	m_mixPool.clear();
