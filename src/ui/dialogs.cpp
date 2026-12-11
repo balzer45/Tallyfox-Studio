@@ -66,6 +66,8 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
+#include "title-editor.hpp"
+#include "../title-source.hpp"
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                            */
@@ -355,6 +357,19 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	tl->addRow("Text", m_text);
 	int pTitle = page(title);
 
+	/* designed title (GT-style) */
+	auto *gt = new QWidget(this);
+	auto *gtl = new QFormLayout(gt);
+	m_gtTemplate = new QComboBox(gt);
+	m_gtTemplate->addItems(TitleDoc::presetNames());
+	gtl->addRow("Start from", m_gtTemplate);
+	auto *gtHelp = new QLabel("Designed titles: text, boxes, images, clocks, countdowns and tickers, with in and out "
+				  "animations. The Title Designer opens after Add.",
+				  gt);
+	gtHelp->setWordWrap(true);
+	gtl->addRow(gtHelp);
+	m_gtPage = page(gt);
+
 	/* colour */
 	auto *colour = new QWidget(this);
 	auto *cl = new QFormLayout(colour);
@@ -444,6 +459,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Stream / SRT", {"ffmpeg_source"}, pStream},
 		{"Web Browser", {"browser_source"}, pWeb},
 		{"Call (remote guest)", {"browser_source"}, pCall},
+		{"Title (designer)", {TALLYFOX_TITLE_SOURCE_ID}, m_gtPage},
 		{"Title / Text",
 		 {"text_ft2_source_v2", "text_gdiplus_v3", "text_gdiplus_v2", "text_gdiplus", "text_ft2_source"},
 		 pTitle},
@@ -672,6 +688,11 @@ void AddInputDialog::accept()
 		obs_data_set_int(font, "size", 72);
 		obs_data_set_obj(s, "font", font);
 		obs_data_set_bool(s, "outline", true);
+	} else if (type == TALLYFOX_TITLE_SOURCE_ID) {
+		obs_video_info ovi = {};
+		obs_get_video_info(&ovi);
+		const TitleDoc d = TitleDoc::preset(m_gtTemplate->currentText(), (int)ovi.base_width, (int)ovi.base_height);
+		obs_data_set_string(s, "doc", d.toJson().toUtf8().constData());
 	} else if (type.startsWith("color_source")) {
 		QColor col(m_color->text());
 		obs_video_info ovi;
@@ -698,6 +719,11 @@ void AddInputDialog::accept()
 		QDialog::accept();
 		CallDialog dlg(key, parentWidget());
 		dlg.exec();
+		return;
+	}
+	if (in && type == TALLYFOX_TITLE_SOURCE_ID) {
+		QDialog::accept();
+		TitleEditor::open(key, parentWidget());
 		return;
 	}
 	if (openProps && in && obs_source_configurable(in->source))

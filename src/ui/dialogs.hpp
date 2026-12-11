@@ -49,6 +49,8 @@ private:
 	QLineEdit *m_url;
 	QLineEdit *m_streamUrl;
 	QPlainTextEdit *m_text;
+	QComboBox *m_gtTemplate = nullptr;
+	int m_gtPage = -1;
 	QLineEdit *m_color;
 	QComboBox *m_otherType;
 	QComboBox *m_typeCombo; /* for categories with several platform types */

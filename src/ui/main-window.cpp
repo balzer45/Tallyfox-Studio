@@ -74,6 +74,8 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QUrl>
 #include <QTimer>
 #include <cmath>
+#include "title-editor.hpp"
+#include "../title-source.hpp"
 
 static const char *kStyle = R"CSS(
 QMainWindow, QWidget#omRoot { background: #1e2024; }
@@ -762,6 +764,23 @@ void InputTile::contextMenu(const QPoint &pos)
 	}
 	if (Playlists::isList(in)) {
 		m.addAction("Edit List…", [this]() { ListEditor::openWindow(m_key, window()); });
+		m.addSeparator();
+	}
+	if (TitleSource::isTitle(in->source)) {
+		m.addAction("Edit Title…", [this]() { TitleEditor::open(m_key, window()); });
+		QMenu *cd = nullptr;
+		for (const auto &e : TitleSource::doc(in->source).elements)
+			if (e.type == TitleElement::Type::Countdown) {
+				cd = m.addMenu("Countdown");
+				break;
+			}
+		if (cd) {
+			obs_source_t *src = in->source;
+			cd->addAction("Start", [src]() { TitleSource::countdown(src, -1, TitleSource::Countdown::Start); });
+			cd->addAction("Pause / Resume",
+				      [src]() { TitleSource::countdown(src, -1, TitleSource::Countdown::Pause); });
+			cd->addAction("Reset", [src]() { TitleSource::countdown(src, -1, TitleSource::Countdown::Stop); });
+		}
 		m.addSeparator();
 	}
 	m.addAction("Input Settings…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::General); });

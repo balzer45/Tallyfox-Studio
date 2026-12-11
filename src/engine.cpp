@@ -18,12 +18,14 @@
 #include "program-source.hpp"
 #include "input-props.hpp"
 #include "playlist.hpp"
+#include "title-source.hpp"
 #include "plugin-support.h"
 
 #include <obs-frontend-api.h>
 #include <util/platform.h>
 #include <QUuid>
 #include <QPointer>
+#include <QTimer>
 #include <cmath>
 #include <algorithm>
 
@@ -1349,7 +1351,10 @@ void OpenMixEngine::overlayIn(int ch, const QString &key)
 	}
 	OverlayChannel &o = m_overlays[ch];
 	QString previous = o.inputKey;
+	o.outGen++; /* a title still playing its out animation here is replaced */
 	o.inputKey = key;
+	if (TitleSource::isTitle(in->source))
+		TitleSource::beginAnimation(in->source, true); /* also after a quick out and back in */
 	o.lastInputKey = key;
 	/* the channel carries the input's audio only if the input allows it */
 	obs_source_set_volume(o.source, in->overlayAudio ? 1.0f : 0.0f);
@@ -1373,7 +1378,18 @@ void OpenMixEngine::overlayOut(int ch)
 		return;
 	QString previous = o.inputKey;
 	o.inputKey.clear();
-	if (o.durationMs <= 0 || o.type == "cut_transition")
+	const int gen = ++o.outGen;
+	Input *was = inputByKey(previous);
+	const int titleOutMs = was ? TitleSource::outDurationMs(was->source) : 0;
+	if (titleOutMs > 0) {
+		/* a designed title plays its out animation, then the channel clears */
+		TitleSource::beginAnimation(was->source, false);
+		QTimer::singleShot(titleOutMs + 30, this, [this, ch, gen]() {
+			OverlayChannel &oc = m_overlays[ch];
+			if (oc.outGen == gen && oc.inputKey.isEmpty() && oc.source)
+				obs_transition_set(oc.source, obs_scene_get_source(m_empty));
+		});
+	} else if (o.durationMs <= 0 || o.type == "cut_transition")
 		obs_transition_set(o.source, obs_scene_get_source(m_empty));
 	else
 		obs_transition_start(o.source, OBS_TRANSITION_MODE_AUTO, o.durationMs,

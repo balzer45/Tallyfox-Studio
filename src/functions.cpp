@@ -7,6 +7,7 @@
 #include <QScreen>
 #include "engine.hpp"
 #include "input-delay.hpp"
+#include "title-source.hpp"
 #include "activity-log.hpp"
 #include "playlist.hpp"
 #include "media-files.hpp"
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <QFile>
 #include <QFileInfo>
+#include <QColor>
 #include <QStandardPaths>
 
 FunctionRegistry &FunctionRegistry::instance()
@@ -146,6 +148,20 @@ static int durationOr(const FunctionCall &c, int def)
 static FunctionResult noInput(const FunctionCall &c)
 {
 	return FunctionResult::fail(QStringLiteral("Input not found: %1").arg(c.input));
+}
+
+/* change one field of a designed title (SelectedName / SelectedIndex, vMix style) */
+template<typename F> static FunctionResult titleField(Input *in, const FunctionCall &c, F change)
+{
+	if (!TitleSource::isTitle(in->source))
+		return FunctionResult::fail("Input is not a designed title.");
+	TitleDoc d = TitleSource::doc(in->source);
+	int idx = d.findField(c.selectedName, c.selectedIndex);
+	if (idx < 0)
+		return FunctionResult::fail("No such field in the title.");
+	change(d.elements[(size_t)idx]);
+	TitleSource::setDoc(in->source, d);
+	return FunctionResult::success();
 }
 
 static FunctionResult setSetting(Input *in, const char *key, const QString &value, bool isInt = false)
@@ -403,7 +419,7 @@ void FunctionRegistry::registerAll()
 	});
 	add("AddInput", I,
 	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
-	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>' "
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>' "
 	    "or 'File|<file or folder>' (the kind is recognised from the file)",
 	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
@@ -422,6 +438,19 @@ void FunctionRegistry::registerAll()
 			    else
 				    key = PLAYLISTS->createList(arg.isEmpty() ? QStringLiteral("List") : arg, {});
 			    return key.isEmpty() ? FunctionResult::fail("Could not create the list")
+						 : FunctionResult::success(key);
+		    }
+		    if (kind == "title" || kind == "gt") {
+			    /* Title|<template>|<input title>: a designed title from a template */
+			    obs_video_info ovi = {};
+			    obs_get_video_info(&ovi);
+			    const QString tpl = p.value(1, QStringLiteral("Lower third")).trimmed();
+			    const TitleDoc d = TitleDoc::preset(TitleDoc::presetNames().contains(tpl) ? tpl : "Lower third",
+								(int)ovi.base_width, (int)ovi.base_height);
+			    OBSDataAutoRelease st = obs_data_create();
+			    obs_data_set_string(st, "doc", d.toJson().toUtf8().constData());
+			    const QString key = ENGINE->createInput(TALLYFOX_TITLE_SOURCE_ID, p.value(2, tpl), st);
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the title")
 						 : FunctionResult::success(key);
 		    }
 		    if (p.size() >= 2 && fileKinds.contains(p[0].trimmed().toLower())) {
@@ -1248,16 +1277,91 @@ void FunctionRegistry::registerAll()
 	}
 
 	/* ---- titles / data ---- */
-	add("SetText", S, "Set the text of a text Input", true, "text", [](const FunctionCall &c) {
-		Input *in = inputOrPreview(c);
-		if (!in)
-			return noInput(c);
-		return setSetting(in, "text", c.value);
-	});
+	add("SetText", S, "Set the text of a text Input (titles: SelectedName=Headline.Text or SelectedIndex)", true,
+	    "text", [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    if (TitleSource::isTitle(in->source))
+			    return titleField(in, c, [&](TitleElement &e) { e.text = c.value; });
+		    return setSetting(in, "text", c.value);
+	    });
+	auto visibility = [this, S](const char *name, const char *desc, int mode) {
+		add(name, S, desc, true, "", [mode](const FunctionCall &c) {
+			Input *in = inputOrPreview(c);
+			if (!in)
+				return noInput(c);
+			return titleField(in, c, [mode](TitleElement &e) { e.visible = mode < 0 ? !e.visible : mode > 0; });
+		});
+	};
+	visibility("SetTextVisibleOn", "Show a title field (SelectedName / SelectedIndex)", 1);
+	visibility("SetTextVisibleOff", "Hide a title field (SelectedName / SelectedIndex)", 0);
+	visibility("SetTextVisible", "Show or hide a title field (toggle)", -1);
+	visibility("SetImageVisibleOn", "Show a title image (SelectedName / SelectedIndex)", 1);
+	visibility("SetImageVisibleOff", "Hide a title image (SelectedName / SelectedIndex)", 0);
+	visibility("SetImageVisible", "Show or hide a title image (toggle)", -1);
+	add("TitleBeginAnimation", S, "Play a title's animation: Value=TransitionIn or TransitionOut", true,
+	    "TransitionIn", [](const FunctionCall &c) {
+		    Input *in = inputOrPreview(c);
+		    if (!in)
+			    return noInput(c);
+		    if (!TitleSource::isTitle(in->source))
+			    return FunctionResult::fail("Input is not a designed title.");
+		    TitleSource::beginAnimation(in->source, !c.value.contains("out", Qt::CaseInsensitive));
+		    return FunctionResult::success();
+	    });
+	auto countdownFn = [this, S](const char *name, const char *desc, TitleSource::Countdown cmd, const char *hint) {
+		add(name, S, desc, true, hint, [cmd](const FunctionCall &c) {
+			Input *in = inputOrPreview(c);
+			if (!in)
+				return noInput(c);
+			if (!TitleSource::isTitle(in->source))
+				return FunctionResult::fail("Input is not a designed title.");
+			int el = -1;
+			if (!c.selectedName.isEmpty() || !c.selectedIndex.isEmpty()) {
+				const TitleDoc d = TitleSource::doc(in->source);
+				el = d.findField(c.selectedName, QString());
+				if (el < 0 && !c.selectedIndex.isEmpty()) {
+					/* index among countdowns */
+					int want = c.selectedIndex.toInt(), n = 0;
+					for (int i = 0; i < (int)d.elements.size(); i++)
+						if (d.elements[i].type == TitleElement::Type::Countdown && n++ == want)
+							el = i;
+				}
+				if (el < 0)
+					return FunctionResult::fail("No such countdown in the title.");
+			}
+			qint64 ms = 0;
+			if (cmd == TitleSource::Countdown::Set) {
+				/* hh:mm:ss, mm:ss or seconds */
+				const QStringList parts = c.value.trimmed().split(':');
+				qint64 secs = 0;
+				for (const QString &p : parts)
+					secs = secs * 60 + p.toLongLong();
+				ms = secs * 1000;
+			} else if (cmd == TitleSource::Countdown::Adjust) {
+				ms = (qint64)(c.value.toDouble() * 1000);
+			}
+			if (!TitleSource::countdown(in->source, el, cmd, ms))
+				return FunctionResult::fail("The title has no countdown.");
+			return FunctionResult::success();
+		});
+	};
+	countdownFn("StartCountdown", "Start a title's countdown", TitleSource::Countdown::Start, "");
+	countdownFn("StopCountdown", "Stop a title's countdown and reset it", TitleSource::Countdown::Stop, "");
+	countdownFn("PauseCountdown", "Pause or resume a title's countdown", TitleSource::Countdown::Pause, "");
+	countdownFn("SetCountdown", "Set a title's countdown time (Value=hh:mm:ss)", TitleSource::Countdown::Set,
+		    "00:05:00");
+	countdownFn("ChangeCountdown", "Change a title's countdown time (Value=hh:mm:ss)",
+		    TitleSource::Countdown::Set, "00:05:00");
+	countdownFn("AdjustCountdown", "Add seconds to a title's countdown (Value=seconds, negative to take away)",
+		    TitleSource::Countdown::Adjust, "30");
 	add("SetImage", S, "Set file of an image/media Input", true, "path or URL", [](const FunctionCall &c) {
 		Input *in = inputOrPreview(c);
 		if (!in)
 			return noInput(c);
+		if (TitleSource::isTitle(in->source))
+			return titleField(in, c, [&](TitleElement &e) { e.image = c.value; });
 		QString t = in->typeId();
 		if (t == "ffmpeg_source")
 			return setSetting(in, "local_file", c.value);
@@ -1285,6 +1389,17 @@ void FunctionRegistry::registerAll()
 		Input *in = inputOrPreview(c);
 		if (!in)
 			return noInput(c);
+		if (TitleSource::isTitle(in->source)) {
+			QColor qc(c.value.trimmed());
+			if (!qc.isValid())
+				return FunctionResult::fail("Value is not a colour.");
+			return titleField(in, c, [&](TitleElement &e) {
+				if (e.type == TitleElement::Type::Box)
+					e.fill = qc;
+				else
+					e.color = qc;
+			});
+		}
 		OBSDataAutoRelease s = obs_data_create();
 		long long col = parseColor(c.value);
 		obs_data_set_int(s, "color", col);

@@ -95,6 +95,7 @@ struct OverlayChannel {
 	obs_sceneitem_t *ovItem = nullptr; /* in overlays-only scene */
 	QString inputKey; /* currently shown input, empty if none */
 	QString lastInputKey; /* the last input shown (for OverlayInputNLast) */
+	int outGen = 0;       /* a title's out animation is playing before the channel clears */
 	/* where the channel sits on the canvas: fullscreen, or a picture-in-picture box
 	 * (normalized, top-left origin; the input is fitted inside keeping its aspect) */
 	bool pip = false;

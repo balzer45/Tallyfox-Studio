@@ -100,6 +100,12 @@ target_sources(
     src/activity-log.cpp
     src/activity-log.hpp
     src/input-delay.cpp
+    src/title-doc.cpp
+    src/title-doc.hpp
+    src/title-source.cpp
+    src/title-source.hpp
+    src/ui/title-editor.cpp
+    src/ui/title-editor.hpp
     src/input-delay.hpp
     src/program-source.hpp
     src/whip-sender.hpp

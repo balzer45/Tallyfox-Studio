@@ -3,6 +3,22 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.10.0
+
+- **Title designer (GT-style titles).** Add Input → **Title (designer)** starts from a template: lower third, one-line lower third, full-screen title, scoreboard, ticker, clock or countdown. The **Title Designer** then opens, and you can open it again later from the input's right-click menu with **Edit Title…**.
+  - Elements: text, boxes, images, clocks and countdowns. Text can scroll as a ticker.
+  - Styling: font, size, bold and italic, colour, outline, shadow, background colour, rounded corners, padding, opacity and alignment. Text can shrink to fit its box.
+  - Each element has its own in and out animation (fade, slide from any side, wipe or zoom), with a length and a start delay.
+  - Drag and resize elements on the canvas. Save and open designs as `.tftitle` files.
+- Titles play their in animation when they go live. When an overlay channel takes a title off, it plays its out animation first.
+- vMix-style title functions:
+  - Set fields with `SetText`, `SetImage` and `SetTextColour`, using `SelectedName` (`Headline.Text`) or `SelectedIndex`.
+  - Show and hide fields with `SetTextVisibleOn/Off/Toggle` and `SetImageVisibleOn/Off/Toggle`.
+  - Play animations with `TitleBeginAnimation` (`TransitionIn` / `TransitionOut`).
+  - Countdowns: `StartCountdown`, `PauseCountdown`, `StopCountdown`, `SetCountdown`, `ChangeCountdown` and `AdjustCountdown`. A countdown title's right-click menu also has Start, Pause and Reset.
+  - `AddInput` with `Title|<template>|<name>` adds a designed title.
+- The API's XML lists every title field (`<text name="Headline.Text">`, `<image name="Logo.Source">`) with its current value, including running clocks and countdowns, so Companion can show them.
+
 ## 0.9.9
 
 - Nothing is heard on the computer at startup. When OBS starts or a project opens, Tallyfox turns off OBS's own audio monitoring on every source. OBS restores that setting from the project, and Tallyfox's headphones didn't show it. Pick something in the headphones to listen to it.

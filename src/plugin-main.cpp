@@ -40,6 +40,7 @@
 #include "whip-sender.hpp"
 #include "program-source.hpp"
 #include "input-delay.hpp"
+#include "title-source.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -300,6 +301,7 @@ bool obs_module_load(void)
 	AudioMonitor::registerSourceType();
 	registerTallyfoxWhipOutput();
 	ProgramSource::registerType();
+	TitleSource::registerSource();
 	InputDelay::registerType();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();

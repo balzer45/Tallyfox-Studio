@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <QRectF>
 #include <QColor>
+#include <QImage>
 #include <QString>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
 
 	void setAspect(double aspect);
 	void setBackgroundLabel(const QString &text);
+	void setBackgroundImage(const QImage &img); /* drawn under the boxes; boxes become outlines */
 	void setBoxes(const std::vector<Box> &boxes);
 	const std::vector<Box> &boxes() const { return m_boxes; }
 	void setBox(int i, const Box &b);
@@ -64,6 +66,7 @@ private:
 	int m_sel = -1;
 	double m_aspect = 16.0 / 9.0;
 	QString m_bgLabel;
+	QImage m_bgImage;
 	bool m_snap = true;
 
 	int m_drag = None;

@@ -4,6 +4,7 @@
 #include "api-server.hpp"
 #include "engine.hpp"
 #include "input-delay.hpp"
+#include "title-source.hpp"
 #include "audio-monitor.hpp"
 #include <QDir>
 #include "playlist.hpp"
@@ -359,7 +360,7 @@ static QString inputTypeName(Input *in)
 		return "Browser";
 	if (t.startsWith("color_source"))
 		return "Colour";
-	if (t.startsWith("text_"))
+	if (t.startsWith("text_") || t == TALLYFOX_TITLE_SOURCE_ID)
 		return "GT";
 	if (t.startsWith("decklink"))
 		return "Capture";
@@ -642,7 +643,24 @@ QString ApiServer::stateXml()
 			     .arg(in->panY, 0, 'f', 3)
 			     .arg(in->zoom, 0, 'f', 3);
 		OBSDataAutoRelease s = obs_source_get_settings(in->source);
-		if (obs_data_has_user_value(s, "text"))
+		if (TitleSource::isTitle(in->source)) {
+			/* designed title: every field, as vMix GT titles list them */
+			const TitleDoc d = TitleSource::doc(in->source);
+			int idx = 0;
+			for (int i = 0; i < (int)d.elements.size(); i++) {
+				const TitleElement &el = d.elements[(size_t)i];
+				if (!el.isField())
+					continue;
+				if (el.type == TitleElement::Type::Image)
+					x += QStringLiteral("<image index=\"%1\" name=\"%2.Source\">%3</image>")
+						     .arg(idx++)
+						     .arg(esc(el.name), esc(el.image));
+				else
+					x += QStringLiteral("<text index=\"%1\" name=\"%2.Text\">%3</text>")
+						     .arg(idx++)
+						     .arg(esc(el.name), esc(TitleSource::textNow(in->source, i)));
+			}
+		} else if (obs_data_has_user_value(s, "text"))
 			x += QStringLiteral("<text index=\"0\" name=\"Text\">%1</text>")
 				     .arg(esc(QString::fromUtf8(obs_data_get_string(s, "text"))));
 		x += "</input>";

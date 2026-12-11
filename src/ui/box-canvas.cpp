@@ -125,6 +125,19 @@ void BoxCanvas::paintEvent(QPaintEvent *)
 	p.fillRect(rect(), QColor(24, 24, 27));
 	QRectF c = canvasRect();
 	p.fillRect(c, QColor(40, 40, 46));
+	if (!m_bgImage.isNull()) {
+		/* checkerboard so transparent parts read as transparent */
+		const int cs = 10;
+		p.save();
+		p.setClipRect(c);
+		for (int y = 0; y * cs < c.height(); y++)
+			for (int x = 0; x * cs < c.width(); x++)
+				if ((x + y) % 2)
+					p.fillRect(QRectF(c.x() + x * cs, c.y() + y * cs, cs, cs), QColor(52, 52, 58));
+		p.restore();
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+		p.drawImage(c, m_bgImage);
+	}
 
 	/* thirds + centre lines */
 	p.setPen(QPen(QColor(70, 70, 80), 1, Qt::DotLine));
@@ -154,12 +167,13 @@ void BoxCanvas::paintEvent(QPaintEvent *)
 		QRectF wr = toWidget(b.rect);
 		QColor col = b.color.isValid() ? b.color : colorFor(i);
 		QColor fill = col;
-		fill.setAlpha(b.enabled ? 70 : 25);
+		fill.setAlpha(!m_bgImage.isNull() ? (i == m_sel ? 30 : 0) : b.enabled ? 70 : 25);
 		p.setBrush(fill);
 		p.setPen(QPen(col, i == m_sel ? 2.5 : 1.2, b.enabled ? Qt::SolidLine : Qt::DashLine));
 		p.drawRect(wr);
 		p.setPen(Qt::white);
-		p.drawText(wr.adjusted(5, 3, -5, -3), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+		if (m_bgImage.isNull() || i == m_sel)
+			p.drawText(wr.adjusted(5, 3, -5, -3), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
 			   b.enabled ? b.label : b.label + "  (off)");
 		if (i == m_sel) {
 			p.setBrush(Qt::white);
@@ -417,4 +431,10 @@ void BoxCanvas::updateCursor(const QPointF &p)
 	else if (h & (T | B))
 		c = Qt::SizeVerCursor;
 	setCursor(c);
+}
+
+void BoxCanvas::setBackgroundImage(const QImage &img)
+{
+	m_bgImage = img;
+	update();
 }
