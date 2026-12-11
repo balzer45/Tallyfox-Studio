@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.15.3
+
+- An empty Preview or Program now shows a black box in the project's shape, framed in grey. Input thumbnails do the same.
+- The time left on playing videos is much larger: big yellow numbers under Program, and larger, bolder ones on the input tiles.
+- Drag the new divider under Preview/Program to resize the picture row against the inputs and mixer. Tallyfox remembers where you leave it. Preview and Program can also get much smaller now, and the transition buttons scroll when there isn't room for all of them.
+- Slimmer overlay buttons.
+
 ## 0.15.2
 
 - **Low-latency audio** (Settings → Audio). By default, when one source delivers its audio late (often a media file or an NDI feed), OBS delays *all* audio by up to a second (the meters, headphones and stream) and keeps that delay until OBS restarts. Tick Low-latency audio to switch on OBS's low-latency buffering mode instead: OBS keeps a fixed 20 ms of buffering and restarts the late source's audio. It takes effect the next time OBS starts.

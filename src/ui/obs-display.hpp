@@ -73,5 +73,5 @@ private:
 	std::mutex m_mutex;
 	OBSSource m_source;
 	bool m_showing = false;
-	uint32_t m_bg = 0x101010;
+	uint32_t m_bg = 0x26282d; /* around the picture; the picture area itself is black */
 };

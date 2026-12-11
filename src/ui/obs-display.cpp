@@ -15,6 +15,7 @@
 #include <QPlatformSurfaceEvent>
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
+#include <graphics/vec4.h>
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #include <obs-nix-platform.h>
@@ -355,10 +356,8 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 		std::lock_guard<std::mutex> lock(self->m_mutex);
 		src = self->m_source;
 	}
-	if (!src)
-		return;
-
-	uint32_t sw = obs_source_get_width(src), sh = obs_source_get_height(src);
+	/* the picture area keeps the project's shape even when nothing is shown: black, framed by m_bg */
+	uint32_t sw = src ? obs_source_get_width(src) : 0, sh = src ? obs_source_get_height(src) : 0;
 	if (!sw || !sh) {
 		obs_video_info ovi;
 		if (!obs_get_video_info(&ovi))
@@ -374,7 +373,16 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 	gs_projection_push();
 	gs_ortho(0.0f, (float)sw, 0.0f, (float)sh, -100.0f, 100.0f);
 	gs_set_viewport(x, y, w, h);
-	obs_source_video_render(src);
+	if (self->m_bg != 0) {
+		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+		vec4 black;
+		vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+		gs_effect_set_vec4(gs_effect_get_param_by_name(solid, "color"), &black);
+		while (gs_effect_loop(solid, "Solid"))
+			gs_draw_sprite(nullptr, 0, sw, sh);
+	}
+	if (src)
+		obs_source_video_render(src);
 	gs_projection_pop();
 	gs_viewport_pop();
 }

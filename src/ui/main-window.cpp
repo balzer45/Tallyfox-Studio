@@ -101,7 +101,7 @@ QPushButton#transBtn { font-weight: 600; min-height: 30px; background: #2f4f7a; 
 QPushButton#quickPlay { font-weight: 600; min-height: 30px; background: #1f5e33; border-color: #2e8b4a; }
 QPushButton#ftbBtn { font-weight: 700; min-height: 30px; }
 QPushButton#ftbBtn:checked { background: #000; color: #ff4d4d; border-color: #ff4d4d; }
-QPushButton#ovBtn { min-height: 26px; }
+QPushButton#ovBtn { min-height: 18px; padding: 1px 4px; font-size: 11px; }
 QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; font-weight: 600; }
 QPushButton#barBtn { min-width: 84px; font-weight: 600; }
 QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
@@ -371,7 +371,8 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 		m_title->setMinimumWidth(40);
 		m_title->setMaximumWidth(180);
 		m_left = new QLabel(this);
-		m_left->setStyleSheet("color:#9aa1ab;font-size:10px;font-family:monospace;");
+		/* time left: big enough to read from across the room */
+		m_left->setStyleSheet("color:#ffd166;font-size:26px;font-weight:700;font-family:monospace;");
 		m_title->setMaximumWidth(260);
 		for (QPushButton *b : findChildren<QPushButton *>())
 			if (b->text() == "Loop")
@@ -529,7 +530,7 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	m_title = new QLabel(headW);
 	m_title->setObjectName("tileTitle");
 	m_media = new QLabel(headW);
-	m_media->setStyleSheet("color:#9aa1ab;font-size:10px;");
+	m_media->setStyleSheet("color:#ffd166;font-size:16px;font-weight:700;font-family:monospace;");
 	head->addWidget(m_title, 1);
 	head->addWidget(m_media);
 	v->addWidget(headW);
@@ -1412,7 +1413,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		label = new QLabel(title, pane);
 		label->setObjectName("paneTitle");
 		disp = new OMDisplay(pane);
-		disp->setMinimumSize(240, 135);
+		disp->setMinimumSize(96, 54);
 		disp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 		pl->addWidget(label);
 		pl->addWidget(disp, 1);
@@ -1447,7 +1448,15 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	});
 
 	topLayout->addWidget(pvPane, 5);
-	topLayout->addWidget(buildTransitionPanel(), 0);
+	/* the transition buttons scroll when the row is short, so they don't stop it shrinking */
+	auto *transScroll = new QScrollArea(top);
+	transScroll->setFrameShape(QFrame::NoFrame);
+	transScroll->setWidgetResizable(true);
+	transScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	transScroll->setWidget(buildTransitionPanel());
+	transScroll->setFixedWidth(230 + transScroll->verticalScrollBar()->sizeHint().width());
+	transScroll->setMinimumHeight(60);
+	topLayout->addWidget(transScroll, 0);
 	topLayout->addWidget(pgPane, 5);
 
 	/* ---- overlay channel row ---- */
@@ -1618,9 +1627,25 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	split->setStretchFactor(1, 1);
 	split->setSizes({1200, 400});
 
-	rootLayout->addWidget(top, 5);
-	rootLayout->addWidget(ovRow, 0);
-	rootLayout->addWidget(split, 4);
+	/* drag the line under Preview/Program to give the pictures or the inputs more room */
+	auto *vsplit = new QSplitter(Qt::Vertical, root);
+	vsplit->setChildrenCollapsible(false);
+	vsplit->setHandleWidth(6);
+	auto *lower = new QWidget(vsplit);
+	auto *lowerLayout = new QVBoxLayout(lower);
+	lowerLayout->setContentsMargins(0, 0, 0, 0);
+	lowerLayout->setSpacing(6);
+	lowerLayout->addWidget(ovRow, 0);
+	lowerLayout->addWidget(split, 1);
+	vsplit->addWidget(top);
+	vsplit->addWidget(lower);
+	vsplit->setStretchFactor(0, 5);
+	vsplit->setStretchFactor(1, 4);
+	if (!OpenMixSettings::get().mainSplitter.isEmpty())
+		vsplit->restoreState(OpenMixSettings::get().mainSplitter);
+	connect(vsplit, &QSplitter::splitterMoved, this,
+		[vsplit]() { OpenMixSettings::get().mainSplitter = vsplit->saveState(); });
+	rootLayout->addWidget(vsplit, 1);
 	rootLayout->addWidget(buildBottomBar(), 0);
 
 	buildMenus();

@@ -13,6 +13,7 @@ struct OpenMixSettings {
 	bool takeOverProgram = true;  /* make OBS program = Tallyfox output on load */
 	bool hideObsWindow = false;   /* minimise the OBS window when Tallyfox opens */
 	QByteArray windowGeometry;
+	QByteArray mainSplitter; /* Preview/Program row vs. inputs and mixer */
 
 	/* performance: previews only (outputs, streams and recordings are never affected) */
 	int thumbnailFps = 20;              /* input bar + monitor wall tiles; 0 = every frame */
