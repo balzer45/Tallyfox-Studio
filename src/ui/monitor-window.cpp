@@ -116,6 +116,7 @@ MonitorTile::MonitorTile(const QString &mixId, QWidget *parent)
 			AUDIOMON->toggle(t);
 		refreshListen();
 	});
+	attachHeadphoneMenu(m_listen);
 	setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(this, &QWidget::customContextMenuRequested, this,
 		[this](const QPoint &p) { emit pickRequested(mapToGlobal(p)); });
@@ -572,6 +573,7 @@ void MonitorWindow::buildAudioStrip(QHBoxLayout *h)
 		btn->setFocusPolicy(Qt::NoFocus);
 		btn->setToolTip(QStringLiteral("Listen to %1 on headphones").arg(OpenMixEngine::busLongName(b)));
 		connect(btn, &QToolButton::clicked, this, [b]() { AUDIOMON->toggle(QStringLiteral("bus:%1").arg(b)); });
+		attachHeadphoneMenu(btn);
 		auto *meter = new LevelMeter(m_audio);
 		meter->setLevels(ENGINE->busLevels(b));
 		meter->setFixedSize(10, 40);

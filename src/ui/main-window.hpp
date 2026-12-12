@@ -22,6 +22,10 @@ class QScrollArea;
 class QGridLayout;
 class QHBoxLayout;
 class QVBoxLayout;
+/* right-click menu of every headphone button: the headphone device (one for all inputs and
+ * buses) and the headphone level; anchor gets it, so its "pressed" look is cleared */
+void attachHeadphoneMenu(class QAbstractButton *button);
+
 class OMDisplay;
 struct AudioLevels;
 

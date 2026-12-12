@@ -14,6 +14,13 @@
 #include "plugin-support.h"
 #include "web-controller.hpp"
 #include "calls.hpp"
+#include "web-thumbs.hpp"
+#include "projects.hpp"
+#include "audio-tools.hpp"
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDateTime>
 #include <QMap>
 
@@ -96,7 +103,10 @@ ApiServer::ApiServer()
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ApiServer::onTally);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ApiServer::onTally);
 	connect(&m_stateTimer, &QTimer::timeout, this, &ApiServer::onTally);
+	connect(&m_stateTimer, &QTimer::timeout, this, []() { WebThumbs::resolveSources(); });
 	m_stateTimer.start(200);
+	m_webTimer.setInterval(50);
+	connect(&m_webTimer, &QTimer::timeout, this, &ApiServer::webTick);
 }
 
 ApiServer::~ApiServer()
@@ -169,6 +179,7 @@ void ApiServer::start()
 		return;
 	}
 	m_running = true;
+	WebThumbs::start();
 	m_thread = std::thread([this]() { loop(); });
 	emit statusChanged();
 }
@@ -179,10 +190,12 @@ void ApiServer::stop()
 		m_running = false;
 		if (m_thread.joinable())
 			m_thread.join();
+		WebThumbs::stop();
 	}
 	for (auto &c : m_clients)
 		closeSock(c.fd);
 	m_clients.clear();
+	m_webClients = 0;
 	if (m_httpFd >= 0)
 		closeSock(m_httpFd);
 	if (m_tcpFd >= 0)
@@ -237,7 +250,7 @@ void ApiServer::loop()
 		for (auto &c : m_clients)
 			addFd(c.fd);
 
-		timeval tv = {0, 50000};
+		timeval tv = {0, m_webClients.load() > 0 ? 20000 : 50000};
 		int r = select((int)(maxfd + 1), &rfds, nullptr, nullptr, &tv);
 
 		/* broadcast queued pushes (tally / activators) */
@@ -248,9 +261,34 @@ void ApiServer::loop()
 				pushes.swap(m_pushes);
 			}
 			for (auto &p : pushes)
-				for (auto &c : m_clients)
-					if (c.kind == Kind::Tcp && ((p.tally && c.tally) || (!p.tally && c.acts)))
+				for (auto &c : m_clients) {
+					if (p.to == 2) {
+						if (c.web)
+							c.out += p.text;
+					} else if (c.kind == Kind::Tcp && ((p.to == 1 && c.tally) || (p.to == 0 && c.acts))) {
 						sendAll(c.fd, p.text);
+					}
+				}
+		}
+		/* web streams: send what the socket takes now, never wait on a slow page; one that
+		 * falls far behind is dropped (it reconnects and gets the whole state again) */
+		for (size_t i = 0; i < m_clients.size();) {
+			Client &c = m_clients[i];
+			bool drop = false;
+			if (c.web && !c.out.empty()) {
+				auto n = send((decltype(socket(0, 0, 0)))c.fd, c.out.data(), (int)std::min<size_t>(c.out.size(), 1 << 20),
+					      SEND_FLAGS);
+				if (n > 0)
+					c.out.erase(0, (size_t)n);
+				drop = c.out.size() > (2u << 20);
+			}
+			if (drop) {
+				closeSock(c.fd);
+				m_webClients--;
+				m_clients.erase(m_clients.begin() + i);
+			} else {
+				i++;
+			}
 		}
 		if (r <= 0)
 			continue;
@@ -304,10 +342,34 @@ void ApiServer::loop()
 					size_t cl = lower.find("content-length:");
 					if (cl != std::string::npos)
 						bodyLen = (size_t)strtoul(lower.c_str() + cl + 15, nullptr, 10);
-					if (c.buffer.size() >= hdrEnd + 4 + bodyLen) {
-						std::string resp = handleHttp(c.buffer);
-						sendAll(c.fd, resp);
-						drop = true;
+					if (c.buffer.size() >= hdrEnd + 4 + bodyLen && !c.web) {
+						if (c.buffer.compare(0, 12, "GET /events ") == 0 ||
+						    c.buffer.compare(0, 12, "GET /events?") == 0) {
+							/* Server-Sent Events: stays open, gets the state now */
+							std::string st = runOnMain([this]() {
+								if (m_webClients.load() > 0 && !m_webTimer.isActive())
+									m_webTimer.start();
+								return ApiServer::stateJson().toStdString();
+							});
+							c.web = true;
+							c.buffer.clear();
+							m_webClients++;
+							c.out = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+								"Cache-Control: no-cache\r\nConnection: keep-alive\r\n"
+								"Access-Control-Allow-Origin: *\r\nX-Accel-Buffering: no\r\n\r\n"
+								"retry: 1000\n\nevent: state\ndata: " +
+								st + "\n\n";
+							QMetaObject::invokeMethod(this, [this]() {
+								if (!m_webTimer.isActive())
+									m_webTimer.start();
+							}, Qt::QueuedConnection);
+						} else {
+							std::string resp = handleHttp(c.buffer);
+							sendAll(c.fd, resp);
+							drop = true;
+						}
+					} else if (c.web) {
+						c.buffer.clear(); /* a stream sends nothing more */
 					}
 				}
 			} else if (!drop && c.kind == Kind::Tcp) {
@@ -329,6 +391,8 @@ void ApiServer::loop()
 			}
 			if (drop) {
 				closeSock(c.fd);
+				if (c.web)
+					m_webClients--;
 				m_clients.erase(m_clients.begin() + i);
 			} else {
 				i++;
@@ -827,6 +891,237 @@ QString ApiServer::tallyString()
 	return t;
 }
 
+/* ------------------------------------------------------------------ */
+/* web controller state (JSON)                                        */
+
+static QJsonArray headphoneDevices()
+{
+	/* asking the system for its devices isn't free: every few seconds at most */
+	static QJsonArray cached;
+	static qint64 when = 0;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	if (cached.isEmpty() || now - when > 5000) {
+		QJsonArray a;
+		for (const auto &d : AudioMonitor::devices())
+			a.append(QJsonObject{{"name", d.first}, {"id", d.second}});
+		cached = a;
+		when = now;
+	}
+	return cached;
+}
+
+QByteArray ApiServer::stateJson()
+{
+	auto *e = ENGINE;
+	QJsonObject root;
+	root["version"] = QString::fromUtf8(PLUGIN_VERSION);
+	root["project"] = Projects::currentName();
+	root["preview"] = e->indexOf(e->previewKey()) + 1;
+	root["program"] = e->indexOf(e->programKey()) + 1;
+	root["ftb"] = e->isFadedToBlack();
+	root["tbar"] = (int)std::lround(e->tBar() * 255.0);
+
+	QJsonArray inputs;
+	for (int i = 0; i < e->inputCount(); i++) {
+		Input *in = e->inputAt(i);
+		QJsonObject o;
+		o["n"] = i + 1;
+		o["key"] = in->key;
+		o["title"] = in->title;
+		o["type"] = Calls::isCall(in) ? QStringLiteral("Call") : inputTypeName(in);
+		o["tally"] = (int)e->tallyOf(in->key);
+		const uint32_t flags = obs_source_get_output_flags(in->source);
+		if (flags & OBS_SOURCE_AUDIO) {
+			QJsonObject a;
+			a["vol"] = std::round(e->volumePercent(in->key) * 10.0) / 10.0;
+			a["muted"] = e->isMuted(in->key);
+			a["afv"] = !in->audioAlwaysOn;
+			a["buses"] = (int)in->audioBuses;
+			a["solo"] = AUDIOMON->isListening("input:" + in->key);
+			a["autoGain"] = in->autoGain;
+			a["fx"] = AudioTools::anyOn(in->source);
+			a["audible"] = e->isAudible(in->key);
+			if (e->hasSendLevels(in->key)) {
+				QJsonArray s;
+				for (int b = 0; b < kAudioBuses; b++)
+					s.append(std::round(e->sendLevel(in->key, b) * 10.0) / 10.0);
+				a["sends"] = s;
+			}
+			o["audio"] = a;
+		}
+		if (flags & OBS_SOURCE_CONTROLLABLE_MEDIA) {
+			o["media"] = true;
+			o["loop"] = in->loop;
+		}
+		if (Playlists::isList(in)) {
+			QJsonObject l;
+			QJsonArray items;
+			for (const ListItem &it : PLAYLISTS->items(in->key))
+				items.append(QJsonObject{{"name", QFileInfo(it.path).completeBaseName()},
+							 {"on", it.on},
+							 {"dur", (double)std::max<int64_t>(it.durMs, 0)}});
+			l["items"] = items;
+			l["current"] = PLAYLISTS->current(in->key);
+			l["autoNext"] = PLAYLISTS->autoNext(in->key);
+			l["autoFirst"] = PLAYLISTS->autoFirst(in->key);
+			o["list"] = l;
+		}
+		if (TitleSource::isTitle(in->source)) {
+			const TitleDoc d = TitleSource::doc(in->source);
+			QJsonArray fields;
+			for (int k = 0; k < (int)d.elements.size(); k++) {
+				const TitleElement &el = d.elements[(size_t)k];
+				if (!el.isField())
+					continue;
+				QJsonObject f{{"name", el.name}};
+				switch (el.type) {
+				case TitleElement::Type::Image:
+					f["kind"] = "image";
+					f["value"] = el.image;
+					break;
+				case TitleElement::Type::Clock:
+					f["kind"] = "clock";
+					break;
+				case TitleElement::Type::Countdown:
+					f["kind"] = "countdown";
+					break;
+				default:
+					f["kind"] = "text";
+					f["value"] = TitleSource::textNow(in->source, k);
+				}
+				fields.append(f);
+			}
+			o["fields"] = fields;
+			o["designed"] = true;
+		} else {
+			OBSDataAutoRelease s = obs_source_get_settings(in->source);
+			if (obs_data_has_user_value(s, "text"))
+				o["fields"] = QJsonArray{QJsonObject{
+					{"name", "Text"}, {"kind", "text"}, {"value", QString::fromUtf8(obs_data_get_string(s, "text"))}}};
+		}
+		if (Calls::isCall(in)) {
+			const Calls::Info ci = Calls::info(in);
+			ExternalOutput *ro = ci.returnOutput.isEmpty() ? nullptr : OUTPUTS->byId(ci.returnOutput);
+			o["call"] = QJsonObject{{"guest", ci.guestName},
+						{"link", Calls::guestInviteUrl(ci)},
+						{"status", Calls::returnStatus(in->key)},
+						{"armed", Calls::isReturnArmed(in->key)},
+						{"video", ro ? callVideoSourceName(ro->feed) : QStringLiteral("None")},
+						{"audio", ro ? (int)obs_data_get_int(ro->settings, "audio_bus") : 0}};
+		}
+		QJsonArray layers;
+		for (int l = 0; l < kMaxLayers; l++)
+			if (in->layers[l].enabled && e->inputByKey(in->layers[l].inputKey))
+				layers.append(e->indexOf(in->layers[l].inputKey) + 1);
+		if (!layers.isEmpty())
+			o["layers"] = layers;
+		inputs.append(o);
+	}
+	root["inputs"] = inputs;
+
+	QJsonArray overlays;
+	for (int ch = 0; ch < e->overlayChannelCount(); ch++)
+		overlays.append(e->indexOf(e->overlay(ch).inputKey) + 1);
+	root["overlays"] = overlays;
+
+	QJsonArray trans;
+	for (int i = 0; i < kTransitionButtons; i++) {
+		TransitionSlot &t = e->transitionSlot(i);
+		trans.append(QJsonObject{{"effect", vmixEffectName(t.type)}, {"duration", t.durationMs}});
+	}
+	root["transitions"] = trans;
+
+	uint32_t busesUsed = OUTPUTS->busesInUse();
+	for (int i = 0; i < e->inputCount(); i++)
+		busesUsed |= e->inputAt(i)->audioBuses;
+	QJsonArray buses;
+	for (int b = 0; b < kAudioBuses; b++)
+		buses.append(QJsonObject{{"name", b == 0 ? QStringLiteral("Master") : OpenMixEngine::busName(b)},
+					 {"vol", std::round(e->busVolume(b) * 10.0) / 10.0},
+					 {"muted", e->busMuted(b)},
+					 {"solo", AUDIOMON->isListening(QStringLiteral("bus:%1").arg(b))},
+					 {"used", b == 0 || (busesUsed & (1u << b)) != 0 || e->busMuted(b) ||
+							  std::lround(e->busVolume(b)) != 100}});
+	root["buses"] = buses;
+	root["headphones"] = QJsonObject{{"volume", (int)std::lround(AUDIOMON->volume() * 100.0f)},
+					 {"device", AUDIOMON->deviceId()},
+					 {"deviceName", AUDIOMON->deviceName()},
+					 {"devices", headphoneDevices()},
+					 {"hearing", AUDIOMON->describe()},
+					 {"any", AUDIOMON->any()}};
+
+	bool streaming = obs_frontend_streaming_active();
+	QJsonArray outs;
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		const bool on = OUTPUTS->isActive(o->id);
+		streaming = streaming || (o->kind == "stream" && on);
+		outs.append(QJsonObject{{"n", i + 1},
+					{"name", o->name},
+					{"kind", o->kind},
+					{"feed", ExternalOutputManager::feedLabel(o->feed)},
+					{"active", on},
+					{"recording", OUTPUTS->isRecording(o->id)}});
+	}
+	root["outputs"] = outs;
+	root["recording"] = obs_frontend_recording_active();
+	root["streaming"] = streaming;
+	root["obsStreaming"] = obs_frontend_streaming_active();
+	root["external"] = OUTPUTS->anyActive();
+	root["multiCorder"] = OUTPUTS->multiCorderActive();
+	root["virtualCam"] = obs_frontend_virtualcam_active();
+
+	QJsonArray trig;
+	for (int i = 0; i < TRIGGERS->count(); i++) {
+		Trigger *t = TRIGGERS->at(i);
+		trig.append(QJsonObject{{"n", i + 1},
+					{"name", t->name},
+					{"enabled", t->enabled},
+					{"event", t->event},
+					{"input", t->input.isEmpty() ? 0 : e->indexOf(t->input) + 1}});
+	}
+	root["triggers"] = trig;
+	return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+/* meters (dB x2, rounded), media clocks and the recording time: small, 20 times a second */
+QByteArray ApiServer::fastJson()
+{
+	updateRecordingClock();
+	auto db2 = [](const std::shared_ptr<AudioLevels> &lv, QJsonArray &into) {
+		into.append((int)std::lround(std::max(-60.0f, lv->peakL.load()) * 2.0f));
+		into.append((int)std::lround(std::max(-60.0f, lv->peakR.load()) * 2.0f));
+	};
+	QJsonObject root;
+	QJsonArray buses;
+	for (int b = 0; b < kAudioBuses; b++) {
+		QJsonArray m;
+		db2(ENGINE->busLevels(b), m);
+		buses.append(m);
+	}
+	root["b"] = buses;
+	QJsonArray ins, media;
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		const uint32_t flags = obs_source_get_output_flags(in->source);
+		if (flags & OBS_SOURCE_AUDIO) {
+			QJsonArray m{i + 1};
+			db2(in->levels, m);
+			ins.append(m);
+		}
+		if (flags & OBS_SOURCE_CONTROLLABLE_MEDIA) {
+			const obs_media_state st = obs_source_media_get_state(in->source);
+			media.append(QJsonArray{i + 1, (double)(obs_source_media_get_time(in->source) / 100 * 100),
+						(double)obs_source_media_get_duration(in->source),
+						st == OBS_MEDIA_STATE_PLAYING ? 1 : 0});
+		}
+	}
+	root["i"] = ins;
+	root["m"] = media;
+	root["rec"] = s_recStartMs ? (double)((QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000) : -1.0;
+	return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
 void ApiServer::onTally()
 {
 	if (!m_running)
@@ -934,13 +1229,46 @@ QMap<QString, QString> ApiServer::actsSnapshot()
 void ApiServer::pushTally()
 {
 	std::lock_guard<std::mutex> lock(m_pushMutex);
-	m_pushes.push_back({("TALLY OK " + m_lastTally + "\r\n").toStdString(), true});
+	m_pushes.push_back({("TALLY OK " + m_lastTally + "\r\n").toStdString(), 1});
 }
 
 void ApiServer::pushAct(const QString &act)
 {
 	std::lock_guard<std::mutex> lock(m_pushMutex);
-	m_pushes.push_back({("ACTS OK " + act + "\r\n").toStdString(), false});
+	m_pushes.push_back({("ACTS OK " + act + "\r\n").toStdString(), 0});
+}
+
+void ApiServer::pushWeb(const std::string &event)
+{
+	std::lock_guard<std::mutex> lock(m_pushMutex);
+	m_pushes.push_back({event, 2});
+	m_lastWebSend = QDateTime::currentMSecsSinceEpoch();
+}
+
+/* the web controller's streams: meters and clocks 20 times a second, the state when it
+ * changes, a keep-alive comment now and then. Runs only while a stream is open. */
+void ApiServer::webTick()
+{
+	if (m_webClients.load() <= 0) {
+		m_webTimer.stop();
+		m_lastWebState.clear();
+		m_lastWebFast.clear();
+		return;
+	}
+	const QByteArray fast = fastJson();
+	if (fast != m_lastWebFast) {
+		m_lastWebFast = fast;
+		pushWeb("event: fast\ndata: " + fast.toStdString() + "\n\n");
+	}
+	if (++m_webTicks % 2 == 0) {
+		const QByteArray st = stateJson();
+		if (st != m_lastWebState) {
+			m_lastWebState = st;
+			pushWeb("event: state\ndata: " + st.toStdString() + "\n\n");
+		}
+	}
+	if (QDateTime::currentMSecsSinceEpoch() - m_lastWebSend > 15000)
+		pushWeb(": keep-alive\n\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1008,6 +1336,27 @@ std::string ApiServer::handleHttp(const std::string &request)
 
 	if (path == "/" || path == "/index.html" || path == "/controller") {
 		return httpResponse(200, "OK", "text/html; charset=utf-8", webControllerHtml());
+	}
+	if (path == "/tally.html" || path == "/tally") {
+		if (path == "/tally.html" || query.hasQueryItem("input"))
+			return httpResponse(200, "OK", "text/html; charset=utf-8", webTallyHtml());
+	}
+	if (path == "/api/state" || path == "/api/state.json") {
+		std::string out = runOnMain([]() { return ApiServer::stateJson().toStdString(); });
+		if (out.empty())
+			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
+		return httpResponse(200, "OK", "application/json; charset=utf-8", out);
+	}
+	if (path == "/thumb") {
+		QString feed = query.queryItemValue("feed");
+		if (feed != "program" && feed != "preview")
+			feed = "input:" + feed;
+		const int w = query.hasQueryItem("w") ? query.queryItemValue("w").toInt() : 384;
+		QByteArray type;
+		const QByteArray img = WebThumbs::picture(feed, w, &type);
+		if (img.isEmpty())
+			return httpResponse(503, "Service Unavailable", "text/plain", "Not ready yet");
+		return httpResponse(200, "OK", type.toStdString(), img.toStdString());
 	}
 	if (path == "/api" || path == "/api/") {
 		FunctionCall call = callFromQuery(query);

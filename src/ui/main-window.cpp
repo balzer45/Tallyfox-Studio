@@ -170,6 +170,65 @@ static QString containerCss(double k)
 	return *it;
 }
 
+void attachHeadphoneMenu(QAbstractButton *button)
+{
+	button->setContextMenuPolicy(Qt::CustomContextMenu);
+	const QString tip = button->toolTip();
+	if (!tip.contains("Right-click"))
+		button->setToolTip(tip + QStringLiteral(" Right-click: headphone device and level."));
+	QObject::connect(button, &QWidget::customContextMenuRequested, button, [button](const QPoint &pos) {
+		QMenu menu(button);
+		auto *head = menu.addAction(QStringLiteral("Headphones: ") + AUDIOMON->describe());
+		head->setEnabled(false);
+		/* level */
+		auto *box = new QWidget(&menu);
+		auto *bl = new QVBoxLayout(box);
+		bl->setContentsMargins(10, 4, 10, 4);
+		auto *title = new QLabel(box);
+		auto *slider = new QSlider(Qt::Horizontal, box);
+		slider->setRange(0, 100);
+		slider->setMinimumWidth(200);
+		slider->setValue((int)std::lround(AUDIOMON->volume() * 100.0f));
+		auto show = [title](int v) { title->setText(QStringLiteral("Headphone level: %1%").arg(v)); };
+		show(slider->value());
+		QObject::connect(slider, &QSlider::valueChanged, &menu, [show](int v) {
+			show(v);
+			AUDIOMON->setVolume((float)v / 100.0f);
+		});
+		bl->addWidget(title);
+		bl->addWidget(slider);
+		auto *wa = new QWidgetAction(&menu);
+		wa->setDefaultWidget(box);
+		menu.addAction(wa);
+		/* device: shared by every input and bus */
+		menu.addSeparator();
+		menu.addAction(QStringLiteral("Headphone device (all inputs and buses):"))->setEnabled(false);
+		const QString cur = AUDIOMON->deviceId();
+		const auto devs = AudioMonitor::devices();
+		if (devs.isEmpty())
+			menu.addAction(QStringLiteral("(no monitoring devices)"))->setEnabled(false);
+		bool found = false;
+		for (const auto &d : devs) {
+			QAction *a = menu.addAction(d.first);
+			a->setCheckable(true);
+			a->setChecked(d.second == cur);
+			found = found || d.second == cur;
+			const QString name = d.first, id = d.second;
+			QObject::connect(a, &QAction::triggered, &menu, [name, id]() { AUDIOMON->setDevice(name, id); });
+		}
+		if (!found && !cur.isEmpty()) {
+			QAction *a = menu.addAction(AUDIOMON->deviceName().isEmpty() ? cur : AUDIOMON->deviceName());
+			a->setCheckable(true);
+			a->setChecked(true);
+		}
+		menu.addSeparator();
+		QAction *off = menu.addAction(QStringLiteral("Stop listening to everything"));
+		off->setEnabled(AUDIOMON->any());
+		QObject::connect(off, &QAction::triggered, &menu, []() { AUDIOMON->off(); });
+		menu.exec(button->mapToGlobal(pos));
+	});
+}
+
 static void setProp(QWidget *w, const char *name, const QVariant &v)
 {
 	if (w->property(name) == v)
@@ -1105,6 +1164,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_hp->setToolTip("Headphones: listen to this input pre-fader (PFL), even when it's off air or muted. "
 			 "Several inputs and buses can be on at once.");
 	connect(m_hp, &QPushButton::clicked, this, [this](bool on) { AUDIOMON->setListening("input:" + m_key, on); });
+	attachHeadphoneMenu(m_hp);
 	/* audio tools: noise suppression, gate, EQ, compressor, limiter */
 	m_fx = new QPushButton("FX", this);
 	m_fx->setObjectName("fxBtn");
@@ -1737,6 +1797,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 					       .arg(OpenMixEngine::busLongName(b)));
 			connect(hp, &QPushButton::clicked, this,
 				[b](bool on) { AUDIOMON->setListening(QStringLiteral("bus:%1").arg(b), on); });
+			attachHeadphoneMenu(hp);
 		}
 		m_busHp[0]->parentWidget()->layout()->addWidget(m_busHp[0]);
 		connect(AUDIOMON, &AudioMonitor::changed, this, &OpenMixWindow::refreshListen);

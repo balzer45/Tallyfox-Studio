@@ -151,7 +151,27 @@ target_sources(
     src/ui/flow-layout.hpp
     src/ui/box-canvas.cpp
     src/ui/box-canvas.hpp
+    src/web-thumbs.cpp
+    src/web-thumbs.hpp
 )
+
+# the web controller's pages (src/web/*.html) are compiled in as byte arrays, so they can be
+# edited as plain HTML (and no compiler's string-literal limit applies)
+set(TALLYFOX_WEB_PAGES controller tally)
+set(_web_cpp "${CMAKE_CURRENT_BINARY_DIR}/web-pages.cpp")
+set(_web_src "// generated from src/web/*.html by CMakeLists.txt - do not edit\n#include <cstddef>\n")
+foreach(_page IN LISTS TALLYFOX_WEB_PAGES)
+  set(_file "${CMAKE_CURRENT_SOURCE_DIR}/src/web/${_page}.html")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_file}")
+  file(READ "${_file}" _hex HEX)
+  string(LENGTH "${_hex}" _len)
+  math(EXPR _len "${_len} / 2")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _bytes "${_hex}")
+  string(APPEND _web_src "extern const unsigned char kWebPage_${_page}[] = {${_bytes}0x00};\n")
+  string(APPEND _web_src "extern const size_t kWebPage_${_page}_size = ${_len};\n")
+endforeach()
+file(CONFIGURE OUTPUT "${_web_cpp}" CONTENT "${_web_src}" @ONLY)
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE "${_web_cpp}")
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE plugin-support)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)

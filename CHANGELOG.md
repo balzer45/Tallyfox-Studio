@@ -3,6 +3,33 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.18.0
+
+- **New web controller.** Open `http://<computer>:8088/` on a phone, tablet or computer. It
+  updates live (pushed the moment something changes) and has tabs for:
+  - **Switcher**: live pictures of Preview and Output, CUT, the four transitions, FTB and a
+    T-bar, and input cards with tally, time left, a level bar and overlay buttons. Tap for
+    preview (or Quick Play), double-tap to cut; keys 1–9, Space and Enter work too.
+  - **Audio**: every fader with a live meter: Master, each bus in use and each audio input.
+    Strips come and go as inputs are added or removed. Mute, AFV, headphones, Auto gain and the
+    M / A–E routing are all there (long-press a bus button for its send level), plus the
+    headphone level and device.
+  - **Overlays**, **Titles** (edit text and image fields, run countdowns, animate in),
+    **Lists**, **Calls** (copy the guest link, choose the return feed, connect or hang up),
+    **Outputs** (Record, Stream, Virtual Camera, MultiCorder, replay, snapshot and every
+    external output) and **Triggers**.
+  - **Settings** for each device: picture size, text size, tile size, fader height, keep the
+    screen on.
+- **Tally lights on any phone.** `http://<computer>:8088/tally.html?input=2` shows a
+  full-screen red (live) or green (preview) light with the input's number and name.
+- **Choose the headphone device by right-clicking any 🎧 button** (input strips, buses, the
+  monitor wall). The menu also has the headphone level and "Stop listening to everything".
+  One device is used for every input and bus. New function `SetHeadphonesDevice`.
+- For developers: `/api/state` (JSON), `/events` (a live Server-Sent Events stream) and
+  `/thumb?feed=program|preview|<input>` (pictures).
+- Live pictures are only made while a browser is looking at them, and nothing extra runs
+  while no browser is connected.
+
 ## 0.17.0
 
 - **Text grows when there's room, everywhere.** The main window's text and buttons grow once

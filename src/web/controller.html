@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b1d21">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tallyfox Web Controller</title>
+<style>
+:root{--bg:#16181c;--panel:#22252b;--panel2:#2a2e35;--line:#363b43;--txt:#e6e8eb;--mut:#8b919a;--pgm:#d62d2d;--pvw:#2ea043;--ovl:#e08a1e;--acc:#3b82f6;--hp:#c98a12;--mute:#b3261e;--ok:#30a46c}
+*{box-sizing:border-box}html{font-size:14px}
+body{margin:0;background:var(--bg);color:var(--txt);font:1rem/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+button,select,input{font:inherit;color:inherit}
+button{appearance:none;border:1px solid var(--line);background:var(--panel2);color:var(--txt);padding:.6rem .9rem;border-radius:.4rem;font-weight:600;cursor:pointer;touch-action:manipulation;user-select:none}
+button:active{transform:translateY(1px)}button:disabled{opacity:.4}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+button.on small{color:#dbe6ff!important}
+button.red.on,button.mute.on{background:var(--mute);border-color:#e5484d;color:#fff}
+button.green.on{background:#1f7a35;border-color:var(--ok);color:#fff}
+button.hp.on{background:var(--hp);border-color:#f0b43c;color:#111}
+button.ovl.on{background:var(--ovl);border-color:var(--ovl);color:#111}
+select,input[type=text],input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:.35rem;padding:.45rem .55rem;min-width:0}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:.6rem;padding:.5rem .8rem;flex-wrap:wrap}
+.top h1{font-size:1.05rem;margin:0;font-weight:700}.top h1 small{color:var(--mut);font-weight:500;margin-left:.4rem}
+.dot{width:.6rem;height:.6rem;border-radius:50%;background:var(--mute);display:inline-block}.dot.ok{background:var(--ok)}
+.pills{display:flex;gap:.35rem;margin-left:auto;flex-wrap:wrap}
+.pill{padding:.3rem .6rem;border-radius:999px;background:var(--line);color:var(--mut);font-size:.8rem;font-weight:700;border:0}
+.pill.on{background:var(--pgm);color:#fff}.pill.on.blue{background:var(--acc)}
+nav{display:flex;gap:.2rem;padding:0 .5rem;overflow-x:auto;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
+nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--mut);padding:.55rem .8rem;white-space:nowrap}
+nav button.sel{color:var(--txt);border-bottom-color:var(--acc)}
+main{padding:.8rem;max-width:1800px;margin:0 auto}
+section{margin-bottom:1rem}
+h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);margin:.2rem 0 .5rem;font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+.muted{color:var(--mut)}.grow{flex:1}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:.55rem;padding:.7rem}
+#toast{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:#3a1f1f;border:1px solid var(--mute);padding:.5rem .9rem;border-radius:.4rem;display:none;z-index:20;max-width:90vw}
+/* switcher */
+.mons{display:grid;grid-template-columns:1fr auto 1fr;gap:.7rem;align-items:stretch}
+.mon{background:#000;border-radius:.4rem;overflow:hidden;border:3px solid var(--line);display:flex;flex-direction:column}
+.mon.pvw{border-color:var(--pvw)}.mon.pgm{border-color:var(--pgm)}
+.mon .lbl{padding:.35rem .6rem;font-weight:700;font-size:.9rem;display:flex;gap:.4rem;background:var(--panel)}
+.mon.pvw .lbl{background:#173d20}.mon.pgm .lbl{background:#4a1616}
+.pic{position:relative;aspect-ratio:16/9;background:#000;width:100%}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.pic .off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#555;font-size:.85rem}
+.tcol{display:flex;flex-direction:column;gap:.4rem;min-width:8.5rem}
+.tcol button{padding:.75rem .5rem}.tcol button small{display:block;font-weight:400;color:var(--mut);font-size:.72rem}
+.tcol .cut{font-size:1.1rem}.tcol .ftb.on{background:#000;border-color:var(--pgm);color:var(--pgm)}
+.tbarbox{display:flex;justify-content:center;flex:1;min-height:6rem}
+.inputs{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--tile,11rem),1fr));gap:.55rem}
+.inp{background:var(--panel);border:3px solid var(--line);border-radius:.55rem;overflow:hidden;cursor:pointer;user-select:none;display:flex;flex-direction:column}
+.inp.pvw{border-color:var(--pvw)}.inp.pgm{border-color:var(--pgm)}.inp.ovr{border-color:var(--ovl)}
+.inp .hd{display:flex;gap:.35rem;align-items:baseline;padding:.4rem .5rem;font-weight:700}
+.inp .hd .n{color:var(--mut);font-size:.8rem}.inp .hd .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.inp.pgm .hd{background:#4a1616}.inp.pvw .hd{background:#173d20}
+.inp .tm{font-family:ui-monospace,monospace;color:#ffd166;font-weight:700}
+.inp .lvl{height:4px;background:#111;margin:0 .5rem .35rem;border-radius:2px;overflow:hidden}.inp .lvl i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2ea043 70%,#e0b02e 88%,#d62d2d)}
+.inp .prog{height:3px;background:#111}.inp .prog i{display:block;height:100%;background:var(--acc);width:0}
+.inp .ctl{display:flex;gap:.25rem;padding:.35rem .4rem .45rem;flex-wrap:wrap}
+.inp .ctl button{padding:.35rem .45rem;font-size:.8rem;flex:1;min-width:2rem}
+/* faders */
+.fader{position:relative;width:2.6rem;touch-action:none;cursor:ns-resize;flex:none}
+.fader .trk{position:absolute;left:50%;top:.9rem;bottom:.9rem;width:.35rem;margin-left:-.175rem;background:#0e0f11;border-radius:.2rem}
+.fader .fill{position:absolute;left:0;right:0;bottom:0;background:var(--acc);border-radius:.2rem}
+.fader .cap{position:absolute;left:0;right:0;height:1.8rem;margin-top:-.9rem;border-radius:.3rem;border:1px solid #5b616b;background:linear-gradient(#e4e7eb,#c2c7ce 44%,#1e2024 45%,#1e2024 55%,#c2c7ce 56%,#a4aab3)}
+.fader.drag .cap{box-shadow:0 0 0 2px var(--acc)}
+.fader .mk{position:absolute;left:100%;font-size:.62rem;color:var(--mut);transform:translateY(-50%);padding-left:.15rem;white-space:nowrap}
+/* mixer */
+.hpbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+.hpbar input[type=range]{width:12rem}
+.mixer{display:flex;gap:.45rem;overflow-x:auto;padding-bottom:.4rem;align-items:stretch}
+.strip{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:.45rem;display:flex;flex-direction:column;gap:.35rem;width:8.2rem;flex:none}
+.strip.bus{background:#20252d}.strip.master{background:#262126}
+.strip.live{border-color:var(--pgm)}
+.strip .nm{font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.9rem}
+.strip .nm small{display:block;color:var(--mut);font-weight:500;font-size:.72rem}
+.strip .body{display:flex;gap:.3rem;height:var(--mixh,18rem);justify-content:center}
+.strip canvas{width:1.4rem;height:100%;background:#0e0f11;border-radius:.2rem}
+.strip .rd{display:flex;justify-content:space-between;font-family:ui-monospace,monospace;font-size:.75rem;color:#b8bec7}
+.strip .btns{display:grid;grid-template-columns:1fr 1fr;gap:.25rem}
+.strip .btns button,.strip .bus6 button{padding:.4rem 0;font-size:.8rem}
+.strip .bus6{display:grid;grid-template-columns:repeat(3,1fr);gap:.2rem}
+.strip .bus6 button.trim{text-decoration:underline;font-style:italic}
+.pop{position:fixed;z-index:15;background:var(--panel2);border:1px solid var(--line);border-radius:.5rem;padding:.7rem;box-shadow:0 6px 24px #000a;min-width:15rem}
+.pop input[type=range]{width:100%}
+/* lists, titles, calls */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(20rem,1fr));gap:.7rem}
+.card h3{margin:0 0 .5rem;font-size:1rem;display:flex;gap:.4rem;align-items:center}
+.card h3 .n{color:var(--mut);font-weight:500}
+.tag{font-size:.7rem;padding:.15rem .45rem;border-radius:999px;background:var(--line);color:var(--mut);font-weight:700}
+.tag.pgm{background:var(--pgm);color:#fff}.tag.pvw{background:var(--pvw);color:#fff}
+.field{display:flex;gap:.35rem;margin:.3rem 0;align-items:center}.field.wide{flex-wrap:wrap}.field.wide label{width:100%}.field.wide input{flex:0 0 6rem}.field label{width:6.5rem;color:var(--mut);font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.field input{flex:1}
+.items{max-height:22rem;overflow:auto;border:1px solid var(--line);border-radius:.4rem}
+.item{display:flex;gap:.5rem;padding:.5rem .6rem;border-bottom:1px solid var(--line);cursor:pointer}
+.item:last-child{border-bottom:0}.item.cur{background:#173d20}.item.off{opacity:.45}.item .d{margin-left:auto;color:var(--mut);font-family:ui-monospace,monospace}
+.ovrow{display:flex;gap:.5rem;align-items:center;padding:.5rem 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ovrow .ch{font-weight:700;width:6rem}.ovrow .cur{width:11rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:.3rem;flex-wrap:wrap;flex:1}.chips button{padding:.35rem .55rem;font-size:.82rem}
+.trigs{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:.5rem}
+.trig{display:flex;flex-direction:column;align-items:stretch;text-align:left;padding:.75rem}
+.trig small{color:var(--mut);font-weight:400;margin-top:.2rem}.trig.off{opacity:.45}
+.outs td,.outs th{padding:.45rem .5rem;border-bottom:1px solid var(--line);text-align:left}.outs{border-collapse:collapse;width:100%}
+.set label{display:flex;gap:.6rem;align-items:center;padding:.45rem 0}
+.kbd{font-family:ui-monospace,monospace;background:var(--line);padding:.05rem .35rem;border-radius:.25rem}
+@media (max-width:760px){.mons{grid-template-columns:1fr 1fr}.tcol{grid-column:1/-1;order:3;flex-direction:row;flex-wrap:wrap}.tcol button{flex:1}.tbarbox{display:none}.strip{width:6.6rem}}
+</style></head><body>
+<header>
+ <div class="top"><span class="dot" id="dot" title="Connection"></span><h1>Tallyfox<small id="proj"></small></h1>
+  <div class="pills">
+   <button class="pill" id="pRec" title="Record (OBS)">REC</button>
+   <button class="pill" id="pStr" title="Stream">LIVE</button>
+   <button class="pill blue" id="pExt" title="External outputs">EXT</button>
+   <button class="pill blue" id="pMc" title="MultiCorder">MC</button>
+   <button class="pill blue" id="pVc" title="Virtual camera">VCAM</button>
+  </div></div>
+ <nav id="tabs"></nav>
+</header>
+<main id="view"></main>
+<div id="toast"></div>
+<script>
+'use strict';
+const TABS=[['switcher','Switcher'],['audio','Audio'],['overlays','Overlays'],['titles','Titles'],['lists','Lists'],['calls','Calls'],['outputs','Outputs'],['triggers','Triggers'],['settings','Settings']];
+const PREF_DEF={pics:true,inPics:false,picW:480,tap:'preview',dbl:true,confirm:true,scale:100,mixh:18,wake:false,tile:11};
+let prefs=Object.assign({},PREF_DEF,JSON.parse(localStorage.getItem('tfPrefs')||'{}'));
+let S=null,F=null,tab=localStorage.getItem('tfTab')||'switcher',built={},es=null,online=false,wakeLock=null;
+const $=s=>document.querySelector(s);
+function el(tag,attrs,...kids){const e=document.createElement(tag);if(attrs)for(const[k,v]of Object.entries(attrs)){if(v==null||v===false)continue;if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(k==='cls')e.className=v;else if(k==='style')e.style.cssText=v;else if(k==='text')e.textContent=v;else e.setAttribute(k,v===true?'':v)}for(const c of kids.flat())if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(c));return e}
+function savePrefs(){localStorage.setItem('tfPrefs',JSON.stringify(prefs));applyPrefs()}
+function applyPrefs(){document.documentElement.style.fontSize=(14*prefs.scale/100)+'px';document.documentElement.style.setProperty('--mixh',prefs.mixh+'rem');document.documentElement.style.setProperty('--tile',prefs.tile+'rem');keepAwake()}
+async function keepAwake(){try{if(prefs.wake&&!wakeLock&&navigator.wakeLock&&document.visibilityState==='visible'){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>wakeLock=null)}else if(!prefs.wake&&wakeLock){wakeLock.release();wakeLock=null}}catch(e){}}
+let toastT=0;function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',3500)}
+function fn(name,params){const q=new URLSearchParams(Object.assign({Function:name},params||{}));return fetch('/api/?'+q).then(r=>r.ok?r.text():r.text().then(t=>{throw new Error(t)})).catch(e=>{toast(name+': '+(e.message||'offline'))})}
+function confirmStop(on,what){return !on||!prefs.confirm||confirm('Stop '+what+'?')}
+const fmt=ms=>{ms=Math.max(0,ms|0);const s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor(s/60)%60,ss=s%60;return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(ss).padStart(2,'0')};
+const dbOf=p=>p<=0?'-∞':(60*Math.log10(p/100)).toFixed(1);
+const posOfDb=db=>100*Math.pow(10,db/60);
+const busName=b=>b===0?'M':'ABCDE'[b-1];
+const inputByN=n=>S&&S.inputs[n-1];
+const tallyCls=t=>t===1?'pgm':t===2?'pvw':'';
+/* ---------------- connection ---------------- */
+function setOnline(v){online=v;$('#dot').className='dot'+(v?' ok':'')}
+function connect(){
+ if(!window.EventSource){poll();return}
+ es=new EventSource('/events');
+ es.addEventListener('state',e=>{S=JSON.parse(e.data);setOnline(true);render()});
+ es.addEventListener('fast',e=>{F=JSON.parse(e.data);setOnline(true);fastUpdate()});
+ es.onerror=()=>setOnline(false);
+}
+function poll(){fetch('/api/state').then(r=>r.json()).then(d=>{S=d;setOnline(true);render()}).catch(()=>setOnline(false)).finally(()=>setTimeout(poll,500))}
+/* ---------------- header ---------------- */
+function header(){
+ $('#proj').textContent=S.project?S.project:'';
+ const p=(id,on,txt)=>{const b=$(id);b.classList.toggle('on',!!on);if(txt)b.textContent=txt};
+ p('#pRec',S.recording);p('#pStr',S.streaming);p('#pExt',S.external);p('#pMc',S.multiCorder);p('#pVc',S.virtualCam);
+}
+$('#pRec').onclick=()=>confirmStop(S.recording,'recording')&&fn('StartStopRecording');
+$('#pStr').onclick=()=>confirmStop(S.obsStreaming,'streaming')&&fn('StartStopStreaming');
+$('#pExt').onclick=()=>confirmStop(S.external,'every external output')&&fn('StartStopExternal');
+$('#pMc').onclick=()=>confirmStop(S.multiCorder,'the MultiCorder')&&fn('StartStopMultiCorder');
+$('#pVc').onclick=()=>confirmStop(S.virtualCam,'the virtual camera')&&fn(S.virtualCam?'StopVirtualCam':'StartVirtualCam');
+function tabsBar(){const n=$('#tabs');n.innerHTML='';for(const[id,name]of TABS)n.append(el('button',{cls:id===tab?'sel':'',onclick:()=>{tab=id;localStorage.setItem('tfTab',id);built={};tabsBar();render()}},name))}
+/* ---------------- fader widget ---------------- */
+/* relative drag (no jump when touched), Shift = fine, wheel = 1 step, double-click = reset */
+function fader(o){
+ const f=el('div',{cls:'fader'}),trk=el('div',{cls:'trk'}),fill=el('div',{cls:'fill'}),cap=el('div',{cls:'cap'});
+ trk.append(fill);f.append(trk,cap);
+ for(const m of o.marks||[])f.append(el('div',{cls:'mk',style:'top:calc(.9rem + (100% - 1.8rem)*'+(1-m[0]/o.max)+')'},m[1]));
+ let v=o.value,drag=false,y0=0,v0=0,sent=0,timer=0;
+ const show=()=>{const r=v/o.max;cap.style.top='calc(.9rem + (100% - 1.8rem)*'+(1-r)+')';fill.style.height=(r*100)+'%'};
+ const push=(final)=>{const now=Date.now();clearTimeout(timer);if(final||now-sent>60){sent=now;o.onchange(Math.round(v*10)/10)}else timer=setTimeout(()=>push(true),70)};
+ f.addEventListener('pointerdown',e=>{drag=true;f.classList.add('drag');f.setPointerCapture(e.pointerId);y0=e.clientY;v0=v;e.preventDefault()});
+ f.addEventListener('pointermove',e=>{if(!drag)return;const h=trk.getBoundingClientRect().height||1;const k=e.shiftKey?0.25:1;v=Math.min(o.max,Math.max(0,v0+(y0-e.clientY)/h*o.max*k));show();push(false)});
+ const end=()=>{if(!drag)return;drag=false;f.classList.remove('drag');push(true);if(o.onend)o.onend(v)};
+ f.addEventListener('pointerup',end);f.addEventListener('pointercancel',end);
+ f.addEventListener('wheel',e=>{e.preventDefault();v=Math.min(o.max,Math.max(0,v+(e.deltaY<0?1:-1)*(o.step||1)));show();push(false)},{passive:false});
+ if(o.onreset)f.addEventListener('dblclick',()=>{v=o.reset;show();o.onreset()});
+ show();
+ f.set=nv=>{if(drag)return;v=nv;show()};f.get=()=>v;f.busy=()=>drag;
+ return f;
+}
+const DB_MARKS=[[100,'0'],[posOfDb(-6),'-6'],[posOfDb(-12),'-12'],[posOfDb(-20),'-20'],[posOfDb(-30),'-30'],[posOfDb(-40),'-40']];
+/* ---------------- live pictures ---------------- */
+const pics=new Set();
+function pic(feed,w){
+ const box=el('div',{cls:'pic'}),img=el('img',{alt:''}),off=el('div',{cls:'off'},'');box.append(img,off);
+ const p={box,img,feed,w,alive:true,busy:false};
+ const next=(delay)=>{setTimeout(load,delay)};
+ function load(){if(!p.alive)return;if(!document.body.contains(box)){p.alive=false;pics.delete(p);return}
+  if(document.visibilityState!=='visible'){next(1000);return}
+  const url='/thumb?feed='+encodeURIComponent(p.feed)+'&w='+p.w+'&t='+Date.now();
+  const im=new Image();im.onload=()=>{img.src=url;off.textContent='';next(220)};im.onerror=()=>{next(700)};im.src=url}
+ pics.add(p);setTimeout(load,30);
+ box.setFeed=f=>{p.feed=f};
+ return box;
+}
+function stopPics(){for(const p of pics)p.alive=false;pics.clear()}
+/* ---------------- views ---------------- */
+const V={};
+function render(){
+ if(!S)return;header();
+ const v=V[tab]||V.switcher;const sig=v.sig?v.sig():'';
+ if(built.tab!==tab||built.sig!==sig){
+  /* don't rebuild under someone typing */
+  const ae=document.activeElement;if(built.tab===tab&&ae&&ae.matches&&ae.matches('input[type=text],select')&&$('#view').contains(ae)&&v.keepFocus){v.update&&v.update();return}
+  stopPics();const m=$('#view');m.innerHTML='';built={tab,sig};v.build(m)}
+ v.update&&v.update();
+}
+function fastUpdate(){
+ if(!F)return;
+ const rec=$('#pRec');rec.textContent=F.rec>=0?'REC '+fmt(F.rec*1000):'REC';
+ const v=V[tab];if(v&&v.fast)v.fast();
+}
+/* ---- switcher ---- */
+V.switcher={
+ sig(){return JSON.stringify([S.inputs.map(i=>[i.key,i.title,!!i.media,!!i.audio]),S.overlays.length,prefs.pics,prefs.inPics,prefs.picW,S.transitions.map(t=>t.effect)])},
+ build(m){
+  const pv=el('div',{cls:'mon pvw'},el('div',{cls:'lbl'},'PREVIEW ',el('span',{id:'pvName'})),prefs.pics?pic('preview',prefs.picW):el('div',{cls:'pic'},el('div',{cls:'off'},'Live pictures are off (Settings)')));
+  const pg=el('div',{cls:'mon pgm'},el('div',{cls:'lbl'},'OUTPUT ',el('span',{id:'pgName'})),prefs.pics?pic('program',prefs.picW):el('div',{cls:'pic'},el('div',{cls:'off'},'Live pictures are off (Settings)')));
+  const tc=el('div',{cls:'tcol'});
+  tc.append(el('button',{cls:'cut',onclick:()=>fn('Cut')},'CUT'));
+  S.transitions.forEach((t,i)=>tc.append(el('button',{cls:i===0?'on':'',id:'tr'+i,onclick:()=>fn('Transition'+(i+1))},t.effect,el('small',{},t.duration+' ms'))));
+  tc.append(el('button',{cls:'ftb red',id:'ftb',onclick:()=>fn('FadeToBlack')},'FTB'));
+  const tb=fader({max:255,value:S.tbar,marks:[],onchange:v=>fn('SetFader',{Value:Math.round(v)}),onend:v=>{if(v>=250)fn('SetFader',{Value:255})}});
+  tb.id='tbar';tb.title='T-bar';tc.append(el('div',{cls:'tbarbox'},tb));
+  m.append(el('section',{},el('div',{cls:'mons'},pv,tc,pg)));
+  const g=el('div',{cls:'inputs',id:'grid'});
+  for(const i of S.inputs){
+   const card=el('div',{cls:'inp','data-n':i.n});
+   card.append(el('div',{cls:'hd'},el('span',{cls:'n'},i.n),el('span',{cls:'t'},i.title),i.media?el('span',{cls:'tm',id:'tm'+i.n},''):null));
+   if(prefs.inPics)card.append(pic(i.key,240));
+   if(i.media)card.append(el('div',{cls:'prog'},el('i',{id:'pr'+i.n})));
+   if(i.audio)card.append(el('div',{cls:'lvl'},el('i',{id:'lv'+i.n})));
+   const ctl=el('div',{cls:'ctl'});
+   if(i.media){ctl.append(el('button',{id:'pp'+i.n,onclick:e=>{e.stopPropagation();fn('PlayPause',{Input:i.n})}},'▶'),el('button',{onclick:e=>{e.stopPropagation();fn('Restart',{Input:i.n})}},'⟲'))}
+   S.overlays.forEach((_,ch)=>ctl.append(el('button',{cls:'ovl',id:'ov'+i.n+'_'+ch,title:'Overlay '+(ch+1),onclick:e=>{e.stopPropagation();fn('OverlayInput'+(ch+1),{Input:i.n})}},String(ch+1))));
+   card.append(ctl);
+   let last=0;
+   card.addEventListener('click',()=>{const now=Date.now();if(prefs.dbl&&now-last<350){fn('CutDirect',{Input:i.n});last=0;return}last=now;fn(prefs.tap==='quick'?'QuickPlay':'PreviewInput',{Input:i.n})});
+   g.append(card)}
+  m.append(el('section',{},el('h2',{},'Inputs ',el('span',{cls:'muted',style:'text-transform:none;letter-spacing:0'},(prefs.tap==='quick'?'tap = quick play':'tap = preview')+(prefs.dbl?', double-tap = cut':'')+' · keys: 1–9 preview, Space cut, Enter T1')),g));
+ },
+ update(){
+  const pv=inputByN(S.preview),pg=inputByN(S.program);
+  $('#pvName').textContent=pv?pv.n+'  '+pv.title:'—';$('#pgName').textContent=pg?pg.n+'  '+pg.title:'—';
+  $('#ftb').classList.toggle('on',S.ftb);
+  const tb=$('#tbar');if(tb)tb.set(S.tbar);
+  const onOv=new Set(S.overlays.map((n,ch)=>n+'_'+ch));
+  for(const i of S.inputs){const c=document.querySelector('.inp[data-n="'+i.n+'"]');if(!c)continue;
+   const ov=S.overlays.includes(i.n);c.className='inp '+(tallyCls(i.tally)||(ov?'ovr':''));
+   S.overlays.forEach((_,ch)=>{const b=$('#ov'+i.n+'_'+ch);if(b)b.classList.toggle('on',onOv.has(i.n+'_'+ch))})}
+ },
+ fast(){
+  for(const m of F.m||[]){const[n,pos,dur,play]=m;const t=$('#tm'+n);if(t)t.textContent=dur>0?'-'+fmt(dur-pos):'';const p=$('#pr'+n);if(p)p.style.width=(dur>0?pos/dur*100:0)+'%';const b=$('#pp'+n);if(b)b.textContent=play?'❚❚':'▶'}
+  for(const[n,l,r]of F.i||[]){const b=$('#lv'+n);if(b)b.style.width=Math.max(0,(Math.max(l,r)/2+60)/60*100)+'%'}
+ }
+};
+document.addEventListener('keydown',e=>{
+ if(tab!=='switcher'||e.target.matches('input,select,textarea')||e.ctrlKey||e.metaKey||e.altKey)return;
+ if(e.key===' '){e.preventDefault();fn('Cut')}else if(e.key==='Enter'){e.preventDefault();fn('Transition1')}
+ else if(/^[1-9]$/.test(e.key))fn('PreviewInput',{Input:e.key});
+});
+/* ---- audio ---- */
+const meters=[];let meterRaf=0;
+V.audio={
+ strips(){const s=[];S.buses.forEach((b,i)=>{if(b.used)s.push({bus:i,name:i===0?'Master':'Bus '+b.name})});for(const i of S.inputs)if(i.audio)s.push({n:i.n,name:i.title,key:i.key});return s},
+ sig(){return JSON.stringify([this.strips(),S.inputs.map(i=>i.audio&&!!i.audio.sends),S.headphones.devices.map(d=>d.id)])},
+ build(m){
+  meters.length=0;
+  const hp=S.headphones;
+  const lvl=el('input',{type:'range',min:0,max:100,value:hp.volume,id:'hpVol',oninput:e=>fn('SetHeadphonesVolume',{Value:e.target.value})});
+  const dev=el('select',{id:'hpDev',onchange:e=>fn('SetHeadphonesDevice',{Value:e.target.value})},hp.devices.map(d=>el('option',{value:d.id},d.name)));
+  m.append(el('section',{cls:'card'},el('div',{cls:'hpbar'},el('b',{},'🎧 Headphones'),el('span',{cls:'muted',id:'hpHear'}),el('span',{cls:'grow'}),el('label',{},'Level ',lvl),el('label',{},'Device ',dev),el('button',{id:'hpOff',onclick:()=>fn('HeadphonesOff')},'Stop listening'))));
+  const mx=el('div',{cls:'mixer'});
+  for(const s of this.strips()){
+   const isBus=s.bus!=null,st=el('div',{cls:'strip'+(isBus?(s.bus===0?' master':' bus'):''),id:isBus?'sb'+s.bus:'si'+s.n});
+   st.append(el('div',{cls:'nm'},isBus?s.name:el('span',{},s.name,el('small',{},'Input '+s.n))));
+   const cv=el('canvas',{});meters.push({cv,bus:isBus?s.bus:null,n:s.n,l:-60,r:-60,hl:-60,hr:-60,ht:0});
+   const fd=fader({max:100,value:100,marks:DB_MARKS,reset:100,
+    onchange:v=>isBus?(s.bus===0?fn('SetMasterVolume',{Value:v}):fn('SetBus'+busName(s.bus)+'Volume',{Value:v})):fn('SetVolume',{Input:s.n,Value:v}),
+    onreset:()=>isBus?(s.bus===0?fn('SetMasterVolume',{Value:100}):fn('SetBus'+busName(s.bus)+'Volume',{Value:100})):fn('SetVolume',{Input:s.n,Value:100})});
+   fd.classList.add('f');st.append(el('div',{cls:'body'},cv,fd));
+   st.append(el('div',{cls:'rd'},el('span',{cls:'pk'},'-∞'),el('span',{cls:'db'},'0.0')));
+   const btns=el('div',{cls:'btns'});
+   if(isBus){
+    btns.append(el('button',{cls:'mute',onclick:()=>fn('BusXAudio',{Value:busName(s.bus)})},'Mute'),el('button',{cls:'hp',onclick:()=>fn('BusXSolo',{Value:busName(s.bus)})},'🎧'));
+    st.append(btns);
+   }else{
+    btns.append(el('button',{cls:'mute',onclick:()=>fn('Audio',{Input:s.n})},'Mute'),el('button',{cls:'green afv',onclick:()=>fn('AudioAuto',{Input:s.n})},'AFV'),
+     el('button',{cls:'hp',onclick:()=>fn('Solo',{Input:s.n})},'🎧'),el('button',{cls:'ag',onclick:()=>fn('AutoGainToggle',{Input:s.n}),title:'Automatic gain'},'Auto'));
+    st.append(btns);
+    const b6=el('div',{cls:'bus6'});
+    for(let b=0;b<6;b++){const bb=el('button',{'data-b':b,title:'Route to '+(b?'Bus '+busName(b):'Master')+' (long-press or right-click: level to this bus)',onclick:()=>fn('AudioBus',{Input:s.n,Value:busName(b)})},busName(b));
+     const open=e=>{e.preventDefault();sendPop(bb,s.n,b)};bb.addEventListener('contextmenu',open);
+     let lt=0;bb.addEventListener('pointerdown',()=>{lt=setTimeout(()=>{lt=-1;sendPop(bb,s.n,b)},550)});bb.addEventListener('pointerup',e=>{if(lt===-1){e.stopPropagation()}clearTimeout(lt)});
+     b6.append(bb)}
+    st.append(b6);
+   }
+   mx.append(st)}
+  m.append(el('section',{},mx));
+  cancelAnimationFrame(meterRaf);meterRaf=requestAnimationFrame(drawMeters);
+ },
+ keepFocus:true,
+ update(){
+  const hp=S.headphones;const hv=$('#hpVol');if(hv&&document.activeElement!==hv)hv.value=hp.volume;
+  const hd=$('#hpDev');if(hd&&document.activeElement!==hd)hd.value=hp.device;$('#hpHear').textContent='Hearing: '+hp.hearing;$('#hpOff').disabled=!hp.any;
+  S.buses.forEach((b,i)=>{const st=$('#sb'+i);if(!st)return;st.querySelector('.f').set(b.vol);st.querySelector('.db').textContent=dbOf(b.vol);st.querySelector('.mute').classList.toggle('on',b.muted);st.querySelector('.hp').classList.toggle('on',b.solo)});
+  for(const i of S.inputs){const st=$('#si'+i.n);if(!st||!i.audio)continue;const a=i.audio;
+   st.querySelector('.f').set(a.vol);st.querySelector('.db').textContent=dbOf(a.vol);
+   st.classList.toggle('live',a.audible);
+   st.querySelector('.mute').classList.toggle('on',a.muted);st.querySelector('.afv').classList.toggle('on',a.afv);st.querySelector('.hp').classList.toggle('on',a.solo);st.querySelector('.ag').classList.toggle('on',a.autoGain);
+   st.querySelectorAll('.bus6 button').forEach(bb=>{const b=+bb.dataset.b;bb.classList.toggle('on',!!(a.buses&(1<<b)));bb.classList.toggle('trim',!!(a.sends&&a.sends[b]<99.95))})}
+ },
+ fast(){}
+};
+function drawMeters(){
+ if(tab!=='audio'){meterRaf=0;return}
+ const now=performance.now();
+ for(const m of meters){
+  let l=-60,r=-60;
+  if(F){if(m.bus!=null&&F.b&&F.b[m.bus]){l=F.b[m.bus][0]/2;r=F.b[m.bus][1]/2}else if(m.n){const x=(F.i||[]).find(v=>v[0]===m.n);if(x){l=x[1]/2;r=x[2]/2}}}
+  const dt=Math.min(0.1,(now-(m.t||now))/1000);m.t=now;
+  /* bars fall 24 dB/s; peak lines hold 1.5 s, then fall */
+  m.l=Math.max(l,m.l-dt*24);m.r=Math.max(r,m.r-dt*24);
+  if(m.l>=m.hl){m.hl=m.l;m.htl=now}else if(now-(m.htl||0)>1500)m.hl=Math.max(m.l,m.hl-dt*12);
+  if(m.r>=m.hr){m.hr=m.r;m.htr=now}else if(now-(m.htr||0)>1500)m.hr=Math.max(m.r,m.hr-dt*12);
+  const cv=m.cv,w=cv.clientWidth,h=cv.clientHeight;if(!w||!h)continue;
+  if(cv.width!==w*devicePixelRatio){cv.width=w*devicePixelRatio;cv.height=h*devicePixelRatio}
+  const c=cv.getContext('2d');c.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);c.clearRect(0,0,w,h);
+  const y=db=>h*(1-(Math.max(-60,Math.min(0,db))+60)/60);
+  const g=c.createLinearGradient(0,h,0,0);g.addColorStop(0,'#2ea043');g.addColorStop(0.7,'#2ea043');g.addColorStop(0.85,'#e0b02e');g.addColorStop(1,'#d62d2d');
+  const bw=(w-3)/2;c.fillStyle=g;
+  c.fillRect(1,y(m.l),bw,h-y(m.l));c.fillRect(2+bw,y(m.r),bw,h-y(m.r));
+  c.fillStyle='#fff';c.fillRect(1,y(m.hl),bw,1.5);c.fillRect(2+bw,y(m.hr),bw,1.5);
+  c.fillStyle='#ffffff22';for(const d of[-6,-12,-20,-30,-40,-50])c.fillRect(0,Math.round(y(d)),w,1);
+  const st=cv.closest('.strip');if(st){const pk=st.querySelector('.pk');const v=Math.max(m.hl,m.hr);const t=v<=-59.9?'-∞':v.toFixed(1);if(pk.textContent!==t)pk.textContent=t}
+ }
+ meterRaf=requestAnimationFrame(drawMeters);
+}
+let popEl=null;
+function closePop(){if(popEl){popEl.remove();popEl=null}}
+document.addEventListener('pointerdown',e=>{if(popEl&&!popEl.contains(e.target))closePop()},true);
+function sendPop(anchor,n,b){
+ closePop();const i=inputByN(n);if(!i||!i.audio)return;
+ const p=el('div',{cls:'pop'});
+ if(!i.audio.sends){p.append(el('div',{cls:'muted'},'This input can\'t have its own level per bus.'))}
+ else{const v=i.audio.sends[b];const t=el('div',{},'');const show=x=>t.textContent='Level to '+(b?'Bus '+busName(b):'Master')+': '+dbOf(x)+' dB';show(v);
+  const r=el('input',{type:'range',min:0,max:100,step:0.5,value:v,oninput:e=>{show(+e.target.value);fn('SetBusSend',{Input:n,Value:busName(b)+','+e.target.value})}});
+  p.append(t,r,el('div',{cls:'row',style:'margin-top:.5rem'},el('button',{onclick:()=>{r.value=100;show(100);fn('SetBusSend',{Input:n,Value:busName(b)+',100'})}},'Reset to 0 dB'),el('button',{onclick:closePop},'Close')))}
+ document.body.append(p);const rc=anchor.getBoundingClientRect();p.style.left=Math.max(8,Math.min(innerWidth-p.offsetWidth-8,rc.left))+'px';p.style.top=Math.max(8,rc.top-p.offsetHeight-8)+'px';popEl=p;
+}
+/* ---- overlays ---- */
+V.overlays={
+ sig(){return JSON.stringify([S.overlays.length,S.inputs.map(i=>[i.n,i.title])])},
+ build(m){
+  const sec=el('section',{cls:'card'},el('div',{cls:'row',style:'justify-content:space-between'},el('h2',{},'Overlay channels'),el('button',{onclick:()=>fn('OverlayInputAllOff')},'All off')));
+  S.overlays.forEach((_,ch)=>{
+   const chips=el('div',{cls:'chips'},S.inputs.map(i=>el('button',{cls:'ovl','data-n':i.n,onclick:()=>fn('OverlayInput'+(ch+1)+'In',{Input:i.n})},i.n+' '+i.title)));
+   sec.append(el('div',{cls:'ovrow',id:'ovr'+ch},el('span',{cls:'ch'},'Overlay '+(ch+1)),el('span',{cls:'cur'}),el('button',{cls:'ovl out',onclick:()=>fn('OverlayInput'+(ch+1)+'Out')},'Out'),el('button',{onclick:()=>fn('OverlayInput'+(ch+1)+'Zoom'),title:'PIP / fullscreen'},'PIP ⇄ Full'),chips))});
+  m.append(sec);
+ },
+ update(){S.overlays.forEach((n,ch)=>{const r=$('#ovr'+ch);if(!r)return;const i=inputByN(n);r.querySelector('.cur').textContent=i?i.n+'  '+i.title:'—';r.querySelector('.out').classList.toggle('on',!!i);r.querySelectorAll('.chips button').forEach(b=>b.classList.toggle('on',+b.dataset.n===n))})}
+};
+/* ---- titles ---- */
+V.titles={
+ list(){return S.inputs.filter(i=>i.fields&&i.fields.length)},
+ sig(){return JSON.stringify([this.list().map(i=>[i.key,i.title,i.fields.map(f=>[f.name,f.kind])]),S.overlays.length])},
+ keepFocus:true,
+ build(m){
+  const L=this.list();if(!L.length){m.append(el('div',{cls:'card muted'},'No title or text inputs. Add one with Add Input → Title (designer).'));return}
+  const g=el('div',{cls:'cards'});
+  for(const i of L){
+   const c=el('div',{cls:'card',id:'ti'+i.n});
+   c.append(el('h3',{},el('span',{cls:'n'},i.n),i.title,el('span',{cls:'tag'})));
+   for(const f of i.fields){
+    const sel=i.designed?{SelectedName:f.name+(f.kind==='image'?'.Source':'.Text')}:{};
+    if(f.kind==='text'||f.kind==='image'){
+     const inp=el('input',{type:'text','data-f':f.name});
+     const set=()=>fn(f.kind==='image'?'SetImage':'SetText',Object.assign({Input:i.n,Value:inp.value},sel));
+     inp.addEventListener('keydown',e=>{if(e.key==='Enter'){set();inp.blur()}});
+     c.append(el('div',{cls:'field'},el('label',{title:f.name},f.name),inp,el('button',{onclick:set},'Set')));
+    }else if(f.kind==='countdown'){
+     const t=el('input',{type:'text',placeholder:'00:05:00',style:'width:6rem'});const s2={SelectedName:f.name};
+     c.append(el('div',{cls:'field wide'},el('label',{},f.name),el('button',{onclick:()=>fn('StartCountdown',Object.assign({Input:i.n},s2))},'Start'),el('button',{onclick:()=>fn('PauseCountdown',Object.assign({Input:i.n},s2))},'Pause'),el('button',{onclick:()=>fn('StopCountdown',Object.assign({Input:i.n},s2))},'Reset'),t,el('button',{onclick:()=>t.value&&fn('SetCountdown',Object.assign({Input:i.n,Value:t.value},s2))},'Set')));
+    }else c.append(el('div',{cls:'field'},el('label',{},f.name),el('span',{cls:'muted'},'clock')));
+   }
+   const r=el('div',{cls:'row',style:'margin-top:.5rem'},el('button',{onclick:()=>fn('PreviewInput',{Input:i.n})},'Preview'));
+   if(i.designed)r.append(el('button',{onclick:()=>fn('TitleBeginAnimation',{Input:i.n,Value:'TransitionIn'})},'Animate in'));
+   S.overlays.forEach((_,ch)=>r.append(el('button',{cls:'ovl','data-ch':ch,onclick:()=>fn('OverlayInput'+(ch+1),{Input:i.n})},'OV '+(ch+1))));
+   c.append(r);g.append(c)}
+  m.append(g);
+ },
+ update(){for(const i of this.list()){const c=$('#ti'+i.n);if(!c)continue;const t=c.querySelector('.tag');t.className='tag '+tallyCls(i.tally);t.textContent=i.tally===1?'LIVE':i.tally===2?'PREVIEW':'';
+  for(const f of i.fields){const inp=c.querySelector('input[data-f="'+CSS.escape(f.name)+'"]');if(inp&&document.activeElement!==inp&&inp.dataset.v!==String(f.value)){inp.value=f.value||'';inp.dataset.v=String(f.value)}}
+  c.querySelectorAll('button[data-ch]').forEach(b=>b.classList.toggle('on',S.overlays[+b.dataset.ch]===i.n))}}
+};
+/* ---- lists ---- */
+V.lists={
+ list(){return S.inputs.filter(i=>i.list)},
+ sig(){return JSON.stringify(this.list().map(i=>[i.key,i.title,i.list.items.map(x=>[x.name,x.on,x.dur])]))},
+ build(m){
+  const L=this.list();if(!L.length){m.append(el('div',{cls:'card muted'},'No List inputs. Add one with Add Input → List, or drop a folder of videos on Tallyfox.'));return}
+  const g=el('div',{cls:'cards'});
+  for(const i of L){
+   const c=el('div',{cls:'card',id:'li'+i.n});
+   c.append(el('h3',{},el('span',{cls:'n'},i.n),i.title,el('span',{cls:'tag'})));
+   c.append(el('div',{cls:'row',style:'margin-bottom:.5rem'},el('button',{onclick:()=>fn('PreviousItem',{Input:i.n})},'⏮'),el('button',{cls:'pp',onclick:()=>fn('PlayPause',{Input:i.n})},'▶'),el('button',{onclick:()=>fn('NextItem',{Input:i.n})},'⏭'),el('button',{onclick:()=>fn('Restart',{Input:i.n})},'⟲'),
+    el('span',{cls:'tm grow',style:'font-family:ui-monospace,monospace;color:#ffd166;font-weight:700;text-align:right'}),el('button',{cls:'an',onclick:()=>fn('AutoPlayNext',{Input:i.n})},'Auto Next'),el('button',{cls:'af',onclick:()=>fn('AutoPlayFirst',{Input:i.n})},'Auto First')));
+   const it=el('div',{cls:'items'});
+   i.list.items.forEach((x,k)=>it.append(el('div',{cls:'item'+(x.on?'':' off'),'data-k':k,onclick:()=>fn('SelectIndex',{Input:i.n,Value:k+1})},el('span',{cls:'muted'},k+1),el('span',{},x.name),el('span',{cls:'d'},x.dur?fmt(x.dur):''))));
+   c.append(it);g.append(c)}
+  m.append(g);
+ },
+ update(){for(const i of this.list()){const c=$('#li'+i.n);if(!c)continue;const t=c.querySelector('.tag');t.className='tag '+tallyCls(i.tally);t.textContent=i.tally===1?'LIVE':i.tally===2?'PREVIEW':'';
+  c.querySelectorAll('.item').forEach(e=>e.classList.toggle('cur',+e.dataset.k===i.list.current));c.querySelector('.an').classList.toggle('on',i.list.autoNext);c.querySelector('.af').classList.toggle('on',i.list.autoFirst)}},
+ fast(){for(const[n,pos,dur,play]of F.m||[]){const c=$('#li'+n);if(!c)continue;c.querySelector('.tm').textContent=dur>0?'-'+fmt(dur-pos):'';c.querySelector('.pp').textContent=play?'❚❚':'▶'}}
+};
+/* ---- calls ---- */
+V.calls={
+ list(){return S.inputs.filter(i=>i.call)},
+ sig(){return JSON.stringify(this.list().map(i=>[i.key,i.title,i.call.link]))},
+ build(m){
+  const L=this.list();if(!L.length){m.append(el('div',{cls:'card muted'},'No call inputs. Add one with Add Input → Call (remote guest).'));return}
+  const g=el('div',{cls:'cards'});
+  for(const i of L){
+   const c=el('div',{cls:'card',id:'ci'+i.n});
+   c.append(el('h3',{},el('span',{cls:'n'},i.n),i.title,el('span',{cls:'tag'})));
+   const link=el('input',{type:'text',readonly:true,value:i.call.link});
+   c.append(el('div',{cls:'field'},el('label',{},'Guest link'),link,el('button',{onclick:()=>{link.select();(navigator.clipboard?navigator.clipboard.writeText(i.call.link):Promise.reject()).then(()=>toast('Link copied')).catch(()=>document.execCommand('copy'))}},'Copy')));
+   c.append(el('div',{cls:'field wide'},el('label',{},'Status'),el('span',{cls:'st'})));
+   const vid=el('select',{cls:'vid',onchange:e=>fn('VideoCallVideoSource',{Input:i.n,Value:e.target.value})},[['Output1','Program'],['Output2','Clean (no overlays)'],['Output3','Preview'],['Output4','Multiview'],['None','Off']].map(([v,t])=>el('option',{value:v},t)));
+   const aud=el('select',{cls:'aud',onchange:e=>fn('VideoCallAudioSource',{Input:i.n,Value:e.target.value})},['Master','A','B','C','D','E'].map((v,k)=>el('option',{value:v},k?'Bus '+v:'Master')));
+   c.append(el('div',{cls:'field'},el('label',{},'Guest sees'),vid),el('div',{cls:'field'},el('label',{},'Guest hears'),aud));
+   c.append(el('div',{cls:'row'},el('button',{onclick:()=>fn('VideoCallConnect',{Input:i.n})},'Connect'),el('button',{onclick:()=>fn('VideoCallReconnect',{Input:i.n})},'Reconnect'),el('button',{cls:'red',onclick:()=>confirm('Hang up '+i.title+'?')&&fn('VideoCallDisconnect',{Input:i.n})},'Hang up'),el('button',{onclick:()=>fn('PreviewInput',{Input:i.n})},'Preview')));
+   g.append(c)}
+  m.append(g);
+ },
+ keepFocus:true,
+ update(){for(const i of this.list()){const c=$('#ci'+i.n);if(!c)continue;const t=c.querySelector('.tag');t.className='tag '+tallyCls(i.tally);t.textContent=i.tally===1?'LIVE':i.tally===2?'PREVIEW':'';
+  c.querySelector('.st').textContent=i.call.status+(i.call.guest?' · '+i.call.guest:'');
+  const v=c.querySelector('.vid');if(document.activeElement!==v)v.value=i.call.armed?i.call.video:'None';const a=c.querySelector('.aud');if(document.activeElement!==a)a.value=i.call.audio?'ABCDE'[i.call.audio-1]:'Master'}}
+};
+/* ---- outputs ---- */
+V.outputs={
+ sig(){return JSON.stringify(S.outputs.map(o=>[o.n,o.name,o.kind]))},
+ build(m){
+  m.append(el('section',{cls:'card'},el('h2',{},'OBS'),el('div',{cls:'row'},
+   el('button',{id:'oRec',cls:'red',onclick:()=>confirmStop(S.recording,'recording')&&fn('StartStopRecording')},'Record'),
+   el('button',{id:'oStr',cls:'red',onclick:()=>confirmStop(S.obsStreaming,'streaming')&&fn('StartStopStreaming')},'Stream'),
+   el('button',{id:'oVc',onclick:()=>confirmStop(S.virtualCam,'the virtual camera')&&fn(S.virtualCam?'StopVirtualCam':'StartVirtualCam')},'Virtual camera'),
+   el('button',{id:'oMc',onclick:()=>confirmStop(S.multiCorder,'the MultiCorder')&&fn('StartStopMultiCorder')},'MultiCorder'),
+   el('button',{onclick:()=>fn('ReplaySave')},'Save replay'),el('button',{onclick:()=>fn('Snapshot')},'Snapshot'))));
+  if(!S.outputs.length){m.append(el('div',{cls:'card muted'},'No external outputs. Add them in Tallyfox: Outputs → External Outputs.'));return}
+  const t=el('table',{cls:'outs'},el('tr',{},el('th',{},'#'),el('th',{},'Name'),el('th',{},'Kind'),el('th',{},'Feed'),el('th',{},'')));
+  for(const o of S.outputs){
+   const run=el('button',{cls:'green run',onclick:()=>{const on=S.outputs[o.n-1].active;if(confirmStop(on,o.name))fn(on?'StopExternal':'StartExternal',{Value:o.n})}},'Off');
+   const rec=o.kind==='record'||o.kind==='display'?'':el('button',{cls:'red rec',onclick:()=>{const on=S.outputs[o.n-1].recording;if(confirmStop(on,'recording '+o.name))fn('StartStopOutputRecording',{Value:o.n})}},'Rec');
+   t.append(el('tr',{id:'or'+o.n},el('td',{},o.n),el('td',{},o.name),el('td',{cls:'muted'},o.kind),el('td',{cls:'fd'}),el('td',{},el('div',{cls:'row'},run,rec))))}
+  m.append(el('section',{cls:'card'},el('h2',{},'External outputs'),t));
+ },
+ update(){
+  const tg=(id,on)=>{const b=$(id);if(b)b.classList.toggle('on',!!on)};tg('#oRec',S.recording);tg('#oStr',S.obsStreaming);tg('#oVc',S.virtualCam);tg('#oMc',S.multiCorder);
+  for(const o of S.outputs){const r=$('#or'+o.n);if(!r)continue;r.querySelector('.fd').textContent=o.feed;const b=r.querySelector('.run');b.classList.toggle('on',o.active);b.textContent=o.active?'On':'Off';const rc=r.querySelector('.rec');if(rc)rc.classList.toggle('on',o.recording)}}
+};
+/* ---- triggers ---- */
+V.triggers={
+ sig(){return JSON.stringify(S.triggers.map(t=>[t.n,t.name,t.event,t.input]))},
+ build(m){
+  if(!S.triggers.length){m.append(el('div',{cls:'card muted'},'No triggers yet. Make them in Tallyfox: Automation → Triggers.'));return}
+  const g=el('div',{cls:'trigs'});
+  for(const t of S.triggers)g.append(el('button',{cls:'trig',id:'tg'+t.n,onclick:()=>fn('FireTrigger',{Value:t.n}),oncontextmenu:e=>{e.preventDefault();fn('TriggerToggle',{Value:t.n})},title:'Click: run. Right-click: enable / disable'},t.name||('Trigger '+t.n),el('small',{},t.event+(t.input?' · input '+t.input:''))));
+  m.append(el('section',{},el('h2',{},'Triggers (click to run, right-click to turn on or off)'),g));
+ },
+ update(){for(const t of S.triggers){const b=$('#tg'+t.n);if(b)b.classList.toggle('off',!t.enabled)}}
+};
+/* ---- settings (this device only) ---- */
+V.settings={
+ sig(){return JSON.stringify(S.inputs.map(i=>[i.n,i.title]))},
+ build(m){
+  const chk=(k,label)=>el('label',{},el('input',{type:'checkbox',checked:prefs[k],onchange:e=>{prefs[k]=e.target.checked;savePrefs();built={}}}),label);
+  const num=(k,label,min,max,step)=>el('label',{},label,el('input',{type:'range',min,max,step,value:prefs[k],oninput:e=>{prefs[k]=+e.target.value;savePrefs()}}));
+  m.append(el('section',{cls:'card set'},el('h2',{},'This device'),
+   chk('pics','Live pictures of Preview and Output'),chk('inPics','Live pictures on every input (uses more of the computer running Tallyfox)'),
+   el('label',{},'Picture size ',el('select',{onchange:e=>{prefs.picW=+e.target.value;savePrefs();built={}}},[[320,'Small'],[480,'Medium'],[720,'Large'],[960,'Extra large']].map(([v,t])=>el('option',{value:v,selected:prefs.picW===v},t)))),
+   el('label',{},'Tapping an input ',el('select',{onchange:e=>{prefs.tap=e.target.value;savePrefs();built={}}},el('option',{value:'preview',selected:prefs.tap==='preview'},'puts it in Preview'),el('option',{value:'quick',selected:prefs.tap==='quick'},'Quick Play (straight to air with transition 1)'))),
+   chk('dbl','Double-tap an input to cut it to air'),chk('confirm','Ask before stopping recording, streaming and outputs'),chk('wake','Keep this screen on'),
+   num('scale','Text size ',70,180,5),num('tile','Input tile size ',8,22,1),num('mixh','Fader height ',10,40,1)));
+  const tl=el('div',{cls:'row'});for(const i of S.inputs)tl.append(el('a',{href:'/tally.html?input='+i.n,target:'_blank'},el('button',{},i.n+' '+i.title)));
+  m.append(el('section',{cls:'card'},el('h2',{},'Tally lights'),el('p',{cls:'muted'},'Open on a phone or tablet next to each camera: full-screen red when live, green in preview. Bookmark it, or add it to the home screen.'),tl));
+  m.append(el('section',{cls:'card'},el('h2',{},'For developers'),el('p',{},el('a',{href:'/functions',target:'_blank',style:'color:#8ab4ff'},'Every function'),' · ',el('a',{href:'/api/state',target:'_blank',style:'color:#8ab4ff'},'State (JSON)'),' · ',el('a',{href:'/api',target:'_blank',style:'color:#8ab4ff'},'State (vMix XML)'),' · ',el('span',{cls:'muted'},'Version '+S.version))));
+ }
+};
+/* ---------------- start ---------------- */
+document.addEventListener('visibilitychange',()=>{keepAwake()});
+applyPrefs();tabsBar();connect();
+</script></body></html>

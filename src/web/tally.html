@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tally</title>
+<style>
+html,body{margin:0;height:100%;background:#111;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;user-select:none}
+#box{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;transition:background .08s}
+#box.pgm{background:#e01b1b}#box.pvw{background:#1f9d3a}#box.off{background:#111}#box.lost{background:#333}
+#n{font-size:min(38vw,38vh);font-weight:800;line-height:1}
+#t{font-size:min(9vw,9vh);font-weight:700;margin-top:2vh;padding:0 4vw}
+#s{position:fixed;bottom:2vh;left:0;right:0;font-size:min(4vw,4vh);opacity:.75}
+#pick{position:fixed;inset:0;background:#16181c;display:none;overflow:auto;padding:1rem}
+#pick button{display:block;width:100%;margin:.4rem 0;padding:1rem;font-size:1.2rem;background:#2a2e35;color:#fff;border:1px solid #363b43;border-radius:.5rem}
+</style></head><body>
+<div id="box" class="lost"><div id="n">?</div><div id="t"></div><div id="s">Connecting…</div></div>
+<div id="pick"><h2>Which input is this camera?</h2><div id="list"></div></div>
+<script>
+'use strict';
+/* full-screen tally light for one input: /tally.html?input=<number, name or key>
+ * red = live (Output), green = Preview, dark = neither. Tap to show / hide the name,
+ * long-press to choose another input. The screen is kept on where the browser allows. */
+const q=new URLSearchParams(location.search);let want=q.get('input')||'',S=null,showName=true,lock=null;
+const box=document.getElementById('box');
+function find(){if(!S)return null;return S.inputs.find(i=>String(i.n)===want||i.key===want||i.title.toLowerCase()===want.toLowerCase())||null}
+function draw(){
+ const i=find();
+ if(!want||(!i&&S)){pick();return}
+ document.getElementById('pick').style.display='none';
+ if(!i)return;
+ box.className=i.tally===1?'pgm':i.tally===2?'pvw':'off';
+ document.getElementById('n').textContent=i.n;
+ document.getElementById('t').textContent=showName?i.title:'';
+ document.getElementById('s').textContent=i.tally===1?'LIVE':i.tally===2?'PREVIEW':'';
+ document.title=(i.tally===1?'● LIVE ':'')+i.n+' '+i.title;
+}
+function pick(){const p=document.getElementById('pick'),l=document.getElementById('list');p.style.display='block';l.innerHTML='';
+ if(!S)return;for(const i of S.inputs){const b=document.createElement('button');b.textContent=i.n+'  '+i.title;b.onclick=()=>{want=String(i.n);history.replaceState(null,'','?input='+i.n);draw()};l.append(b)}}
+box.addEventListener('click',()=>{showName=!showName;draw()});
+let lp=0;box.addEventListener('pointerdown',()=>{lp=setTimeout(()=>{want='';pick()},800)});box.addEventListener('pointerup',()=>clearTimeout(lp));
+function lost(){box.className='lost';document.getElementById('s').textContent='Not connected to Tallyfox…'}
+const es=new EventSource('/events');
+es.addEventListener('state',e=>{S=JSON.parse(e.data);draw()});
+es.onerror=lost;
+async function awake(){try{if(navigator.wakeLock&&!lock&&document.visibilityState==='visible'){lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>lock=null)}}catch(e){}}
+document.addEventListener('visibilitychange',awake);document.addEventListener('click',awake);awake();
+</script></body></html>

@@ -1178,6 +1178,24 @@ void FunctionRegistry::registerAll()
 		AUDIOMON->off();
 		return FunctionResult::success();
 	});
+	add("SetHeadphonesDevice", A,
+	    "Headphone device (OBS's audio monitoring device, for every input and bus). Value = the device's "
+	    "name (or part of it) or its id",
+	    false, "device name", [](const FunctionCall &c) {
+		    const QString want = c.value.trimmed();
+		    const auto devs = AudioMonitor::devices();
+		    for (int pass = 0; pass < 3; pass++)
+			    for (const auto &d : devs) {
+				    const bool hit = pass == 0   ? d.second == want
+						     : pass == 1 ? d.first.compare(want, Qt::CaseInsensitive) == 0
+								 : d.first.contains(want, Qt::CaseInsensitive);
+				    if (hit && !want.isEmpty()) {
+					    AUDIOMON->setDevice(d.first, d.second);
+					    return FunctionResult::success();
+				    }
+			    }
+		    return FunctionResult::fail("No headphone device matches \"" + want + "\"");
+	    });
 	add("SetHeadphonesVolume", A, "Headphone level 0-100", false, "0-100", [](const FunctionCall &c) {
 		AUDIOMON->setVolume((float)std::clamp(c.value.toDouble(), 0.0, 100.0) / 100.0f);
 		return FunctionResult::success();

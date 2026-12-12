@@ -6,6 +6,11 @@
  *    GET /api                             XML state document
  *    GET /tallyupdate/?key=<inputKey>     tally colour for an input
  *    GET /                                built-in web controller
+ *    GET /api/state                       state as JSON (what the web controller shows)
+ *    GET /events                          the same, pushed (Server-Sent Events): "state" when
+ *                                         it changes, "fast" (meters, clocks) 20x a second
+ *    GET /thumb?feed=program|preview|<n>  small live picture (web-thumbs.hpp)
+ *    GET /tally.html?input=<n>            full-screen tally light for one input
  *  TCP   (default port 8099), line based:
  *    FUNCTION <Name> [Input=1&Value=..]   -> FUNCTION OK Completed
  *    XML                                  -> XML <len>\r\n<xml>
@@ -62,6 +67,8 @@ public:
 	/* state builders, also used by the web controller */
 	static QString stateXml();
 	static QString tallyString();
+	static QByteArray stateJson();     /* the web controller's state */
+	static QByteArray fastJson();      /* meters, media clocks, recording time */
 
 	void save(obs_data_t *data) const;
 	void load(obs_data_t *data);
@@ -78,6 +85,8 @@ private:
 		bool tally = false;
 		bool acts = false;
 		bool closeAfterWrite = false;
+		bool web = false; /* an open /events stream */
+		std::string out;  /* web: what's still to send */
 	};
 
 	ApiServer();
@@ -88,6 +97,8 @@ private:
 	void onTally();
 	void pushTally();
 	void pushAct(const QString &act);
+	void pushWeb(const std::string &event);
+	void webTick();
 	static QMap<QString, QString> actsSnapshot();
 	std::string runOnMain(const std::function<std::string()> &fn);
 	static intptr_t openListener(int port, bool localhostOnly, QString &err);
@@ -103,7 +114,7 @@ private:
 	std::mutex m_pushMutex;
 	struct Push {
 		std::string text;
-		bool tally; /* true: TALLY subscribers, false: ACTS subscribers */
+		int to; /* 0: ACTS subscribers, 1: TALLY subscribers, 2: /events streams */
 	};
 	std::vector<Push> m_pushes;
 	QString m_lastTally;
@@ -111,6 +122,12 @@ private:
 	QStringList m_lastOverlays;
 	QMap<QString, QString> m_lastActs; /* "InputVolume 3" -> "0.85" */
 	QTimer m_stateTimer; /* polls for state that has no signal (volumes, outputs...) */
+	/* web controller streams: only while one is open */
+	std::atomic<int> m_webClients{0};
+	QTimer m_webTimer;
+	int m_webTicks = 0;
+	QByteArray m_lastWebState, m_lastWebFast;
+	qint64 m_lastWebSend = 0;
 };
 
 #define API_SERVER (ApiServer::instance())
