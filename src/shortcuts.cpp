@@ -233,7 +233,7 @@ void ShortcutManager::load(obs_data_t *data)
 /* global OBS hotkeys                                                 */
 
 struct HotkeyDef {
-	QString name, desc, function, input;
+	QString name, desc, function, input, value;
 };
 static QVector<HotkeyDef> g_hotkeyDefs;
 
@@ -242,9 +242,9 @@ static void runHotkey(int index)
 	if (index < 0 || index >= g_hotkeyDefs.size())
 		return;
 	const HotkeyDef &d = g_hotkeyDefs[index];
-	if (isEchoOfOtherBinding(d.function + '|' + d.input + '|', KeySource::ObsHotkey))
+	if (isEchoOfOtherBinding(d.function + '|' + d.input + '|' + d.value, KeySource::ObsHotkey))
 		return;
-	FunctionResult r = FUNCTIONS.execute(d.function, d.input);
+	FunctionResult r = FUNCTIONS.execute(d.function, d.input, d.value);
 	if (!r.ok)
 		obs_log(LOG_WARNING, "Hotkey %s: %s", d.desc.toUtf8().constData(), r.message.toUtf8().constData());
 }
@@ -275,6 +275,14 @@ void ShortcutManager::registerObsHotkeys()
 				     QStringLiteral("Tallyfox: Overlay %1 on/off (its last input)").arg(ch),
 				     QStringLiteral("OverlayInput%1").arg(ch), ""});
 	g_hotkeyDefs.append({"OpenMix.OverlayAllOff", "Tallyfox: All overlays off", "OverlayInputAllOff", ""});
+	g_hotkeyDefs.append({"OpenMix.Replay", "Tallyfox: Instant replay", "Replay", ""});
+	g_hotkeyDefs.append({"OpenMix.ReplayAgain", "Tallyfox: Play the last replay again", "ReplayAgain", ""});
+	for (int j = 1; j <= 12; j++)
+		g_hotkeyDefs.append({QStringLiteral("OpenMix.Jingle%1").arg(j), QStringLiteral("Tallyfox: Jingle %1").arg(j),
+				     "PlayJingle", "", QString::number(j)});
+	g_hotkeyDefs.append({"OpenMix.StopJingles", "Tallyfox: Stop the jingle", "StopJingles", ""});
+	g_hotkeyDefs.append({"OpenMix.ScoreHome", "Tallyfox: Scoreboard home +1", "ScoreAdd", "", "1,1"});
+	g_hotkeyDefs.append({"OpenMix.ScoreAway", "Tallyfox: Scoreboard away +1", "ScoreAdd", "", "2,1"});
 	for (int i = 1; i <= 20; i++) {
 		g_hotkeyDefs.append({QStringLiteral("OpenMix.Preview%1").arg(i),
 				     QStringLiteral("Tallyfox: Preview input %1").arg(i), "PreviewInput",

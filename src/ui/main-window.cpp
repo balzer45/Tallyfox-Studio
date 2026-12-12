@@ -29,6 +29,10 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "flow-layout.hpp"
 #include "../engine.hpp"
 #include "../calls.hpp"
+#include "../replay.hpp"
+#include "../scoreboard.hpp"
+#include "../jingles.hpp"
+#include "jingle-pad.hpp"
 #include <QIcon>
 #include <QPixmap>
 #include "../functions.hpp"
@@ -748,8 +752,14 @@ void InputTile::refresh()
 			trig++;
 	if (trig)
 		m_title->setText(m_title->text() + QStringLiteral("  ⚡%1").arg(trig));
-	if (Calls::isCall(in))
+	if (Calls::isPhone(in))
+		m_title->setText(QStringLiteral("📱 ") + m_title->text());
+	else if (Calls::isCall(in))
 		m_title->setText(QStringLiteral("📞 ") + m_title->text());
+	else if (Replay::isReplay(in))
+		m_title->setText(QStringLiteral("⟲ ") + m_title->text());
+	else if (Jingles::isPad(in))
+		m_title->setText(QStringLiteral("🎵 ") + m_title->text());
 	m_title->setToolTip(trig ? QStringLiteral("%1\n%2 trigger(s) for this input").arg(in->title).arg(trig) : in->title);
 	for (int i = 0; i < kMaxOverlayChannels; i++)
 		m_ov[i]->setVisible(i < ENGINE->overlayChannelCount());
@@ -854,11 +864,125 @@ void InputTile::contextMenu(const QPoint &pos)
 	if (!in)
 		return;
 	QMenu m;
-	if (Calls::isCall(ENGINE->inputByKey(m_key))) {
+	if (Calls::isPhone(in)) {
+		m.addAction("Phone camera: QR code…", [this]() {
+			auto *dlg = new PhoneCameraDialog(m_key, window());
+			dlg->setAttribute(Qt::WA_DeleteOnClose);
+			dlg->show();
+		});
+		m.addSeparator();
+	} else if (Calls::isCall(ENGINE->inputByKey(m_key))) {
 		m.addAction("Call: invite link && return feed…", [this]() {
 			CallDialog dlg(m_key, window());
 			dlg.exec();
 		});
+		m.addSeparator();
+	}
+	if (Jingles::isPad(in)) {
+		m.addAction("Jingle pad…", [this]() { JinglePad::openWindow(m_key, window()); });
+		m.addAction("Stop the jingle", [this]() { Jingles::stop(m_key); });
+		m.addSeparator();
+	}
+	if (Scoreboard::isScoreboard(in)) {
+		const Scoreboard::State st = Scoreboard::state(in);
+		const QString t1 = st.team1.isEmpty() ? QStringLiteral("Home") : st.team1;
+		const QString t2 = st.team2.isEmpty() ? QStringLiteral("Away") : st.team2;
+		QMenu *sm = m.addMenu(QStringLiteral("Score: %1 %2 - %3 %4").arg(t1).arg(st.score1).arg(st.score2).arg(t2));
+		for (int team : {1, 2}) {
+			for (int pts : {1, 2, 3, -1})
+				sm->addAction(QStringLiteral("%1 %2%3").arg(team == 1 ? t1 : t2).arg(pts > 0 ? "+" : "").arg(pts),
+					      [this, team, pts]() { Scoreboard::addScore(ENGINE->inputByKey(m_key), team, pts); });
+			sm->addSeparator();
+		}
+		sm->addAction("Rename the teams…", [this]() {
+			Input *i = ENGINE->inputByKey(m_key);
+			const Scoreboard::State s0 = Scoreboard::state(i);
+			bool ok = false;
+			const QString a = QInputDialog::getText(window(), "Scoreboard", "Home team", QLineEdit::Normal, s0.team1, &ok);
+			if (!ok)
+				return;
+			const QString b = QInputDialog::getText(window(), "Scoreboard", "Away team", QLineEdit::Normal, s0.team2, &ok);
+			if (!ok)
+				return;
+			Scoreboard::setTeam(ENGINE->inputByKey(m_key), 1, a);
+			Scoreboard::setTeam(ENGINE->inputByKey(m_key), 2, b);
+		});
+		if (st.hasPeriod) {
+			m.addAction(QStringLiteral("Next period (now %1)").arg(st.period),
+				    [this]() { Scoreboard::nextPeriod(ENGINE->inputByKey(m_key), 1); });
+		}
+		if (st.hasClock) {
+			m.addAction(st.clockRunning ? QStringLiteral("Pause the clock (%1)").arg(st.clock)
+						    : QStringLiteral("Start the clock (%1)").arg(st.clock),
+				    [this, run = st.clockRunning]() {
+					    Input *i = ENGINE->inputByKey(m_key);
+					    if (i)
+						    TitleSource::countdown(i->source, -1,
+									   run ? TitleSource::Countdown::Pause
+									       : TitleSource::Countdown::Start);
+				    });
+		}
+		m.addAction("Reset the scoreboard (0 - 0, first period, clock)", [this]() {
+			if (QMessageBox::question(window(), "Scoreboard", "Reset the scores, period and clock?") ==
+			    QMessageBox::Yes)
+				Scoreboard::reset(ENGINE->inputByKey(m_key));
+		});
+		m.addSeparator();
+	}
+	if (Replay::isReplay(in)) {
+		const Replay::Options o = Replay::options(in);
+		m.addAction(QStringLiteral("Replay the last %1 s now").arg(o.lengthSec), [this]() {
+			QString err;
+			if (!Replay::replay(m_key, -1, -1, &err))
+				QMessageBox::information(window(), "Instant replay", err);
+		});
+		m.addAction("Play the last replay again", [this]() { Replay::again(m_key); });
+		QMenu *len = m.addMenu("Replay length");
+		for (int v : {3, 5, 8, 10, 15, 20, 30}) {
+			QAction *a = len->addAction(QStringLiteral("%1 s").arg(v), [this, v]() {
+				Input *i = ENGINE->inputByKey(m_key);
+				Replay::Options n = Replay::options(i);
+				n.lengthSec = v;
+				Replay::setOptions(m_key, n);
+			});
+			a->setCheckable(true);
+			a->setChecked(o.lengthSec == v);
+		}
+		QMenu *spd = m.addMenu("Speed");
+		for (int v : {100, 75, 50, 33, 25}) {
+			QAction *a = spd->addAction(v == 100 ? QStringLiteral("Real time") : QStringLiteral("%1%").arg(v),
+						    [this, v]() {
+							    Input *i = ENGINE->inputByKey(m_key);
+							    Replay::Options n = Replay::options(i);
+							    n.speed = v;
+							    Replay::setOptions(m_key, n);
+						    });
+			a->setCheckable(true);
+			a->setChecked(o.speed == v);
+		}
+		QAction *air = m.addAction("Put it on air by itself", [this](bool on) {
+			Replay::Options n = Replay::options(ENGINE->inputByKey(m_key));
+			n.toAir = on;
+			Replay::setOptions(m_key, n);
+		});
+		air->setCheckable(true);
+		air->setChecked(o.toAir);
+		QAction *back = m.addAction("Go back to the previous shot when it ends", [this](bool on) {
+			Replay::Options n = Replay::options(ENGINE->inputByKey(m_key));
+			n.back = on;
+			Replay::setOptions(m_key, n);
+		});
+		back->setCheckable(true);
+		back->setChecked(o.back);
+		const QString outId = Replay::bufferOutput(in);
+		const bool running = OUTPUTS->isActive(outId);
+		m.addAction(running ? "Stop the replay buffer (frees its memory)" : "Start the replay buffer",
+			    [outId, running]() {
+				    if (running)
+					    OUTPUTS->stop(outId);
+				    else
+					    OUTPUTS->start(outId);
+			    });
 		m.addSeparator();
 	}
 	if (Playlists::isList(in)) {

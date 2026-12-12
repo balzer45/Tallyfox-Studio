@@ -19,6 +19,9 @@
 #include "outputs.hpp"
 #include "triggers.hpp"
 #include "calls.hpp"
+#include "replay.hpp"
+#include "scoreboard.hpp"
+#include "jingles.hpp"
 #include "audio-monitor.hpp"
 #include "ui/monitor-window.hpp"
 #include "plugin-support.h"
@@ -438,7 +441,7 @@ void FunctionRegistry::registerAll()
 	});
 	add("AddInput", I,
 	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
-	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>' "
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>', 'Phone|<name>', 'Replay|<Program, Clean or input>|<title>', 'Scoreboard|<home>|<away>|<clock minutes>|<title>', 'Jingles|<folder or files>' "
 	    "or 'File|<file or folder>' (the kind is recognised from the file)",
 	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
@@ -457,6 +460,59 @@ void FunctionRegistry::registerAll()
 			    else
 				    key = PLAYLISTS->createList(arg.isEmpty() ? QStringLiteral("List") : arg, {});
 			    return key.isEmpty() ? FunctionResult::fail("Could not create the list")
+						 : FunctionResult::success(key);
+		    }
+		    if (kind == "phone" || kind == "phonecamera") {
+			    /* Phone|<name>: a phone as a wireless camera (scan its QR code in the web controller
+			     * or the input's right-click menu) */
+			    Calls::Info ci;
+			    ci.id = Calls::newToken(10);
+			    ci.kind = "phone";
+			    ci.password = Calls::newToken(8);
+			    ci.guestName = p.mid(1).join('|').trimmed();
+			    OBSDataAutoRelease st = obs_data_create();
+			    Calls::applySourceSettings(st, ci);
+			    const QString key = ENGINE->createInput(
+				    "browser_source", ci.guestName.isEmpty() ? QStringLiteral("Phone camera") : ci.guestName, st);
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the phone camera")
+						 : FunctionResult::success(key);
+		    }
+		    if (kind == "jingles" || kind == "jingle" || kind == "jinglepad") {
+			    /* Jingles|<folder or file>|<file>...: a jingle pad filled from these */
+			    QStringList paths;
+			    for (int k = 1; k < p.size(); k++)
+				    if (!p[k].trimmed().isEmpty())
+					    paths << p[k].trimmed();
+			    const QString key = Jingles::create(QStringLiteral("Jingles"), paths);
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the jingle pad")
+						 : FunctionResult::success(key);
+		    }
+		    if (kind == "scoreboard" || kind == "score") {
+			    /* Scoreboard|<home>|<away>|<clock minutes, 0 = none>|<title> */
+			    bool okMin = false;
+			    const int mins = p.value(3).trimmed().toInt(&okMin);
+			    const QString t = p.value(4).trimmed();
+			    const QString key = Scoreboard::create(t.isEmpty() ? QStringLiteral("Scoreboard") : t,
+								   p.value(1).trimmed(), p.value(2).trimmed(),
+								   okMin ? mins : 20, QString());
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the scoreboard")
+						 : FunctionResult::success(key);
+		    }
+		    if (kind == "replay" || kind == "instantreplay") {
+			    /* Replay|<what to keep: Program, Clean or an input>|<title> */
+			    Replay::Options ro;
+			    const QString f = p.value(1).trimmed();
+			    if (f.compare("clean", Qt::CaseInsensitive) == 0)
+				    ro.feed = "clean";
+			    else if (!f.isEmpty() && f.compare("program", Qt::CaseInsensitive) != 0) {
+				    Input *src = ENGINE->resolveInput(f);
+				    if (!src)
+					    return FunctionResult::fail("No input " + f);
+				    ro.feed = "input:" + src->key;
+			    }
+			    const QString t = p.value(2).trimmed();
+			    const QString key = Replay::create(t.isEmpty() ? QStringLiteral("Replay") : t, ro);
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the replay")
 						 : FunctionResult::success(key);
 		    }
 		    if (kind == "title" || kind == "gt") {
@@ -1280,6 +1336,103 @@ void FunctionRegistry::registerAll()
 		return FunctionResult::success();
 	});
 
+	/* ---- jingle pad (Input empty = the first pad) ---- */
+	auto padOf = [](const FunctionCall &c) -> Input * {
+		Input *in = c.input.isEmpty() ? Jingles::first() : ENGINE->resolveInput(c.input);
+		return Jingles::isPad(in) ? in : nullptr;
+	};
+	auto noPad = [](const FunctionCall &c) {
+		return FunctionResult::fail(c.input.isEmpty() ? QStringLiteral("There is no jingle pad")
+							      : QStringLiteral("Input %1 is not a jingle pad").arg(c.input));
+	};
+	add("PlayJingle", M, "Jingle pad: play pad Value (number from 1, or its name); again stops it", true, "1",
+	    [=](const FunctionCall &c) {
+		    Input *in = padOf(c);
+		    if (!in)
+			    return noPad(c);
+		    const int slot = Jingles::findSlot(in, c.value);
+		    if (slot < 0)
+			    return FunctionResult::fail("No jingle " + c.value);
+		    QString err;
+		    return Jingles::play(in->key, slot, &err) ? FunctionResult::success() : FunctionResult::fail(err);
+	    });
+	add("StopJingles", M, "Jingle pad: stop the jingle playing", true, "", [=](const FunctionCall &c) {
+		Input *in = padOf(c);
+		if (!in)
+			return noPad(c);
+		Jingles::stop(in->key);
+		return FunctionResult::success();
+	});
+	add("SetJingle", M, "Jingle pad: put a file on a pad: Value=number,file (empty file clears the pad)", true,
+	    "1,/path/to/sting.wav", [=](const FunctionCall &c) {
+		    Input *in = padOf(c);
+		    if (!in)
+			    return noPad(c);
+		    const qsizetype comma = c.value.indexOf(',');
+		    bool ok = false;
+		    const int n = c.value.left(comma).trimmed().toInt(&ok);
+		    if (comma < 0 || !ok || n < 1 || n > Jingles::kSlots)
+			    return FunctionResult::fail(QStringLiteral("Value needs number,file (pads 1 to %1)").arg(Jingles::kSlots));
+		    const QString file = c.value.mid(comma + 1).trimmed();
+		    if (!file.isEmpty() && !QFileInfo(file).isFile())
+			    return FunctionResult::fail("File not found: " + file);
+		    Jingles::setSlot(in->key, n - 1, {file, QString()});
+		    return FunctionResult::success();
+	    });
+
+	/* ---- Instant replay ---- */
+	auto replayOf = [](const FunctionCall &c) -> Input * {
+		if (!c.input.isEmpty()) {
+			Input *in = ENGINE->resolveInput(c.input);
+			return Replay::isReplay(in) ? in : nullptr;
+		}
+		for (int i = 0; i < ENGINE->inputCount(); i++)
+			if (Replay::isReplay(ENGINE->inputAt(i)))
+				return ENGINE->inputAt(i);
+		return nullptr;
+	};
+	auto noReplay = [](const FunctionCall &c) {
+		return FunctionResult::fail(c.input.isEmpty() ? QStringLiteral("There is no Instant replay input")
+							      : QStringLiteral("Input %1 is not an Instant replay").arg(c.input));
+	};
+	add("Replay", M,
+	    "Instant replay: show the last seconds again (Value = seconds, empty = the input's own setting; "
+	    "Input empty = the first replay)",
+	    true, "seconds", [=](const FunctionCall &c) {
+		    Input *in = replayOf(c);
+		    if (!in)
+			    return noReplay(c);
+		    QString err;
+		    const int secs = c.value.trimmed().isEmpty() ? -1 : c.value.toInt();
+		    return Replay::replay(in->key, secs, -1, &err) ? FunctionResult::success() : FunctionResult::fail(err);
+	    });
+	add("ReplayAgain", M, "Instant replay: play the last replay again", true, "", [=](const FunctionCall &c) {
+		Input *in = replayOf(c);
+		if (!in)
+			return noReplay(c);
+		return Replay::again(in->key) ? FunctionResult::success() : FunctionResult::fail("No replay yet");
+	});
+	add("ReplaySpeed", M, "Instant replay: speed in percent (100 = real time, 50 = half speed)", true, "percent",
+	    [=](const FunctionCall &c) {
+		    Input *in = replayOf(c);
+		    if (!in)
+			    return noReplay(c);
+		    Replay::Options o = Replay::options(in);
+		    o.speed = std::clamp(c.value.toInt(), 10, 200);
+		    Replay::setOptions(in->key, o);
+		    return FunctionResult::success();
+	    });
+	add("ReplayLength", M, "Instant replay: how many seconds a replay shows", true, "seconds",
+	    [=](const FunctionCall &c) {
+		    Input *in = replayOf(c);
+		    if (!in)
+			    return noReplay(c);
+		    Replay::Options o = Replay::options(in);
+		    o.lengthSec = std::clamp(c.value.toInt(), 1, 600);
+		    Replay::setOptions(in->key, o);
+		    return FunctionResult::success();
+	    });
+
 	/* ---- List inputs ---- */
 	auto listOf = [](const FunctionCall &c, Input *&in) -> bool {
 		in = inputOrPreview(c);
@@ -1458,6 +1611,81 @@ void FunctionRegistry::registerAll()
 			return FunctionResult::success();
 		});
 	};
+	/* ---- scoreboards (Input empty = the first scoreboard) ---- */
+	auto board = [](const FunctionCall &c) -> Input * {
+		Input *in = c.input.isEmpty() ? Scoreboard::first() : ENGINE->resolveInput(c.input);
+		return Scoreboard::isScoreboard(in) ? in : nullptr;
+	};
+	auto noBoard = [](const FunctionCall &c) {
+		return FunctionResult::fail(c.input.isEmpty() ? QStringLiteral("There is no scoreboard")
+							      : QStringLiteral("Input %1 is not a scoreboard").arg(c.input));
+	};
+	auto teamOf = [](const QString &v) {
+		const QString t = v.trimmed().toLower();
+		return t == "2" || t == "away" || t == "b" ? 2 : t == "1" || t == "home" || t == "a" ? 1 : 0;
+	};
+	add("ScoreAdd", S, "Scoreboard: add points: Value=team,points (team 1/Home or 2/Away; points default 1, negative to take away)",
+	    true, "1,1", [=](const FunctionCall &c) {
+		    Input *in = board(c);
+		    if (!in)
+			    return noBoard(c);
+		    const QStringList p = c.value.split(',');
+		    const int team = teamOf(p.value(0));
+		    const int pts = p.size() > 1 ? p.value(1).trimmed().toInt() : 1;
+		    if (!team)
+			    return FunctionResult::fail("Value needs the team: 1 or 2 (Home or Away)");
+		    Scoreboard::addScore(in, team, pts);
+		    return FunctionResult::success();
+	    });
+	add("SetScore", S, "Scoreboard: set a score: Value=team,score", true, "1,0", [=](const FunctionCall &c) {
+		Input *in = board(c);
+		if (!in)
+			return noBoard(c);
+		const QStringList p = c.value.split(',');
+		const int team = teamOf(p.value(0));
+		if (!team || p.size() < 2)
+			return FunctionResult::fail("Value needs team,score (e.g. 1,3)");
+		Scoreboard::setScore(in, team, p.value(1).trimmed().toInt());
+		return FunctionResult::success();
+	});
+	add("SetTeamName", S, "Scoreboard: name a team: Value=team,name", true, "1,HOME", [=](const FunctionCall &c) {
+		Input *in = board(c);
+		if (!in)
+			return noBoard(c);
+		const qsizetype comma = c.value.indexOf(',');
+		const int team = teamOf(c.value.left(comma));
+		if (!team || comma < 0)
+			return FunctionResult::fail("Value needs team,name (e.g. 2,Tigers)");
+		return Scoreboard::setTeam(in, team, c.value.mid(comma + 1).trimmed())
+			       ? FunctionResult::success()
+			       : FunctionResult::fail("The scoreboard has no team name field");
+	});
+	add("NextPeriod", S, "Scoreboard: next period (1st -> 2nd, Q1 -> Q2); Value=-1 goes back", true, "1",
+	    [=](const FunctionCall &c) {
+		    Input *in = board(c);
+		    if (!in)
+			    return noBoard(c);
+		    const int d = c.value.trimmed().isEmpty() ? 1 : c.value.toInt();
+		    return Scoreboard::nextPeriod(in, d == 0 ? 1 : d) ? FunctionResult::success()
+								      : FunctionResult::fail("The scoreboard has no Period field");
+	    });
+	add("SetPeriod", S, "Scoreboard: set the period text (Value=2nd, OT, Half time…)", true, "1st",
+	    [=](const FunctionCall &c) {
+		    Input *in = board(c);
+		    if (!in)
+			    return noBoard(c);
+		    return Scoreboard::setPeriod(in, c.value.trimmed()) ? FunctionResult::success()
+									: FunctionResult::fail("The scoreboard has no Period field");
+	    });
+	add("ResetScoreboard", S, "Scoreboard: scores to 0, first period, clock back to its start", true, "",
+	    [=](const FunctionCall &c) {
+		    Input *in = board(c);
+		    if (!in)
+			    return noBoard(c);
+		    Scoreboard::reset(in);
+		    return FunctionResult::success();
+	    });
+
 	/* data sources, vMix style: Value=Name[,Table][,Row] (row from 0) */
 	auto dsFn = [this, S](const char *name, const char *desc, int mode) {
 		add(name, S, desc, false, "Name,Table,Row", [mode](const FunctionCall &c) {

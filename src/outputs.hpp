@@ -11,6 +11,7 @@
  *              (hardware VideoToolbox / NVENC / QSV / AMF, or x264), CBR etc.
  *   record   - ISO recording with the same encoders (mkv / mov / mp4 / ts)
  *   ffmpeg   - legacy raw FFmpeg output (custom container / URL)
+ *   replay   - instant replay buffer: the last seconds of a picture in memory, saved on demand
  *
  * Each output gets its own obs_view, so every output can carry a different
  * feed. The only limit is the number of physical ports and GPU/CPU headroom.
@@ -83,8 +84,19 @@ struct ExternalOutput {
 	OBSOutput recOutput;
 	OBSEncoder recVideoEncoder;
 	std::vector<OBSEncoder> recAudioEncoders;
-	QString recPath;
+	QString recPath;          /* the file being recorded (recorder outputs too) */
+	qint64 recStartMs = 0;
 	QString recError;
+	/* a recording that stopped by itself restarts into a new file (see recoverRecording) */
+	bool recRecoverPending = false;  /* this output's recorder */
+	bool mainRecoverPending = false; /* a "record" output itself */
+	std::vector<qint64> recRecoveries; /* when it recovered lately: gives up after too many */
+	qint64 recFreeBytes = -1;          /* free space where it records (-1 = unknown) */
+	/* watchdog: the file must keep growing while OBS keeps handing the recorder data */
+	qint64 recWatchFileSize = -1;
+	uint64_t recWatchOutBytes = 0;
+	qint64 recWatchSinceMs = 0;
+	QString diskWarning() const;       /* "only 3.2 GB free" when the disk is nearly full */
 	uint64_t recLastBytes = 0;
 	qint64 recLastStatsMs = 0;
 	double recKbps = 0.0;
@@ -170,7 +182,21 @@ public:
 	static void applyStreamDefaults(obs_data_t *s);
 	static void ensureRecDefaults(ExternalOutput *o);
 
+	/* recording file names. The "target" setting is a template: {name} {date} {time};
+	 * empty = the default name in the default folder, a folder = the default name in it.
+	 * With "number" set, a number at the end of the name counts up after each recording. */
+	static constexpr const char *kDefaultFileName = "{name} - {date} - {time}";
+	static QString defaultRecordFolder();
+	static QString defaultRecordTarget();
+	/* the file the next recording with these settings would write */
+	static QString previewTarget(obs_data_t *s, const QString &name);
+
+	/* instant replay buffers ("replay" kind) */
+	bool saveReplay(const QString &id); /* write the buffer to a file: replaySaved follows */
+	static QString replayFolder();
+
 signals:
+	void replaySaved(const QString &id, const QString &path);
 	void outputsChanged();
 	void outputStateChanged(const QString &id);
 
@@ -196,9 +222,20 @@ private:
 	void fail(ExternalOutput *o, const QString &error);
 	void failRec(ExternalOutput *o, const QString &error);
 	void retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service, bool graceful,
-		    std::shared_ptr<MixView> mix, bool stopIt = true, std::shared_ptr<InputAudioTap> tap = nullptr);
+		    std::shared_ptr<MixView> mix, bool stopIt = true, std::shared_ptr<InputAudioTap> tap = nullptr,
+		    const QString &recordedPath = QString());
 	void pollStats();
+	struct RecordTarget {
+		QString path;
+		QString nextTemplate; /* numbering: the file name to use after this one */
+		qint64 number = -1;
+	};
+	static RecordTarget nextTarget(obs_data_t *s, const QString &name, bool isFile);
+	static void commitTarget(obs_data_t *s, const RecordTarget &t);
+	void recoverRecording(ExternalOutput *o, bool isRec, const QString &why, bool stillRunning = false);
+	void watchRecordings(qint64 now);
 	static void outputStopped(void *data, calldata_t *cd);
+	static void replaySavedSignal(void *data, calldata_t *cd);
 
 	struct Retiring {
 		OBSOutput output;
@@ -209,6 +246,7 @@ private:
 		qint64 deadline = 0;          /* force-stop after this */
 		qint64 notBefore = 0;         /* never release sooner: output threads may still be finishing */
 		bool mayStop = true;          /* false: it stopped by itself, never stop it again */
+		QString recordedPath;         /* a recorder's file: removed if not one frame reached it */
 	};
 	void finishRetiring(Retiring &r, bool force);
 
@@ -218,6 +256,7 @@ private:
 	QHash<QString, OBSWeakEncoder> m_encoderPool;
 	OBSEncoder pooledEncoder(const QString &key);
 	std::vector<Retiring> m_retiring;
+	qint64 m_lastDiskCheckMs = 0;
 	QTimer m_statsTimer;
 };
 

@@ -30,9 +30,15 @@ struct Info {
 	QString returnToken;  /* WHIP bearer token of the return feed ("" = none) */
 	QString returnOutput; /* Tallyfox output id carrying the return feed */
 	QString guestName;
+	/* "" = a call (guest with a return feed); "phone" = a phone used as a wireless camera:
+	 * no return feed, the phone's back camera at full quality */
+	QString kind;
+	bool frontCamera = false; /* phone: the selfie camera instead of the back one */
+	int quality = 0;          /* phone: 0 = 1080p, 1 = 720p */
 };
 
-bool isCall(const Input *in);
+bool isCall(const Input *in);  /* calls and phone cameras */
+bool isPhone(const Input *in); /* a phone camera */
 Info info(const Input *in);
 
 /* random id that is hard to guess */

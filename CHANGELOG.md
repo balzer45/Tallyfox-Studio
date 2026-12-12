@@ -3,6 +3,39 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.19.0
+
+- **Recording file names.** With no name given, a file is called "output name - date - time"
+  (24-hour clock, e.g. "Program - 2026-12-12 - 15.45.59.mkv"). An old default name is
+  updated by itself.
+- **Number the files.** A new checkbox on every recording: each recording counts up, Heat 1,
+  Heat 2, Heat 3… (a number at the end of the name keeps counting, "Take 007" → "Take 008";
+  no number starts at 1). "Next file" shows the name the next recording will get. Numbers
+  whose file already exists are skipped.
+- **Recordings that keep going.** If a recording stops unexpectedly it starts again by itself
+  into a new file, keeping what was recorded. If the process writing a file dies (which OBS
+  doesn't notice), Tallyfox sees that the file stopped growing and restarts it within about
+  10 seconds. A warning shows when the disk has less than 5 GB free. Two outputs given the same
+  file name no longer overwrite each other ("name (2)"). Tested with many recordings, streams
+  and outputs running at once.
+- **Phone camera (QR code).** Add Input → Phone camera: scan the QR code with a phone and it
+  becomes a wireless camera, its microphone too. Back or front camera, 1080p or 720p. The code
+  is in the input's right-click menu and the web controller.
+- **Instant replay.** Add Input → Instant replay keeps the last seconds of Program (or any
+  input) in memory. Press Replay and the last few seconds play again, in slow motion if you
+  like, go on air and cut back when they end. Each replay is saved in Videos / Tallyfox
+  Replays. Hotkeys, Companion and the web controller.
+- **Scoreboard.** Add Input → Scoreboard: team names, scores, period and game clock, with big
+  +1 / +2 / +3 buttons in the web controller, right-click menu, hotkeys and Companion.
+- **Jingle pad.** Add Input → Jingle pad: 16 pads for stings and sound effects, played through
+  their own fader. Hotkeys "Tallyfox: Jingle 1" to 12, Companion and the web controller.
+- The web controller has a new **Replay & more** tab, and Calls is now **Calls & phones**.
+- **Fix:** turning off audio-follows-video on a video file that isn't playing no longer starts
+  it playing (a commercial set started by itself). A clip that is playing keeps its place.
+- **Fix:** a level meter no longer freezes at its last level when a clip ends or is stopped.
+- Fix: the headphone menu's title was missing on some systems; blue text on web Settings
+  buttons.
+
 ## 0.18.0
 
 - **New web controller.** Open `http://<computer>:8088/` on a phone, tablet or computer. It

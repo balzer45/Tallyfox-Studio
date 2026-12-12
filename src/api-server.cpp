@@ -14,7 +14,11 @@
 #include "plugin-support.h"
 #include "web-controller.hpp"
 #include "calls.hpp"
+#include "replay.hpp"
+#include "scoreboard.hpp"
+#include "jingles.hpp"
 #include "web-thumbs.hpp"
+#include "ui/qr-code.hpp"
 #include "projects.hpp"
 #include "audio-tools.hpp"
 #include <QFileInfo>
@@ -999,10 +1003,38 @@ QByteArray ApiServer::stateJson()
 				o["fields"] = QJsonArray{QJsonObject{
 					{"name", "Text"}, {"kind", "text"}, {"value", QString::fromUtf8(obs_data_get_string(s, "text"))}}};
 		}
+		if (Jingles::isPad(in)) {
+			QJsonArray pads;
+			for (const Jingles::Slot &sl : Jingles::pads(in))
+				pads.append(sl.file.isEmpty() ? QString() : sl.label());
+			o["jingles"] = QJsonObject{{"pads", pads}, {"playing", Jingles::playing(in->key)}};
+		}
+		if (Scoreboard::isScoreboard(in)) {
+			const Scoreboard::State sb = Scoreboard::state(in);
+			QJsonObject so{{"team1", sb.team1}, {"team2", sb.team2}, {"score1", sb.score1}, {"score2", sb.score2}};
+			if (sb.hasPeriod)
+				so["period"] = sb.period;
+			if (sb.hasClock) {
+				so["clock"] = sb.clock;
+				so["running"] = sb.clockRunning;
+			}
+			o["score"] = so;
+		}
+		if (Replay::isReplay(in)) {
+			const Replay::Options ro = Replay::options(in);
+			o["replay"] = QJsonObject{{"len", ro.lengthSec},
+						  {"speed", ro.speed},
+						  {"air", ro.toAir},
+						  {"back", ro.back},
+						  {"buffer", ro.bufferSec},
+						  {"on", OUTPUTS->isActive(Replay::bufferOutput(in))},
+						  {"status", Replay::status(in->key)}};
+		}
 		if (Calls::isCall(in)) {
 			const Calls::Info ci = Calls::info(in);
 			ExternalOutput *ro = ci.returnOutput.isEmpty() ? nullptr : OUTPUTS->byId(ci.returnOutput);
 			o["call"] = QJsonObject{{"guest", ci.guestName},
+						{"phone", ci.kind == "phone"},
 						{"link", Calls::guestInviteUrl(ci)},
 						{"status", Calls::returnStatus(in->key)},
 						{"armed", Calls::isReturnArmed(in->key)},
@@ -1061,7 +1093,12 @@ QByteArray ApiServer::stateJson()
 					{"kind", o->kind},
 					{"feed", ExternalOutputManager::feedLabel(o->feed)},
 					{"active", on},
-					{"recording", OUTPUTS->isRecording(o->id)}});
+					{"recording", OUTPUTS->isRecording(o->id)},
+					/* what it records to and any trouble: changes only when that does */
+					{"file", OUTPUTS->isRecording(o->id) ? QFileInfo(o->recPath).fileName() : QString()},
+					{"note", !o->diskWarning().isEmpty() ? "Disk: " + o->diskWarning()
+						 : !o->recError.isEmpty()    ? o->recError
+									     : o->lastError}});
 	}
 	root["outputs"] = outs;
 	root["recording"] = obs_frontend_recording_active();
@@ -1346,6 +1383,13 @@ std::string ApiServer::handleHttp(const std::string &request)
 		if (out.empty())
 			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
 		return httpResponse(200, "OK", "application/json; charset=utf-8", out);
+	}
+	if (path == "/qr") { /* a QR code of ?text= as SVG (phone camera links in the web controller) */
+		const QString text = query.queryItemValue("text", QUrl::FullyDecoded);
+		const QByteArray svg = text.size() <= 2000 ? QrCode::svg(text) : QByteArray();
+		if (svg.isEmpty())
+			return httpResponse(400, "Bad Request", "text/plain", "Text missing or too long");
+		return httpResponse(200, "OK", "image/svg+xml", svg.toStdString());
 	}
 	if (path == "/thumb") {
 		QString feed = query.queryItemValue("feed");

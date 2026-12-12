@@ -139,6 +139,12 @@ target_sources(
     src/ui/obs-display.hpp
     src/ui/main-window.cpp
     src/ui/text-scale.cpp
+    src/ui/qr-code.cpp
+    src/ui/jingle-pad.cpp
+    src/replay.cpp
+    src/scoreboard.cpp
+    src/jingles.cpp
+    src/thirdparty/qrcodegen.cpp
     src/ui/screen-cover.cpp
     src/ui/click-guard.cpp
     src/ui/click-guard.hpp

@@ -12,14 +12,18 @@
 #include "calls.hpp"
 #include "global-audio.hpp"
 
+#include <algorithm>
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSet>
+#include <QStorageInfo>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -122,6 +126,8 @@ QString ExternalOutputManager::kindLabel(const QString &kind)
 		return "Stream";
 	if (kind == "record")
 		return "Recorder";
+	if (kind == "replay")
+		return "Instant replay buffer";
 	return "FFmpeg (custom)";
 }
 
@@ -196,6 +202,10 @@ QString ExternalOutputManager::describe(const ExternalOutput *o)
 			.arg(obs_data_get_int(s, "bitrate"))
 			.arg(QString::fromUtf8(obs_data_get_string(s, "server")));
 	}
+	if (o->kind == "replay")
+		return QStringLiteral("Keeps the last %1 s, %2 kbps")
+			.arg(obs_data_get_int(s, "max_time_sec"))
+			.arg(obs_data_get_int(s, "bitrate"));
 	if (o->kind == "record") {
 		QString rc = QString::fromUtf8(obs_data_get_string(s, "rate_control"));
 		return QStringLiteral("%1 %2 kbps - %3")
@@ -549,6 +559,13 @@ MixView::~MixView()
 	}
 }
 
+QString ExternalOutput::diskWarning() const
+{
+	if (recFreeBytes < 0 || recFreeBytes >= 5LL * 1024 * 1024 * 1024)
+		return QString();
+	return QStringLiteral("only %1 GB free").arg((double)recFreeBytes / 1073741824.0, 0, 'f', 1);
+}
+
 obs_data_t *ExternalOutput::rec() const
 {
 	OBSDataAutoRelease r = obs_data_get_obj(settings, "rec");
@@ -645,8 +662,43 @@ QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 	return OpenMixEngine::busLongName(std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1));
 }
 
+/* Recordings made before 0.19 were named "Tallyfox <name> <date> <time>" by default: such
+ * targets move to the new default name ("<name> - <date> - <time>") in the same folder. */
+static void migrateOldDefaultName(obs_data_t *s)
+{
+	if (!s)
+		return;
+	const QString t = QString::fromUtf8(obs_data_get_string(s, "target"));
+	static const QRegularExpression old(QStringLiteral("^(.*[/\\\\])Tallyfox \\{name\\} \\{date\\} \\{time\\}(\\.\\w+)$"));
+	const QRegularExpressionMatch m = old.match(t);
+	if (m.hasMatch())
+		obs_data_set_string(s, "target",
+				    (m.captured(1) + QLatin1String(ExternalOutputManager::kDefaultFileName) + m.captured(2))
+					    .toUtf8()
+					    .constData());
+}
+
+QString ExternalOutputManager::defaultRecordFolder()
+{
+	QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+	if (dir.isEmpty())
+		dir = QDir::homePath();
+	return dir;
+}
+
+QString ExternalOutputManager::defaultRecordTarget()
+{
+	return defaultRecordFolder() + "/" + QLatin1String(kDefaultFileName) + ".mkv";
+}
+
 void ExternalOutputManager::ensureRecDefaults(ExternalOutput *o)
 {
+	if (o->kind == "record")
+		migrateOldDefaultName(o->settings);
+	{
+		OBSDataAutoRelease old = obs_data_get_obj(o->settings, "rec");
+		migrateOldDefaultName(old);
+	}
 	if (!obs_data_has_user_value(o->settings, "audio_bus"))
 		obs_data_set_int(o->settings, "audio_bus", 0);
 	if (!obs_data_has_user_value(o->settings, "audio_buses"))
@@ -663,11 +715,7 @@ void ExternalOutputManager::ensureRecDefaults(ExternalOutput *o)
 	obs_data_set_bool(r, "multicorder", false);
 	obs_data_set_bool(r, "auto", false);
 	obs_data_set_bool(r, "shared", false);
-	QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-	if (dir.isEmpty())
-		dir = QDir::homePath();
-	QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
-	obs_data_set_string(r, "target", path.toUtf8().constData());
+	obs_data_set_string(r, "target", defaultRecordTarget().toUtf8().constData());
 	obs_data_set_obj(o->settings, "rec", r);
 }
 
@@ -846,8 +894,16 @@ QString ExternalOutputManager::add(const QString &kind, const QString &name)
 		applyStreamDefaults(s);
 		obs_data_set_int(s, "bitrate", 25000);
 		obs_data_set_int(s, "abitrate", 320);
-		QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
-		obs_data_set_string(s, "target", path.toUtf8().constData());
+		obs_data_set_string(s, "target", defaultRecordTarget().toUtf8().constData());
+	} else if (kind == "replay") {
+		/* the last seconds of a picture, kept in memory; every keyframe a second so a replay
+		 * can start exactly where it should */
+		applyStreamDefaults(s);
+		obs_data_set_int(s, "bitrate", 15000);
+		obs_data_set_int(s, "abitrate", 192);
+		obs_data_set_int(s, "keyint_sec", 1);
+		obs_data_set_int(s, "bframes", 0);
+		obs_data_set_int(s, "max_time_sec", 30);
 	} else if (kind == "ffmpeg") {
 		QString path = dir + "/Tallyfox {name} {date} {time}.mkv";
 		obs_data_set_string(s, "target", path.toUtf8().constData());
@@ -1249,32 +1305,127 @@ void ExternalOutputManager::restartOnNewMix(const QString &id)
 		startRecording(id);
 }
 
-static QString expandTarget(const QString &in, const QString &name)
+/* Every file name handed out this session: two recorders starting together (MultiCorder,
+ * the same file name on two outputs) can't pick the same file before either has created it. */
+static QSet<QString> g_usedTargets;
+
+static bool targetTaken(const QString &path)
 {
-	QString target = in;
-	QDateTime now = QDateTime::currentDateTime();
+	return g_usedTargets.contains(QDir::cleanPath(path)) || QFileInfo::exists(path);
+}
+
+static const QStringList &recordExtensions()
+{
+	static const QStringList exts = {"mkv", "mov", "mp4", "m4v", "ts", "m2ts", "flv", "mxf", "avi", "nut", "webm"};
+	return exts;
+}
+
+/* The file template with the blanks filled: empty = the default name in the default folder,
+ * a folder alone = the default name in that folder, no extension = .mkv */
+static QString completeTemplate(QString t, bool isFile)
+{
+	t = t.trimmed();
+	if (!isFile)
+		return t;
+	if (t.isEmpty())
+		return ExternalOutputManager::defaultRecordTarget();
+	if (t.contains("://"))
+		return t;
+	if (t == "~")
+		t = QDir::homePath() + "/";
+	else if (t.startsWith("~/"))
+		t = QDir::homePath() + t.mid(1);
+	if (t.endsWith('/') || t.endsWith('\\') || QFileInfo(t).isDir())
+		return QDir(t).absolutePath() + "/" + QLatin1String(ExternalOutputManager::kDefaultFileName) + ".mkv";
+	if (QDir::isRelativePath(t))
+		t = ExternalOutputManager::defaultRecordFolder() + "/" + t;
+	if (!recordExtensions().contains(QFileInfo(t).suffix().toLower()))
+		t += ".mkv";
+	const QFileInfo fi(t);
+	if (fi.completeBaseName().isEmpty()) /* just ".mkv": the default name */
+		t = fi.path() + "/" + QLatin1String(ExternalOutputManager::kDefaultFileName) + "." + fi.suffix();
+	return t;
+}
+
+static QString fillPlaceholders(QString t, const QString &name, const QDateTime &now)
+{
 	QString safeName = name;
 	safeName.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
-	target.replace("{name}", safeName);
-	target.replace("{date}", now.toString("yyyy-MM-dd"));
-	target.replace("{time}", now.toString("HH-mm-ss"));
-	if (target.startsWith("~/"))
-		target = QDir::homePath() + target.mid(1);
+	t.replace("{name}", safeName);
+	t.replace("{date}", now.toString("yyyy-MM-dd"));
+	t.replace("{time}", now.toString("HH.mm.ss")); /* 24-hour clock; ':' isn't allowed in file names */
+	return t;
+}
+
+ExternalOutputManager::RecordTarget ExternalOutputManager::nextTarget(obs_data_t *s, const QString &name, bool isFile)
+{
+	RecordTarget r;
+	const QDateTime now = QDateTime::currentDateTime();
+	QString tpl = completeTemplate(QString::fromUtf8(obs_data_get_string(s, "target")), isFile);
+	if (!isFile || tpl.contains("://")) {
+		r.path = fillPlaceholders(tpl, name, now);
+		return r;
+	}
+	QFileInfo fi(tpl);
+	const QString dir = fi.path();
+	QString ext = fi.suffix();
+	QString base = fi.fileName();
+	base.chop(ext.size() + 1);
+	ext = "." + ext;
+	if (obs_data_get_bool(s, "number")) {
+		/* "Heat 1" records Heat 1, then the file name moves on to Heat 2 (keeping leading
+		 * zeros: Take 007 -> Take 008). No number yet: " 1" is added. A number already
+		 * used on disk is skipped. */
+		static const QRegularExpression trailing(QStringLiteral("^(.*?)(\\d+)$"));
+		const QRegularExpressionMatch m = trailing.match(base);
+		QString prefix = base + " ";
+		qint64 n = 1;
+		int width = 1;
+		if (m.hasMatch() && m.captured(2).size() <= 15) {
+			prefix = m.captured(1);
+			n = m.captured(2).toLongLong();
+			width = (int)m.captured(2).size();
+		}
+		for (int guard = 0; guard < 100000; guard++, n++) {
+			const QString num = QStringLiteral("%1").arg(n, width, 10, QLatin1Char('0'));
+			const QString cand = dir + "/" + fillPlaceholders(prefix + num, name, now) + ext;
+			if (!targetTaken(cand)) {
+				r.path = cand;
+				r.number = n;
+				r.nextTemplate = dir + "/" + prefix + QStringLiteral("%1").arg(n + 1, width, 10, QLatin1Char('0')) + ext;
+				return r;
+			}
+		}
+	}
 	/* never record over an earlier file (a fixed file name, two starts in the same second,
 	 * or an output restarted on a new feed): "name (2).mkv", "name (3).mkv"... */
-	if (!target.contains("://") && QFileInfo(target).isFile()) {
-		QFileInfo fi(target);
-		QString base = fi.absolutePath() + "/" + fi.completeBaseName();
-		QString ext = fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
-		for (int n = 2; n < 10000; n++) {
-			QString cand = QStringLiteral("%1 (%2)%3").arg(base).arg(n).arg(ext);
-			if (!QFileInfo::exists(cand)) {
+	QString target = dir + "/" + fillPlaceholders(base, name, now) + ext;
+	if (targetTaken(target)) {
+		QFileInfo ti(target);
+		const QString tb = ti.absolutePath() + "/" + ti.completeBaseName();
+		for (int n = 2; n < 100000; n++) {
+			const QString cand = QStringLiteral("%1 (%2)%3").arg(tb).arg(n).arg(ext);
+			if (!targetTaken(cand)) {
 				target = cand;
 				break;
 			}
 		}
 	}
-	return target;
+	r.path = target;
+	return r;
+}
+
+void ExternalOutputManager::commitTarget(obs_data_t *s, const RecordTarget &t)
+{
+	if (!t.path.contains("://"))
+		g_usedTargets.insert(QDir::cleanPath(t.path));
+	if (!t.nextTemplate.isEmpty())
+		obs_data_set_string(s, "target", t.nextTemplate.toUtf8().constData());
+}
+
+QString ExternalOutputManager::previewTarget(obs_data_t *s, const QString &name)
+{
+	return nextTarget(s, name, true).path;
 }
 
 static QString stopCodeText(int code, const QString &proto, bool isCallReturn)
@@ -1354,6 +1505,11 @@ void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
 				}
 				QString msg = err.isEmpty() ? stopCodeText(code, proto, obs_data_get_bool(o->settings, "call_return"))
 							    : err;
+				/* a recording never just ends: it carries on in a new file */
+				if (isRec || o->kind == "record") {
+					self->recoverRecording(o.get(), isRec, msg);
+					return;
+				}
 				if (isMain)
 					self->fail(o.get(), msg);
 				else
@@ -1362,6 +1518,117 @@ void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
 			}
 		},
 		Qt::QueuedConnection);
+}
+
+QString ExternalOutputManager::replayFolder()
+{
+	return defaultRecordFolder() + "/Tallyfox Replays";
+}
+
+/* a replay buffer wrote its file (on an OBS thread): tell the replay inputs, on the UI thread */
+void ExternalOutputManager::replaySavedSignal(void *data, calldata_t *)
+{
+	/* OBS 30 sends "saved" without saying which output: look at every replay buffer's last file on
+	 * the UI thread and report the ones that changed (o->recPath keeps the last one reported) */
+	auto *self = static_cast<ExternalOutputManager *>(data);
+	QMetaObject::invokeMethod(
+		self,
+		[self]() {
+			for (auto &o : self->m_outputs) {
+				if (o->kind != "replay" || !o->output)
+					continue;
+				calldata_t pc = {};
+				proc_handler_call(obs_output_get_proc_handler(o->output), "get_last_replay", &pc);
+				const char *p = calldata_string(&pc, "path");
+				const QString path = p ? QString::fromUtf8(p) : QString();
+				calldata_free(&pc);
+				if (path.isEmpty() || path == o->recPath)
+					continue;
+				o->recPath = path;
+				obs_log(LOG_INFO, "Replay buffer '%s' saved %s", o->name.toUtf8().constData(),
+					path.toUtf8().constData());
+				emit self->replaySaved(o->id, path);
+			}
+		},
+		Qt::QueuedConnection);
+}
+
+bool ExternalOutputManager::saveReplay(const QString &id)
+{
+	ExternalOutput *o = byId(id);
+	if (!o || o->kind != "replay" || !o->output || !obs_output_active(o->output))
+		return false;
+	calldata_t cd = {};
+	proc_handler_call(obs_output_get_proc_handler(o->output), "save", &cd);
+	calldata_free(&cd);
+	return true;
+}
+
+void ExternalOutputManager::recoverRecording(ExternalOutput *o, bool isRec, const QString &why, bool stillRunning)
+{
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const QString id = o->id;
+	auto &tries = o->recRecoveries;
+	tries.erase(std::remove_if(tries.begin(), tries.end(), [now](qint64 t) { return now - t > 120000; }),
+		    tries.end());
+	const QString lost = QFileInfo(o->recPath).fileName();
+	o->recWatchFileSize = -1;
+	if (stillRunning) {
+		/* OBS still thinks it records (its muxer died or hangs): stop it for good first */
+		if (isRec)
+			teardownRec(o, false, true);
+		else
+			teardownMain(o, false, true);
+		releaseMixIfIdle(o);
+	} else if (isRec) {
+		failRec(o, why);
+	} else {
+		fail(o, why);
+	}
+	if (tries.size() >= 5) {
+		const QString msg = QStringLiteral("Recording stopped: %1 (gave up after 5 restarts in 2 minutes)").arg(why);
+		if (isRec)
+			o->recError = msg;
+		else
+			o->lastError = msg;
+		obs_log(LOG_ERROR, "Recording of '%s' stopped for good: %s", o->name.toUtf8().constData(),
+			why.toUtf8().constData());
+		emit outputStateChanged(id);
+		return;
+	}
+	tries.push_back(now);
+	const QString msg = QStringLiteral("Recording interrupted (%1); continuing in a new file…").arg(why);
+	if (isRec) {
+		o->recError = msg;
+		o->recRecoverPending = true;
+	} else {
+		o->lastError = msg;
+		o->mainRecoverPending = true;
+	}
+	obs_log(LOG_WARNING, "Recording of '%s' stopped by itself (%s) after %s; restarting it in a new file",
+		o->name.toUtf8().constData(), why.toUtf8().constData(), lost.toUtf8().constData());
+	emit outputStateChanged(id);
+	/* a short pause: the old muxer lets go of its file and the encoder is released */
+	const int delay = 1000 + 1000 * (int)(tries.size() - 1);
+	QTimer::singleShot(delay, this, [this, id, isRec]() {
+		ExternalOutput *p = byId(id);
+		if (!p || !(isRec ? p->recRecoverPending : p->mainRecoverPending))
+			return; /* stopped (or restarted) meanwhile */
+		const bool ok = isRec ? startRecording(id) : start(id);
+		p = byId(id);
+		if (!p)
+			return;
+		if (ok) {
+			obs_log(LOG_INFO, "Recording of '%s' continues in %s", p->name.toUtf8().constData(),
+				p->recPath.toUtf8().constData());
+			if (isRec)
+				p->recError = QStringLiteral("Recovered after an interruption at %1")
+						      .arg(QTime::currentTime().toString("HH:mm:ss"));
+		} else {
+			const QString e = isRec ? p->recError : p->lastError;
+			recoverRecording(p, isRec, e.isEmpty() ? QStringLiteral("could not restart") : e);
+		}
+	});
 }
 
 bool ExternalOutputManager::start(const QString &id)
@@ -1391,6 +1658,7 @@ bool ExternalOutputManager::start(const QString &id)
 		}
 	}
 	o->srtStartPending = false;
+	o->mainRecoverPending = false;
 	teardownMain(o, false);
 	ensureRecDefaults(o);
 
@@ -1413,6 +1681,8 @@ bool ExternalOutputManager::start(const QString &id)
 		type = "ffmpeg_output";
 	else if (o->kind == "record")
 		type = "ffmpeg_muxer";
+	else if (o->kind == "replay")
+		type = "replay_buffer";
 	else if (o->kind == "stream")
 		type = (proto == "srt" || proto == "rist") ? "ffmpeg_mpegts_muxer"
 		       : proto == "whip"                   ? "whip_output"
@@ -1439,18 +1709,37 @@ bool ExternalOutputManager::start(const QString &id)
 	}
 
 	OBSDataAutoRelease outSettings = obs_data_create();
+	RecordTarget recTarget;
 	if (o->kind == "ffmpeg") {
-		QString target = expandTarget(QString::fromUtf8(obs_data_get_string(o->settings, "target")), o->name);
+		const RecordTarget t = nextTarget(o->settings, o->name, false);
+		const QString target = t.path;
 		obs_data_set_string(o->settings, "url", target.toUtf8().constData());
 		if (!target.contains("://"))
 			QDir().mkpath(QFileInfo(target).absolutePath());
 		obs_data_apply(outSettings, o->settings);
 	} else if (o->kind == "record") {
-		QString target = expandTarget(QString::fromUtf8(obs_data_get_string(o->settings, "target")), o->name);
-		QDir().mkpath(QFileInfo(target).absolutePath());
+		recTarget = nextTarget(o->settings, o->name, true);
+		const QString &target = recTarget.path;
+		if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
+			fail(o, "Can't create the folder " + QFileInfo(target).absolutePath());
+			return false;
+		}
 		obs_data_set_string(outSettings, "path", target.toUtf8().constData());
 		obs_data_set_string(outSettings, "muxer_settings", obs_data_get_string(o->settings, "muxer_settings"));
-		obs_data_set_string(o->settings, "last_path", target.toUtf8().constData());
+	} else if (o->kind == "replay") {
+		/* saved replays go to a folder of their own (each is a few MB; delete them when you like) */
+		const QString dir = replayFolder();
+		if (!QDir().mkpath(dir)) {
+			fail(o, "Can't create the folder " + dir);
+			return false;
+		}
+		obs_data_set_string(outSettings, "directory", dir.toUtf8().constData());
+		obs_data_set_string(outSettings, "format", "Replay %CCYY-%MM-%DD %hh-%mm-%ss");
+		obs_data_set_string(outSettings, "extension", "mkv");
+		obs_data_set_bool(outSettings, "allow_spaces", true);
+		obs_data_set_int(outSettings, "max_time_sec",
+				 std::clamp<int64_t>(obs_data_get_int(o->settings, "max_time_sec"), 5, 600));
+		obs_data_set_int(outSettings, "max_size_mb", 4096);
 	} else if (o->kind == "ndi") {
 		if (!obs_data_has_user_value(o->settings, "ndi_name"))
 			obs_data_set_string(o->settings, "ndi_name", o->name.toUtf8().constData());
@@ -1466,7 +1755,7 @@ bool ExternalOutputManager::start(const QString &id)
 	}
 
 	int bus = std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
-	bool encoded = o->kind == "stream" || o->kind == "record";
+	bool encoded = o->kind == "stream" || o->kind == "record" || o->kind == "replay";
 
 	/* one input's audio on its own instead of a bus */
 	o->audioTap.reset();
@@ -1567,6 +1856,8 @@ bool ExternalOutputManager::start(const QString &id)
 	}
 
 	o->srtRoundStartMs = QDateTime::currentMSecsSinceEpoch();
+	if (o->kind == "replay")
+		signal_handler_connect(obs_output_get_signal_handler(o->output), "saved", replaySavedSignal, this);
 	if (!obs_output_start(o->output)) {
 		const char *e = obs_output_get_last_error(o->output);
 		QString msg = e && *e ? QString::fromUtf8(e)
@@ -1582,6 +1873,14 @@ bool ExternalOutputManager::start(const QString &id)
 	o->lastBytes = 0;
 	o->lastStatsMs = QDateTime::currentMSecsSinceEpoch();
 	o->kbps = 0;
+	if (o->kind == "record") {
+		commitTarget(o->settings, recTarget);
+		obs_data_set_string(o->settings, "last_path", recTarget.path.toUtf8().constData());
+		o->recPath = recTarget.path;
+		o->recStartMs = o->lastStatsMs;
+		obs_log(LOG_INFO, "Recorder '%s' writing %s", o->name.toUtf8().constData(),
+			recTarget.path.toUtf8().constData());
+	}
 	obs_log(LOG_INFO, "External output '%s' started (%s, audio %s)", o->name.toUtf8().constData(), type,
 		o->kind == "record"
 			? OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"))
@@ -1608,6 +1907,9 @@ bool ExternalOutputManager::startRecording(const QString &id)
 		/* a recorder output already is a recording */
 		return start(id);
 	}
+	if (o->kind == "replay")
+		return false; /* it keeps its seconds in memory; replays are saved from the Replay input */
+	o->recRecoverPending = false;
 	ensureRecDefaults(o);
 	if (!ENGINE->isInitialized()) {
 		o->recError = "Engine not ready";
@@ -1641,8 +1943,12 @@ bool ExternalOutputManager::startRecording(const QString &id)
 		}
 	}
 
-	QString target = expandTarget(QString::fromUtf8(obs_data_get_string(r, "target")), o->name);
-	QDir().mkpath(QFileInfo(target).absolutePath());
+	const RecordTarget rt = nextTarget(r, o->name, true);
+	const QString target = rt.path;
+	if (!QDir().mkpath(QFileInfo(target).absolutePath())) {
+		failRec(o, "Can't create the folder " + QFileInfo(target).absolutePath());
+		return false;
+	}
 	OBSDataAutoRelease rs = obs_data_create();
 	obs_data_set_string(rs, "path", target.toUtf8().constData());
 	obs_data_set_string(rs, "muxer_settings", obs_data_get_string(r, "muxer_settings"));
@@ -1662,7 +1968,10 @@ bool ExternalOutputManager::startRecording(const QString &id)
 		failRec(o, e && *e ? QString::fromUtf8(e) : QStringLiteral("Failed to start recording"));
 		return false;
 	}
+	commitTarget(r, rt);
+	obs_data_set_string(r, "last_path", target.toUtf8().constData());
 	o->recPath = target;
+	o->recStartMs = QDateTime::currentMSecsSinceEpoch();
 	o->recError.clear();
 	o->recLastBytes = 0;
 	o->recLastStatsMs = QDateTime::currentMSecsSinceEpoch();
@@ -1682,6 +1991,7 @@ void ExternalOutputManager::stopRecording(const QString &id)
 		stop(id);
 		return;
 	}
+	o->recRecoverPending = false;
 	teardownRec(o, true);
 	releaseMixIfIdle(o);
 	emit outputStateChanged(id);
@@ -1693,8 +2003,8 @@ bool ExternalOutputManager::isRecording(const QString &id)
 	if (!o)
 		return false;
 	if (o->kind == "record")
-		return isActive(id);
-	return o->recOutput != nullptr;
+		return isActive(id) || o->mainRecoverPending;
+	return o->recOutput != nullptr || o->recRecoverPending;
 }
 
 QString ExternalOutputManager::recordingStatusText(const QString &id)
@@ -1708,7 +2018,18 @@ QString ExternalOutputManager::recordingStatusText(const QString &id)
 		return o->recError;
 	if (!obs_output_active(o->recOutput))
 		return "… Starting";
-	return QStringLiteral("● REC  %1 kbps  %2").arg(qRound(o->recKbps)).arg(QFileInfo(o->recPath).fileName());
+	QString s = QStringLiteral("● REC %1  %2 kbps  %3")
+			    .arg(QTime(0, 0).addMSecs((int)std::min<qint64>(
+							       QDateTime::currentMSecsSinceEpoch() - o->recStartMs, 86399000))
+					 .toString("HH:mm:ss"))
+			    .arg(qRound(o->recKbps))
+			    .arg(QFileInfo(o->recPath).fileName());
+	const QString w = o->diskWarning();
+	if (!w.isEmpty())
+		s += "  ⚠ " + w;
+	if (!o->recError.isEmpty())
+		s += "  (" + o->recError + ")";
+	return s;
 }
 
 void ExternalOutputManager::startMultiCorder()
@@ -1723,7 +2044,7 @@ void ExternalOutputManager::startMultiCorder()
 void ExternalOutputManager::stopMultiCorder()
 {
 	for (auto &o : m_outputs)
-		if (o->kind != "record" && o->recOutput)
+		if (o->kind != "record" && (o->recOutput || o->recRecoverPending))
 			stopRecording(o->id);
 }
 
@@ -1742,6 +2063,14 @@ void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 {
 	if (r.output && force && r.mayStop && obs_output_active(r.output))
 		obs_output_force_stop(r.output);
+	/* stopped before its first frame arrived: the file is a bare header that players call
+	 * damaged. Only then (no frame, a few KB) is it removed. */
+	if (r.output && !r.recordedPath.isEmpty() && !force && obs_output_get_total_frames(r.output) == 0) {
+		QFileInfo fi(r.recordedPath);
+		if (fi.isFile() && fi.size() < 16 * 1024 && QFile::remove(r.recordedPath))
+			obs_log(LOG_INFO, "Removed %s: the recording stopped before its first frame",
+				r.recordedPath.toUtf8().constData());
+	}
 	r.output = nullptr;
 	r.encoders.clear(); /* encoders before the mix and audio they read from */
 	r.service = nullptr;
@@ -1750,7 +2079,8 @@ void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 }
 
 void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service,
-				   bool graceful, std::shared_ptr<MixView> mix, bool stopIt, std::shared_ptr<InputAudioTap> tap)
+				   bool graceful, std::shared_ptr<MixView> mix, bool stopIt, std::shared_ptr<InputAudioTap> tap,
+				   const QString &recordedPath)
 {
 	if (!output) {
 		encoders.clear();
@@ -1763,6 +2093,7 @@ void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> en
 	r.service = service;
 	r.mix = std::move(mix);
 	r.tap = std::move(tap);
+	r.recordedPath = recordedPath;
 	output = nullptr;
 	qint64 now = QDateTime::currentMSecsSinceEpoch();
 	if (stopIt && obs_output_active(r.output)) {
@@ -1793,7 +2124,8 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 		enc.push_back(o->videoEncoder);
 	if (o->output && isSrtListener(o))
 		o->srtPortFreeAtMs = QDateTime::currentMSecsSinceEpoch() + 1500;
-	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap));
+	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap),
+	       o->kind == "record" ? o->recPath : QString());
 	o->audioTap.reset();
 	o->mixMinusOf = QString();
 	o->output = nullptr;
@@ -1808,7 +2140,8 @@ void ExternalOutputManager::teardownRec(ExternalOutput *o, bool graceful, bool s
 	std::vector<OBSEncoder> enc = o->recAudioEncoders;
 	if (o->recVideoEncoder)
 		enc.push_back(o->recVideoEncoder);
-	retire(o->recOutput, std::move(enc), nullptr, graceful, o->mix, stopIt);
+	retire(o->recOutput, std::move(enc), nullptr, graceful, o->mix, stopIt, nullptr,
+	       o->recOutput ? o->recPath : QString());
 	o->recOutput = nullptr;
 	o->recVideoEncoder = nullptr;
 	o->recAudioEncoders.clear();
@@ -1866,6 +2199,59 @@ void ExternalOutputManager::pollStats()
 		o->kbps = measureKbps(o->output, o->lastBytes, o->lastStatsMs, o->kbps, now);
 		o->recKbps = measureKbps(o->recOutput, o->recLastBytes, o->recLastStatsMs, o->recKbps, now);
 	}
+	watchRecordings(now);
+	/* free space where each recording goes, every 5 s while something records */
+	if (now - m_lastDiskCheckMs >= 5000) {
+		m_lastDiskCheckMs = now;
+		for (auto &o : m_outputs) {
+			const bool rec = (o->kind == "record" && o->output) || o->recOutput;
+			if (!rec || o->recPath.isEmpty() || o->recPath.contains("://")) {
+				o->recFreeBytes = -1;
+				continue;
+			}
+			QStorageInfo si(QFileInfo(o->recPath).absolutePath());
+			const qint64 before = o->recFreeBytes;
+			o->recFreeBytes = si.isValid() ? si.bytesAvailable() : -1;
+			const qint64 low = 5LL * 1024 * 1024 * 1024;
+			if (o->recFreeBytes >= 0 && o->recFreeBytes < low && (before < 0 || before >= low))
+				obs_log(LOG_WARNING, "Recording '%s': only %.1f GB free on the disk it records to",
+					o->name.toUtf8().constData(), (double)o->recFreeBytes / 1073741824.0);
+		}
+	}
+}
+
+/* OBS hands each recording to a separate muxer process. If that process dies (crash, killed by
+ * the system) or hangs, OBS doesn't notice: the recording looks fine and nothing reaches the disk.
+ * So: a file that hasn't grown for 10 s while OBS sent its recorder data meanwhile is a dead
+ * recording, and it carries on in a new file. */
+void ExternalOutputManager::watchRecordings(qint64 now)
+{
+	for (auto &u : m_outputs) {
+		ExternalOutput *o = u.get();
+		const bool isRec = o->kind != "record";
+		obs_output_t *out = isRec ? o->recOutput.Get() : (o->kind == "record" ? o->output.Get() : nullptr);
+		if (!out || !obs_output_active(out) || o->recPath.isEmpty() || o->recPath.contains("://")) {
+			o->recWatchFileSize = -1;
+			continue;
+		}
+		const qint64 size = QFileInfo(o->recPath).size();
+		const uint64_t sent = obs_output_get_total_bytes(out);
+		if (o->recWatchFileSize < 0 || size != o->recWatchFileSize) {
+			o->recWatchFileSize = size;
+			o->recWatchOutBytes = sent;
+			o->recWatchSinceMs = now;
+			continue;
+		}
+		if (now - o->recWatchSinceMs < 10000 || sent < o->recWatchOutBytes + 256 * 1024)
+			continue;
+		obs_log(LOG_WARNING,
+			"Recording of '%s': %s hasn't grown for %lld s although %llu KB were sent to it: its muxer "
+			"stopped working",
+			o->name.toUtf8().constData(), o->recPath.toUtf8().constData(),
+			(long long)((now - o->recWatchSinceMs) / 1000),
+			(unsigned long long)((sent - o->recWatchOutBytes) / 1024));
+		recoverRecording(o, isRec, "the file stopped growing (the recorder process quit)", true);
+	}
 }
 
 QString ExternalOutputManager::statusText(const QString &id)
@@ -1894,6 +2280,8 @@ QString ExternalOutputManager::statusText(const QString &id)
 	if (o->kind == "stream" && obs_output_get_total_bytes(o->output) == 0 &&
 	    QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).compare("whip", Qt::CaseInsensitive) == 0)
 		return "… Connecting (finding a network path to the other side)";
+	if (o->kind == "replay")
+		return QStringLiteral("● Keeping the last %1 s").arg(obs_data_get_int(o->settings, "max_time_sec"));
 	QString s = "● Live";
 	if (o->kind == "stream" || o->kind == "record") {
 		s += QStringLiteral("  %1 kbps").arg(qRound(o->kbps));
@@ -1901,6 +2289,17 @@ QString ExternalOutputManager::statusText(const QString &id)
 		int dropped = obs_output_get_frames_dropped(o->output);
 		if (total > 0)
 			s += QStringLiteral("  dropped %1 (%2%)").arg(dropped).arg(100.0 * dropped / total, 0, 'f', 1);
+	}
+	if (o->kind == "record") {
+		s = QStringLiteral("● REC %1  %2 kbps  %3")
+			    .arg(QTime(0, 0).addMSecs((int)std::min<qint64>(
+							       QDateTime::currentMSecsSinceEpoch() - o->recStartMs, 86399000))
+					 .toString("HH:mm:ss"))
+			    .arg(qRound(o->kbps))
+			    .arg(QFileInfo(o->recPath).fileName());
+		const QString w = o->diskWarning();
+		if (!w.isEmpty())
+			s += "  ⚠ " + w;
 	}
 	return s;
 }
@@ -1911,10 +2310,13 @@ void ExternalOutputManager::stop(const QString &id)
 	if (!o)
 		return;
 	o->srtStartPending = false;
+	o->mainRecoverPending = false;
 	ensureRecDefaults(o);
 	/* "record whenever this output runs" stops with it; a manually started recording keeps going */
-	if (obs_data_get_bool(o->rec(), "auto"))
+	if (obs_data_get_bool(o->rec(), "auto")) {
+		o->recRecoverPending = false;
 		teardownRec(o, true);
+	}
 	teardownMain(o, true);
 	releaseMixIfIdle(o);
 	emit outputStateChanged(id);

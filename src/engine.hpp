@@ -51,6 +51,8 @@ struct AudioLevels {
 	std::atomic<float> peakR{-100.0f};
 	std::atomic<float> magL{-100.0f};
 	std::atomic<float> magR{-100.0f};
+	std::atomic<uint64_t> lastNs{0}; /* when OBS last measured it (a source that stops sending
+					  * audio stops being measured: see OpenMixEngine's meter timer) */
 };
 
 struct Input {
@@ -317,6 +319,7 @@ private:
 	QStringList restoreInputs(obs_data_array_t *inputs, bool asNew, const QSet<QString> &onlyKeys);
 	void applyMainTransform(Input *in);
 	void refreshAudioBus();
+	void keepMediaPlace(const QString &key, int64_t at, bool paused, bool joined, qint64 t0, int tries);
 	void attachInputRuntime(Input *in);
 	void detachInputRuntime(Input *in);
 	void removeLayersReferencing(const QString &key);

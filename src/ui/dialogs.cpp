@@ -34,6 +34,11 @@
 #include <QFileDialog>
 #include <deque>
 #include <util/platform.h>
+#include "qr-code.hpp"
+#include "../replay.hpp"
+#include "../scoreboard.hpp"
+#include "../jingles.hpp"
+#include "jingle-pad.hpp"
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QDir>
@@ -195,6 +200,36 @@ static QComboBox *makeContainerCombo(QWidget *parent, QLineEdit *target)
 	return c;
 }
 
+
+/* "Number the files" plus a line showing the file the next recording writes */
+static QCheckBox *addFileNamingRows(QFormLayout *form, QWidget *page, QLineEdit *target, obs_data_t *s,
+				    QLineEdit *nameEdit)
+{
+	target->setPlaceholderText(QStringLiteral("empty = %1").arg(ExternalOutputManager::defaultRecordTarget()));
+	auto *number = new QCheckBox("Number the files: +1 after each recording (Heat 1, Heat 2, Heat 3…)", page);
+	number->setChecked(obs_data_get_bool(s, "number"));
+	number->setToolTip("The number at the end of the file name goes up by one after each recording, and the "
+			   "File box shows the next one. With no number in the name, \" 1\" is added. Numbers "
+			   "already used by a file in the folder are skipped.");
+	form->addRow("", number);
+	auto *next = new QLabel(page);
+	next->setWordWrap(true);
+	next->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	next->setStyleSheet("color:#9aa3ad;");
+	form->addRow("Next file", next);
+	auto update = [target, number, next, nameEdit]() {
+		OBSDataAutoRelease tmp = obs_data_create();
+		obs_data_set_string(tmp, "target", target->text().toUtf8().constData());
+		obs_data_set_bool(tmp, "number", number->isChecked());
+		next->setText(ExternalOutputManager::previewTarget(tmp, nameEdit ? nameEdit->text() : QString()));
+	};
+	QObject::connect(target, &QLineEdit::textChanged, next, update);
+	QObject::connect(number, &QCheckBox::toggled, next, update);
+	if (nameEdit)
+		QObject::connect(nameEdit, &QLineEdit::textChanged, next, update);
+	update();
+	return number;
+}
 
 /* ------------------------------------------------------------------ */
 /* AddInputDialog                                                     */
@@ -436,6 +471,123 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	});
 	int pCall = page(call);
 
+	/* phone camera: a phone as a wireless camera, through VDO.Ninja like a call */
+	auto *phone = new QWidget(this);
+	auto *pfl = new QFormLayout(phone);
+	auto *phoneHelp = new QLabel(
+		"Use a phone as a wireless camera. Tallyfox shows a QR code: scan it with the phone's camera app, "
+		"allow the camera, and the phone appears here as an input (its microphone too). Nothing to install; "
+		"works on iPhone (Safari) and Android (Chrome), over Wi-Fi or mobile data. Keep the phone's screen on "
+		"and the page open.",
+		phone);
+	phoneHelp->setWordWrap(true);
+	pfl->addRow(phoneHelp);
+	m_phoneName = new QLineEdit(phone);
+	m_phoneName->setPlaceholderText("e.g. Phone 1, Wide shot (shown on the phone)");
+	pfl->addRow("Camera name", m_phoneName);
+	m_phoneFront = new QCheckBox("Use the front (selfie) camera instead of the back one", phone);
+	pfl->addRow("", m_phoneFront);
+	m_phoneQuality = new QComboBox(phone);
+	m_phoneQuality->addItem("1080p (best picture, needs good Wi-Fi)", 0);
+	m_phoneQuality->addItem("720p (steadier on weak Wi-Fi or mobile data)", 1);
+	pfl->addRow("Quality", m_phoneQuality);
+	m_phonePassword = new QCheckBox("Protect with a password (in the QR code)", phone);
+	m_phonePassword->setChecked(true);
+	pfl->addRow("", m_phonePassword);
+	int pPhone = page(phone);
+
+	/* instant replay: a video input fed by its own replay buffer */
+	auto *rp = new QWidget(this);
+	auto *rpl = new QFormLayout(rp);
+	auto *rpHelp = new QLabel(
+		"Instant replay: Tallyfox keeps the last seconds of a picture in memory. Press Replay (button, "
+		"hotkey, web controller or Companion) and it shows the last few seconds again, in slow motion if "
+		"you like, then goes back to the shot that was on air. Each replay is also saved as a file in "
+		"Movies/Tallyfox Replays.",
+		rp);
+	rpHelp->setWordWrap(true);
+	rpl->addRow(rpHelp);
+	m_replayFeed = new QComboBox(rp);
+	m_replayFeed->addItem("Program", "program");
+	m_replayFeed->addItem("Program (clean, no overlays)", "clean");
+	for (int i = 0; i < ENGINE->inputCount(); i++)
+		if (Input *in = ENGINE->inputAt(i))
+			m_replayFeed->addItem(QStringLiteral("Input %1: %2").arg(i + 1).arg(in->title),
+					      "input:" + in->key);
+	rpl->addRow("Picture to keep", m_replayFeed);
+	m_replayBuffer = new QSpinBox(rp);
+	m_replayBuffer->setRange(5, 600);
+	m_replayBuffer->setValue(30);
+	m_replayBuffer->setSuffix(" s");
+	m_replayBuffer->setToolTip("How far back it can go. Kept in memory: 30 s of 1080p is about 60 MB.");
+	rpl->addRow("Keep the last", m_replayBuffer);
+	m_replayLength = new QSpinBox(rp);
+	m_replayLength->setRange(1, 600);
+	m_replayLength->setValue(8);
+	m_replayLength->setSuffix(" s");
+	rpl->addRow("A replay shows the last", m_replayLength);
+	m_replaySpeed = new QComboBox(rp);
+	for (int v : {100, 75, 50, 33, 25})
+		m_replaySpeed->addItem(v == 100 ? QStringLiteral("Real time (100%)") : QStringLiteral("Slow motion %1%").arg(v), v);
+	m_replaySpeed->setCurrentIndex(2);
+	rpl->addRow("Speed", m_replaySpeed);
+	m_replayAir = new QCheckBox("Put it on air by itself", rp);
+	m_replayAir->setChecked(true);
+	rpl->addRow("", m_replayAir);
+	m_replayBack = new QCheckBox("Go back to the previous shot when it ends", rp);
+	m_replayBack->setChecked(true);
+	rpl->addRow("", m_replayBack);
+	m_replayPage = page(rp);
+
+	/* scoreboard: a designed title with scores, period and game clock */
+	auto *sb = new QWidget(this);
+	auto *sbl = new QFormLayout(sb);
+	auto *sbHelp = new QLabel(
+		"A scoreboard title: team names, scores, period and a game clock. Change it from the input's "
+		"right-click menu, the web controller (Replay & more tab), Companion or hotkeys (ScoreAdd, "
+		"NextPeriod, StartCountdown...). Its look can be changed in the title designer.",
+		sb);
+	sbHelp->setWordWrap(true);
+	sbl->addRow(sbHelp);
+	m_sbHome = new QLineEdit("HOME", sb);
+	sbl->addRow("Home team", m_sbHome);
+	m_sbAway = new QLineEdit("AWAY", sb);
+	sbl->addRow("Away team", m_sbAway);
+	m_sbClock = new QSpinBox(sb);
+	m_sbClock->setRange(0, 120);
+	m_sbClock->setValue(20);
+	m_sbClock->setSuffix(" min");
+	m_sbClock->setSpecialValueText("No clock");
+	sbl->addRow("Game clock", m_sbClock);
+	m_sbPeriod = new QLineEdit("1st", sb);
+	m_sbPeriod->setPlaceholderText("1st, Q1, Half 1…");
+	sbl->addRow("Period", m_sbPeriod);
+	m_scorePage = page(sb);
+
+	/* jingle pad: stings and sound effects on 16 pads */
+	auto *jp = new QWidget(this);
+	auto *jpl = new QFormLayout(jp);
+	auto *jpHelp = new QLabel(
+		"A jingle pad: 16 pads for stings, sound effects and short videos. Press a pad (in its window, the "
+		"web controller, Companion or a hotkey) and it plays through this input's fader in the mixer, "
+		"whether or not its picture is on air. Optional: fill the pads from a folder now.",
+		jp);
+	jpHelp->setWordWrap(true);
+	jpl->addRow(jpHelp);
+	m_jingleFolder = new QLineEdit(jp);
+	m_jingleFolder->setPlaceholderText("a folder of sounds (optional)");
+	auto *jb = new QPushButton("Browse…", jp);
+	connect(jb, &QPushButton::clicked, this, [this]() {
+		const QString d = QFileDialog::getExistingDirectory(this, "Jingles folder", m_jingleFolder->text());
+		if (!d.isEmpty())
+			m_jingleFolder->setText(d);
+	});
+	auto *jrow = new QHBoxLayout();
+	jrow->addWidget(m_jingleFolder, 1);
+	jrow->addWidget(jb);
+	jpl->addRow("Fill from", jrow);
+	m_jinglePage = page(jp);
+
 	/* other */
 	auto *other = new QWidget(this);
 	auto *ol = new QFormLayout(other);
@@ -467,6 +619,10 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Stream / SRT", {"ffmpeg_source"}, pStream},
 		{"Web Browser", {"browser_source"}, pWeb},
 		{"Call (remote guest)", {"browser_source"}, pCall},
+		{"Phone camera (QR code)", {"browser_source"}, pPhone},
+		{"Instant replay", {"ffmpeg_source"}, m_replayPage},
+		{"Scoreboard", {TALLYFOX_TITLE_SOURCE_ID}, m_scorePage},
+		{"Jingle pad", {"ffmpeg_source"}, m_jinglePage},
 		{"Title (designer)", {TALLYFOX_TITLE_SOURCE_ID}, m_gtPage},
 		{"Title / Text",
 		 {"text_ft2_source_v2", "text_gdiplus_v3", "text_gdiplus_v2", "text_gdiplus", "text_ft2_source"},
@@ -656,9 +812,65 @@ void AddInputDialog::accept()
 		return;
 	}
 
+	if (c.page == m_jinglePage) {
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = QStringLiteral("Jingles");
+		const QString folder = m_jingleFolder->text().trimmed();
+		const QString key = Jingles::create(title, folder.isEmpty() ? QStringList() : QStringList{folder});
+		if (key.isEmpty()) {
+			QMessageBox::warning(this, "Add Input", "Could not create the jingle pad.");
+			return;
+		}
+		QDialog::accept();
+		JinglePad::openWindow(key, parentWidget());
+		return;
+	}
+	if (c.page == m_scorePage) {
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = QStringLiteral("Scoreboard");
+		if (Scoreboard::create(title, m_sbHome->text().trimmed(), m_sbAway->text().trimmed(), m_sbClock->value(),
+				       m_sbPeriod->text().trimmed())
+			    .isEmpty()) {
+			QMessageBox::warning(this, "Add Input", "Could not create the scoreboard.");
+			return;
+		}
+		QDialog::accept();
+		return;
+	}
+	if (c.page == m_replayPage) {
+		Replay::Options o;
+		o.feed = m_replayFeed->currentData().toString();
+		o.bufferSec = m_replayBuffer->value();
+		o.lengthSec = m_replayLength->value();
+		o.speed = m_replaySpeed->currentData().toInt();
+		o.toAir = m_replayAir->isChecked();
+		o.back = m_replayBack->isChecked();
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = QStringLiteral("Replay");
+		if (Replay::create(title, o).isEmpty()) {
+			QMessageBox::warning(this, "Add Input", "Could not create the replay.");
+			return;
+		}
+		QDialog::accept();
+		return;
+	}
+
 	const bool isCall = c.page == m_pages->indexOf(m_callGuest->parentWidget());
+	const bool isPhone = c.page == m_pages->indexOf(m_phoneName->parentWidget());
 	Calls::Info callInfo;
-	if (isCall) {
+	if (isPhone) {
+		callInfo.id = Calls::newToken(10);
+		callInfo.kind = "phone";
+		callInfo.guestName = m_phoneName->text().trimmed();
+		callInfo.frontCamera = m_phoneFront->isChecked();
+		callInfo.quality = m_phoneQuality->currentData().toInt();
+		if (m_phonePassword->isChecked())
+			callInfo.password = Calls::newToken(8);
+		Calls::applySourceSettings(s, callInfo);
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = callInfo.guestName.isEmpty() ? QStringLiteral("Phone camera") : callInfo.guestName;
+		openProps = false;
+	} else if (isCall) {
 		callInfo.id = Calls::newToken(10);
 		callInfo.returnToken = Calls::newToken(16);
 		callInfo.guestName = m_callGuest->text().trimmed();
@@ -718,6 +930,13 @@ void AddInputDialog::accept()
 		return;
 	}
 	Input *in = ENGINE->inputByKey(key);
+	if (isPhone && in) {
+		QDialog::accept();
+		auto *dlg = new PhoneCameraDialog(key, parentWidget());
+		dlg->setAttribute(Qt::WA_DeleteOnClose);
+		dlg->show();
+		return;
+	}
 	if (isCall && in) {
 		/* the guest is only heard on Master (and wherever the user routes them later) */
 		ENGINE->setAudioAlwaysOn(key, true);
@@ -1162,6 +1381,99 @@ void InputSettingsDialog::swapLayers(int a, int b)
 	put(b, la);
 	m_loading = false;
 	selectLayer(b);
+}
+
+/* ------------------------------------------------------------------ */
+/* PhoneCameraDialog                                                  */
+
+PhoneCameraDialog::PhoneCameraDialog(const QString &inputKey, QWidget *parent) : QDialog(parent), m_key(inputKey)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	setWindowTitle(QStringLiteral("Phone camera - %1").arg(in ? in->title : inputKey));
+	auto *root = new QVBoxLayout(this);
+	auto *how = new QLabel("<b>Scan with the phone's camera app</b>, open the link and allow the camera. "
+			       "The picture appears on this input in a few seconds.",
+			       this);
+	how->setWordWrap(true);
+	root->addWidget(how);
+	m_qr = new QLabel(this);
+	m_qr->setAlignment(Qt::AlignCenter);
+	m_qr->setMinimumSize(360, 360);
+	root->addWidget(m_qr, 1);
+	auto *row = new QHBoxLayout();
+	m_link = new QLineEdit(this);
+	m_link->setReadOnly(true);
+	auto *copy = new QPushButton("Copy link", this);
+	connect(copy, &QPushButton::clicked, this, [this]() { QGuiApplication::clipboard()->setText(m_link->text()); });
+	row->addWidget(m_link, 1);
+	row->addWidget(copy);
+	root->addLayout(row);
+
+	auto *opts = new QHBoxLayout();
+	auto *front = new QCheckBox("Front (selfie) camera", this);
+	auto *quality = new QComboBox(this);
+	quality->addItem("1080p", 0);
+	quality->addItem("720p", 1);
+	const Calls::Info c0 = Calls::info(in);
+	front->setChecked(c0.frontCamera);
+	quality->setCurrentIndex(c0.quality == 0 ? 0 : 1);
+	opts->addWidget(front);
+	opts->addWidget(new QLabel("Quality", this));
+	opts->addWidget(quality);
+	opts->addStretch(1);
+	auto *reconnect = new QPushButton("Reconnect", this);
+	reconnect->setToolTip("Reload the picture on this computer (if it froze or the phone reloaded)");
+	opts->addWidget(reconnect);
+	auto *newLink = new QPushButton("New link", this);
+	newLink->setToolTip("A new QR code and link; the old one stops working");
+	opts->addWidget(newLink);
+	root->addLayout(opts);
+	auto *tips = new QLabel("Tips: put the phone on a tripod in landscape, plug it in, and turn off auto-lock "
+				"(or keep tapping the screen now and then). A change below needs the phone to "
+				"scan the new code.",
+				this);
+	tips->setWordWrap(true);
+	tips->setStyleSheet("color:#9aa3ad;");
+	root->addWidget(tips);
+
+	/* a changed camera / quality / id: new settings on the source, a new code */
+	auto change = [this](std::function<void(Calls::Info &)> f) {
+		Input *i = ENGINE->inputByKey(m_key);
+		if (!i)
+			return;
+		Calls::Info c = Calls::info(i);
+		f(c);
+		OBSDataAutoRelease s = obs_source_get_settings(i->source);
+		Calls::applySourceSettings(s, c);
+		obs_source_update(i->source, s);
+		rebuild();
+	};
+	connect(front, &QCheckBox::toggled, this, [change](bool on) { change([on](Calls::Info &c) { c.frontCamera = on; }); });
+	connect(quality, &QComboBox::currentIndexChanged, this, [change, quality]() {
+		const int q = quality->currentData().toInt();
+		change([q](Calls::Info &c) { c.quality = q; });
+	});
+	connect(newLink, &QPushButton::clicked, this, [change]() {
+		change([](Calls::Info &c) {
+			c.id = Calls::newToken(10);
+			if (!c.password.isEmpty())
+				c.password = Calls::newToken(8);
+		});
+	});
+	connect(reconnect, &QPushButton::clicked, this, [this]() { Calls::reconnect(m_key); });
+	rebuild();
+	resize(560, 620);
+}
+
+void PhoneCameraDialog::rebuild()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	const QString url = Calls::guestInviteUrl(Calls::info(in));
+	m_link->setText(url);
+	const QImage img = QrCode::image(url, 8);
+	m_qr->setPixmap(QPixmap::fromImage(img).scaled(420, 420, Qt::KeepAspectRatio, Qt::FastTransformation));
 }
 
 /* ------------------------------------------------------------------ */
@@ -2068,11 +2380,14 @@ void OutputEditDialog::buildRecordTab(QTabWidget *tabs, obs_data_t *s)
 		m_target->setText(t + "." + m_container->currentData().toString());
 	});
 	form->addRow("Container", m_container);
+	m_number = addFileNamingRows(form, page, m_target, s, m_name);
 	m_muxer = new QLineEdit(settingStr(s, "muxer_settings"), page);
 	m_muxer->setPlaceholderText("optional FFmpeg muxer options, e.g. movflags=frag_keyframe+empty_moov");
 	form->addRow("Muxer options", m_muxer);
-	auto *hint = new QLabel("{name} {date} {time} are filled in each time the recording starts, so every take "
-				"gets its own file. MKV survives a crash or power loss; use OBS's File > Remux "
+	auto *hint = new QLabel("{name} {date} {time} are filled in each time the recording starts (the time on a "
+				"24-hour clock), so every take gets its own file. Leave it empty for \"output name - "
+				"date - time\" in your Movies folder, or give just a folder. A file that exists is never "
+				"recorded over. MKV survives a crash or power loss; use OBS's File > Remux "
 				"Recordings to make MP4 afterwards.",
 				page);
 	hint->setWordWrap(true);
@@ -2378,6 +2693,7 @@ void OutputEditDialog::buildRecordingTab(QTabWidget *tabs, ExternalOutput *o)
 	form->addRow("File", trow);
 	m_recContainer = makeContainerCombo(page, m_recTarget);
 	form->addRow("Container", m_recContainer);
+	m_recNumber = addFileNamingRows(form, page, m_recTarget, r, m_name);
 	m_recMuxer = new QLineEdit(settingStr(r, "muxer_settings"), page);
 	m_recMuxer->setPlaceholderText("optional FFmpeg muxer options");
 	form->addRow("Muxer options", m_recMuxer);
@@ -2499,6 +2815,7 @@ void OutputEditDialog::accept()
 	}
 	if (m_container) {
 		obs_data_set_string(s, "target", m_target->text().toUtf8().constData());
+		obs_data_set_bool(s, "number", m_number && m_number->isChecked());
 		obs_data_set_string(s, "muxer_settings", m_muxer->text().trimmed().toUtf8().constData());
 	}
 	if (m_enc)
@@ -2531,6 +2848,7 @@ void OutputEditDialog::accept()
 		obs_data_set_bool(r, "auto", m_recAuto->isChecked());
 		obs_data_set_bool(r, "shared", m_recShared && m_recShared->isChecked());
 		obs_data_set_string(r, "target", m_recTarget->text().toUtf8().constData());
+		obs_data_set_bool(r, "number", m_recNumber && m_recNumber->isChecked());
 		obs_data_set_string(r, "muxer_settings", m_recMuxer->text().trimmed().toUtf8().constData());
 		uint32_t m = busChecksMask(m_recBusChecks);
 		obs_data_set_int(r, "audio_buses", m ? m : 1);

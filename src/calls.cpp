@@ -18,6 +18,9 @@ static const char *kPass = "openmix_call_password";
 static const char *kReturn = "openmix_call_return";
 static const char *kReturnOutput = "openmix_call_return_output";
 static const char *kGuest = "openmix_call_guest";
+static const char *kKind = "openmix_call_kind";
+static const char *kFront = "openmix_phone_front";
+static const char *kQuality = "openmix_phone_quality";
 
 static QString enc(const QString &v)
 {
@@ -32,6 +35,14 @@ bool isCall(const Input *in)
 	return *obs_data_get_string(s, kId) != '\0';
 }
 
+bool isPhone(const Input *in)
+{
+	if (!in || !in->source)
+		return false;
+	OBSDataAutoRelease s = obs_source_get_settings(in->source);
+	return strcmp(obs_data_get_string(s, kKind), "phone") == 0;
+}
+
 Info info(const Input *in)
 {
 	Info c;
@@ -43,6 +54,9 @@ Info info(const Input *in)
 	c.returnToken = QString::fromUtf8(obs_data_get_string(s, kReturn));
 	c.returnOutput = QString::fromUtf8(obs_data_get_string(s, kReturnOutput));
 	c.guestName = QString::fromUtf8(obs_data_get_string(s, kGuest));
+	c.kind = QString::fromUtf8(obs_data_get_string(s, kKind));
+	c.frontCamera = obs_data_get_bool(s, kFront);
+	c.quality = (int)obs_data_get_int(s, kQuality);
 	return c;
 }
 
@@ -60,6 +74,8 @@ QString hostViewUrl(const Info &c)
 {
 	/* what OBS shows: just the guest, full frame, no VDO.Ninja controls, best audio */
 	QString u = "https://vdo.ninja/?view=" + enc(c.id) + "&cleanoutput&proaudio";
+	if (c.kind == "phone")
+		u += "&videobitrate=" + QString::number(c.quality == 0 ? 8000 : 4000); /* a camera: ask for quality */
 	if (!c.password.isEmpty())
 		u += "&password=" + enc(c.password);
 	return u;
@@ -70,6 +86,16 @@ QString guestInviteUrl(const Info &c)
 	/* &whip: this same page also receives Tallyfox's return feed and plays it full size;
 	 * &minipreview keeps the guest's own camera as a small picture in the corner */
 	QString u = "https://vdo.ninja/?push=" + enc(c.id) + "&webcam&proaudio&autostart";
+	if (c.kind == "phone") {
+		/* a camera, not a guest: the back camera (or the selfie one), 1080p or 720p */
+		u += c.frontCamera ? "&facing=user" : "&facing=environment";
+		u += c.quality == 0 ? "&quality=0" : "&quality=1";
+		if (!c.guestName.isEmpty())
+			u += "&label=" + enc(c.guestName);
+		if (!c.password.isEmpty())
+			u += "&password=" + enc(c.password);
+		return u;
+	}
 	if (!c.returnToken.isEmpty())
 		u += "&whip=" + enc(c.returnToken) + "&minipreview";
 	if (!c.guestName.isEmpty())
@@ -119,6 +145,9 @@ void applySourceSettings(obs_data_t *s, const Info &c)
 	obs_data_set_string(s, kReturn, c.returnToken.toUtf8().constData());
 	obs_data_set_string(s, kReturnOutput, c.returnOutput.toUtf8().constData());
 	obs_data_set_string(s, kGuest, c.guestName.toUtf8().constData());
+	obs_data_set_string(s, kKind, c.kind.toUtf8().constData());
+	obs_data_set_bool(s, kFront, c.frontCamera);
+	obs_data_set_int(s, kQuality, c.quality);
 }
 
 QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, bool start, bool mixMinus)
@@ -127,6 +156,8 @@ QString createReturnFeed(const QString &inputKey, const QString &feed, int bus, 
 	if (!in)
 		return QString();
 	Info c = info(in);
+	if (c.kind == "phone")
+		return QString(); /* a camera has no return feed */
 	ExternalOutputManager *om = ExternalOutputManager::instance();
 	if (!c.returnOutput.isEmpty() && om->byId(c.returnOutput))
 		return c.returnOutput;
@@ -211,7 +242,7 @@ void hangUp(const QString &inputKey)
 
 void ensureReturnToken(Input *in)
 {
-	if (!isCall(in))
+	if (!isCall(in) || isPhone(in))
 		return;
 	OBSDataAutoRelease s = obs_source_get_settings(in->source);
 	if (*obs_data_get_string(s, kReturn) != '\0')

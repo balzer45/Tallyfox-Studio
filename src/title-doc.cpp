@@ -246,7 +246,7 @@ TitleDoc TitleDoc::preset(const QString &name, int w, int h)
 		sub.delayMs = 300;
 		d.elements = {bg, t, sub};
 	} else if (name == "Scoreboard") {
-		auto bg = box("Board", R(60, 50, 760, 90), QColor(15, 20, 30, 230), S(8));
+		auto bg = box("Board", R(60, 50, 850, 90), QColor(15, 20, 30, 230), S(8));
 		auto t1 = text("Team1", R(80, 55, 230, 80), "HOME", S(44), true);
 		auto s1 = text("Score1", R(310, 55, 80, 80), "0", S(54), true, 1);
 		s1.fill = QColor(255, 140, 0);
@@ -263,7 +263,9 @@ TitleDoc TitleDoc::preset(const QString &name, int w, int h)
 		clk.size = S(40);
 		clk.align = 1;
 		clk.countdownSec = 20 * 60;
-		d.elements = {bg, t1, s1, s2, t2, clk};
+		auto per = text("Period", R(815, 55, 85, 80), "1st", S(34), true, 1);
+		per.color = QColor(255, 200, 120);
+		d.elements = {bg, t1, s1, s2, t2, clk, per};
 	} else if (name == "Ticker") {
 		auto bg = box("Band", R(0, 1000, 1920, 80), QColor(15, 20, 30, 235));
 		bg.animIn = "slide-up";

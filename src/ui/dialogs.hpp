@@ -61,6 +61,25 @@ private:
 	QComboBox *m_callReturnFeed = nullptr;
 	QComboBox *m_callBus = nullptr;
 	QCheckBox *m_callMixMinus = nullptr;
+	/* phone camera */
+	QLineEdit *m_phoneName = nullptr;
+	QCheckBox *m_phonePassword = nullptr;
+	QCheckBox *m_phoneFront = nullptr;
+	QComboBox *m_phoneQuality = nullptr;
+	int m_replayPage = -1;
+	QComboBox *m_replayFeed = nullptr;
+	QSpinBox *m_replayBuffer = nullptr;
+	QSpinBox *m_replayLength = nullptr;
+	QComboBox *m_replaySpeed = nullptr;
+	QCheckBox *m_replayAir = nullptr;
+	QCheckBox *m_replayBack = nullptr;
+	int m_scorePage = -1;
+	QLineEdit *m_sbHome = nullptr;
+	QLineEdit *m_sbAway = nullptr;
+	QSpinBox *m_sbClock = nullptr;
+	QLineEdit *m_sbPeriod = nullptr;
+	int m_jinglePage = -1;
+	QLineEdit *m_jingleFolder = nullptr;
 	/* list page */
 	QListWidget *m_listFiles = nullptr;
 	QString m_listFolder;
@@ -126,6 +145,19 @@ private:
 	QComboBox *m_feed;
 	QComboBox *m_bus;
 	QCheckBox *m_mixMinus = nullptr;
+};
+
+/* A phone used as a camera: a QR code to scan, and the link */
+class PhoneCameraDialog : public QDialog {
+	Q_OBJECT
+public:
+	PhoneCameraDialog(const QString &inputKey, QWidget *parent = nullptr);
+
+private:
+	void rebuild();
+	QString m_key;
+	QLabel *m_qr;
+	QLineEdit *m_link;
 };
 
 /* Custom picture-in-picture box for an overlay channel */
@@ -220,6 +252,7 @@ private:
 	QSpinBox *m_ffBitrate = nullptr;
 	QComboBox *m_container = nullptr;
 	QLineEdit *m_muxer = nullptr;
+	QCheckBox *m_number = nullptr;
 	/* stream destination */
 	QComboBox *m_protocol = nullptr;
 	QLineEdit *m_server = nullptr;
@@ -250,6 +283,7 @@ private:
 	QLineEdit *m_recTarget = nullptr;
 	QComboBox *m_recContainer = nullptr;
 	QLineEdit *m_recMuxer = nullptr;
+	QCheckBox *m_recNumber = nullptr;
 	std::vector<QCheckBox *> m_recBusChecks;
 	EncodingPanel *m_recEnc = nullptr;
 };

@@ -66,6 +66,22 @@ void OpenMixEngine::destroyInstance()
 
 OpenMixEngine::OpenMixEngine()
 {
+	/* an always-on (AFV off) clip joins the audio feed only while it plays: see refreshAudioBus */
+	connect(this, &OpenMixEngine::mediaStarted, this, [this]() { refreshAudioBus(); });
+	connect(this, &OpenMixEngine::mediaEnded, this, [this]() { refreshAudioBus(); });
+	/* a source that stops sending audio (a clip that ended, a stopped jingle) is no longer
+	 * measured, so its meter would freeze at its last level: drop it to silence instead */
+	auto *meterTimer = new QTimer(this);
+	meterTimer->setInterval(250);
+	connect(meterTimer, &QTimer::timeout, this, [this]() {
+		const uint64_t now = os_gettime_ns();
+		for (const auto &in : m_inputs) {
+			AudioLevels *lv = in->levels.get();
+			if (lv && lv->peakL.load() > -100.0f && now - lv->lastNs.load() > 400000000ULL)
+				lv->peakL = lv->peakR = lv->magL = lv->magR = -100.0f;
+		}
+	});
+	meterTimer->start();
 	m_transitions[0].type = "fade_transition";
 	m_transitions[0].durationMs = 500;
 	m_transitions[1].type = "swipe_transition";
@@ -564,6 +580,7 @@ static void volmeterCallback(void *param, const float magnitude[MAX_AUDIO_CHANNE
 	lv->peakR = peak[1];
 	lv->magL = magnitude[0];
 	lv->magR = magnitude[1];
+	lv->lastNs = os_gettime_ns();
 }
 
 static void mediaEndedSignal(void *data, calldata_t *cd)
@@ -1592,6 +1609,60 @@ void OpenMixEngine::fadeToBlack(int durationMs)
 /* ------------------------------------------------------------------ */
 /* audio                                                              */
 
+/* A clip set to "restart when activated" (OBS's default, and every List) starts playing as soon
+ * as anything puts it on air, and stops when it leaves. The audio feed of always-on inputs is on
+ * air, so turning AFV off started a stopped clip (a commercial set rolled by itself). Such a clip
+ * joins the feed only while it is playing or paused, and keeps its place when it joins or leaves. */
+static bool restartsOnActivate(obs_source_t *src)
+{
+	if (!src || strcmp(obs_source_get_unversioned_id(src), "ffmpeg_source") != 0)
+		return false;
+	OBSDataAutoRelease s = obs_source_get_settings(src);
+	return obs_data_get_bool(s, "restart_on_activate");
+}
+
+static bool isRolling(obs_source_t *src)
+{
+	const obs_media_state st = obs_source_media_get_state(src);
+	return st == OBS_MEDIA_STATE_PLAYING || st == OBS_MEDIA_STATE_PAUSED;
+}
+
+static QHash<QString, qint64> g_userStoppedAt; /* Stop pressed: don't bring a clip back */
+
+/* OBS restarts (joining) or stops (leaving) the clip on its own threads, a moment later: watch for
+ * it for up to 1.5 s and put the clip back at its place (playing on, or paused). */
+void OpenMixEngine::keepMediaPlace(const QString &key, int64_t at, bool paused, bool joined, qint64 t0, int tries)
+{
+	QTimer::singleShot(100, this, [this, key, at, paused, joined, t0, tries]() {
+		Input *p = inputByKey(key);
+		if (!p || g_userStoppedAt.value(key) >= t0)
+			return;
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		const int64_t resumeAt = at + (paused ? 0 : now - t0);
+		const int64_t cur = obs_source_media_get_time(p->source);
+		const bool rolling = isRolling(p->source);
+		bool done = false;
+		if (joined && rolling && cur + 400 < resumeAt) {
+			obs_source_media_set_time(p->source, resumeAt); /* restarted on joining */
+			if (paused)
+				obs_source_media_play_pause(p->source, true);
+			done = true;
+		} else if (!joined && !rolling) {
+			obs_source_media_restart(p->source); /* stopped on leaving: carry on off air */
+			QTimer::singleShot(120, this, [this, key, resumeAt, paused]() {
+				if (Input *q = inputByKey(key)) {
+					obs_source_media_set_time(q->source, resumeAt + 120);
+					if (paused)
+						obs_source_media_play_pause(q->source, true);
+				}
+			});
+			done = true;
+		}
+		if (!done && tries < 15)
+			keepMediaPlace(key, at, paused, joined, t0, tries + 1);
+	});
+}
+
 void OpenMixEngine::refreshAudioBus()
 {
 	/* Always-On inputs are heard through the bus unless they are already
@@ -1600,11 +1671,31 @@ void OpenMixEngine::refreshAudioBus()
 		if (!in->busItem)
 			continue;
 		bool live = (in->key == m_programKey) || (in->overlayAudio && isOnOverlay(in->key));
-		bool want = in->audioAlwaysOn && !live;
-		if (obs_sceneitem_visible(in->busItem) != want)
-			obs_sceneitem_set_visible(in->busItem, want);
+		const bool visible = obs_sceneitem_visible(in->busItem);
+		if (!visible && !in->audioAlwaysOn) { /* the usual case: no settings to read */
+			if (in->sends)
+				setSendItemsVisible(m_audioBus, in.get(), false);
+			continue;
+		}
+		const bool restarts = restartsOnActivate(in->source);
+		const bool rolling = restarts && isRolling(in->source);
+		bool want = in->audioAlwaysOn && !live && (!restarts || rolling);
+		if (visible == want) {
+			if (in->sends)
+				setSendItemsVisible(m_audioBus, in.get(), want);
+			continue;
+		}
+		/* a rolling clip that joins or leaves the feed: OBS restarts it on joining and stops it on
+		 * leaving (when nothing else has it on air). Put it back where it was. */
+		const bool wasActive = obs_source_active(in->source);
+		const int64_t at = rolling ? obs_source_media_get_time(in->source) : 0;
+		const bool paused = rolling && obs_source_media_get_state(in->source) == OBS_MEDIA_STATE_PAUSED;
+		obs_sceneitem_set_visible(in->busItem, want);
 		if (in->sends)
 			setSendItemsVisible(m_audioBus, in.get(), want);
+		if (!rolling || (want && wasActive) || at < 500)
+			continue;
+		keepMediaPlace(in->key, at, paused, want, QDateTime::currentMSecsSinceEpoch(), 0);
 	}
 }
 
@@ -1852,8 +1943,11 @@ void OpenMixEngine::mediaRestart(const QString &key)
 
 void OpenMixEngine::mediaStop(const QString &key)
 {
-	if (Input *in = inputByKey(key))
+	if (Input *in = inputByKey(key)) {
+		g_userStoppedAt[key] = QDateTime::currentMSecsSinceEpoch();
 		obs_source_media_stop(in->source);
+		QTimer::singleShot(100, this, [this]() { refreshAudioBus(); });
+	}
 }
 
 void OpenMixEngine::mediaSetLoop(const QString &key, bool loop)

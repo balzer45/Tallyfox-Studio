@@ -25,6 +25,8 @@
 #include "functions.hpp"
 #include "outputs.hpp"
 #include "calls.hpp"
+#include "replay.hpp"
+#include "jingles.hpp"
 #include "triggers.hpp"
 #include "shortcuts.hpp"
 #include "api-server.hpp"
@@ -338,6 +340,8 @@ bool obs_module_load(void)
 	(void)FUNCTIONS;
 	API_SERVER;
 	Calls::startWatchdog();
+	Replay::init();
+	Jingles::init();
 
 	g_autosave = new QTimer();
 	g_autosave->setSingleShot(true);
