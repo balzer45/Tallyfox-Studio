@@ -18,6 +18,8 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QScrollBar>
+#include <QHash>
+#include <QResizeEvent>
 #include <QStatusBar>
 #include <QApplication>
 #include "monitor-window.hpp"
@@ -30,6 +32,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QIcon>
 #include <QPixmap>
 #include "../functions.hpp"
+#include "text-scale.hpp"
 #include "../outputs.hpp"
 #include "../shortcuts.hpp"
 #include "../triggers.hpp"
@@ -84,6 +87,8 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "../mix-source.hpp"
 #include "../audio-tools.hpp"
 #include "../title-source.hpp"
+
+static QString containerCss(double k); /* kStyle's text sizes times k, for tiles and strips */
 
 static const char *kStyle = R"CSS(
 QMainWindow, QWidget#omRoot { background: #1e2024; }
@@ -154,6 +159,16 @@ QTabWidget::pane { border: 1px solid #33373e; } QTabBar::tab { background: #2a2d
 QGroupBox { border: 1px solid #3b4048; border-radius: 4px; margin-top: 14px; padding-top: 6px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; color: #9aa1ab; }
 QStatusBar { background: #2a2d33; }
 )CSS";
+
+static QString containerCss(double k)
+{
+	static QHash<int, QString> cache;
+	const int key = (int)std::lround(k * 100);
+	auto it = cache.find(key);
+	if (it == cache.end())
+		it = cache.insert(key, TextScale::extractScaled(QString::fromUtf8(kStyle), k));
+	return *it;
+}
 
 static void setProp(QWidget *w, const char *name, const QVariant &v)
 {
@@ -523,6 +538,8 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 {
 	setObjectName("tile");
 	setFixedWidth(220);
+	/* its text follows the tile's size, not the window's */
+	TextScale::setContainerScale(this, 1.0, containerCss(1.0));
 	auto *v = new QVBoxLayout(this);
 	v->setContentsMargins(2, 2, 2, 2);
 	v->setSpacing(2);
@@ -624,6 +641,14 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	refresh();
 }
 
+void InputTile::setTileScale(double k)
+{
+	if (std::abs(TextScale::scaleOf(this) - k) < 0.001)
+		return;
+	setFixedWidth((int)std::lround(220 * k));
+	TextScale::setContainerScale(this, k, containerCss(k));
+}
+
 void InputTile::setCollapsed(bool collapsed)
 {
 	if (m_display->isVisible() == !collapsed)
@@ -637,6 +662,8 @@ void InputTile::setCollapsed(bool collapsed)
 	updateGeometry();
 	if (parentWidget() && parentWidget()->layout())
 		parentWidget()->layout()->invalidate();
+	if (auto *w = qobject_cast<OpenMixWindow *>(window()))
+		QTimer::singleShot(0, w, [w]() { w->layoutTiles(); });
 }
 
 void InputTile::refresh()
@@ -963,6 +990,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 {
 	setObjectName("strip");
 	setFixedWidth(74);
+	TextScale::setContainerScale(this, 1.0, containerCss(1.0) + TextScale::faderCss(22));
 	auto *v = new QVBoxLayout(this);
 	v->setContentsMargins(4, 4, 4, 4);
 	v->setSpacing(3);
@@ -978,6 +1006,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_meter->setToolTip("Level after the fader (peak), with the dB scale. The number under it is the "
 			    "highest peak of the last 2 seconds; CLIP means it reached 0 dBFS.");
 	m_fader = new QSlider(Qt::Vertical, this);
+	m_fader->setObjectName("fader");
 	m_fader->setRange(0, 100);
 	h->addWidget(m_meter);
 	h->addWidget(m_fader);
@@ -1145,6 +1174,11 @@ void MixerStrip::setStripWidth(int w)
 	if (width() == w && minimumWidth() == w)
 		return;
 	setFixedWidth(w);
+	/* wider strip: bigger text and a bigger fader cap */
+	const double k = std::floor(std::clamp(w / 90.0, 1.0, 1.6) * 10.0 + 0.001) / 10.0;
+	const int handle = std::clamp((int)std::lround(w * 0.3), 18, 52);
+	TextScale::setContainerScale(this, k,
+				     containerCss(k) + TextScale::faderCss(handle));
 	/* narrow: shorter labels, only the peak readout, slimmer bus buttons */
 	const bool compact = w < 70;
 	m_compact = compact; /* tick() sets the auto gain text */
@@ -1451,8 +1485,12 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	};
 	connect(ENGINE, &OpenMixEngine::stateLoaded, this, showProject);
 	showProject();
-	setStyleSheet(kStyle);
+	setWindowScale(1.0);
 	resize(1600, 960);
+	m_scaleTimer = new QTimer(this);
+	m_scaleTimer->setSingleShot(true);
+	m_scaleTimer->setInterval(150);
+	connect(m_scaleTimer, &QTimer::timeout, this, &OpenMixWindow::applyWindowScale);
 
 	auto *root = new QWidget(this);
 	root->setObjectName("omRoot");
@@ -1606,6 +1644,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	m_inputGrid = nullptr;
 	m_inputContainer->setLayout(flow);
 	m_inputScroll->setWidget(m_inputContainer);
+	m_inputScroll->installEventFilter(this);
 
 	auto *mixerScroll = new QScrollArea(split);
 	mixerScroll->setWidgetResizable(true);
@@ -1637,6 +1676,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		mh->setSpacing(2);
 		mh->addWidget(m_masterMeter, 1);
 		m_busFader[0] = new QSlider(Qt::Vertical, master);
+		m_busFader[0]->setObjectName("fader");
 		mh->addWidget(m_busFader[0]);
 		mv->addLayout(mh, 1);
 		m_busMute[0] = new QPushButton("M", master);
@@ -1676,6 +1716,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			mf->setSpacing(1);
 			mf->addWidget(m_busMeters[b]);
 			m_busFader[b] = new QSlider(Qt::Vertical, buses);
+			m_busFader[b]->setObjectName("fader");
 			mf->addWidget(m_busFader[b]);
 			col->addLayout(mf, 1);
 			m_busMute[b] = new QPushButton("M", buses);
@@ -2472,6 +2513,7 @@ void OpenMixWindow::rebuildInputs()
 		}
 	}
 	layoutMixerStrips();
+	layoutTiles();
 	refreshTally();
 }
 
@@ -2836,10 +2878,85 @@ void OpenMixWindow::showFunctionReference()
 
 static constexpr int kStripMin = 56, kStripMax = 170;
 
+void OpenMixWindow::resizeEvent(QResizeEvent *ev)
+{
+	QMainWindow::resizeEvent(ev);
+	if (m_scaleTimer)
+		m_scaleTimer->start();
+}
+
+/* the main window's text grows once it is bigger than about 1440 x 860 (up to 1.6x) */
+void OpenMixWindow::applyWindowScale()
+{
+	const QSize sz = size();
+	double s = std::min(sz.width() / 1440.0, sz.height() / 860.0);
+	s = std::floor(std::clamp(s, 1.0, 1.6) * 10.0 + 0.001) / 10.0;
+	if (std::abs(s - m_scale) < 0.001)
+		return;
+	/* never let bigger text make the window grow: step back until it fits */
+	for (;;) {
+		setWindowScale(s);
+		if (s <= 1.0)
+			break;
+		const QSize m = minimumSizeHint();
+		if (m.width() <= sz.width() && m.height() <= sz.height())
+			break;
+		s = std::round((s - 0.1) * 10.0) / 10.0;
+	}
+	if (size() != sz && !(windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen)))
+		resize(sz);
+}
+
+void OpenMixWindow::setWindowScale(double s)
+{
+	if (std::abs(s - m_scale) < 0.001)
+		return;
+	m_scale = s;
+	TextScale::setContainerScale(this, s,
+				     TextScale::scaleCss(QString::fromUtf8(kStyle), s) +
+					     TextScale::faderCss((int)std::lround(16 * s)));
+	layoutMixerStrips();
+}
+
+/* tiles grow (text and all) while every input still fits in the input area, up to 2x */
+void OpenMixWindow::layoutTiles()
+{
+	if (!m_inputScroll || m_tiles.isEmpty())
+		return;
+	const int frame = 2 * m_inputScroll->frameWidth();
+	const int W = m_inputScroll->width() - frame - m_inputScroll->verticalScrollBar()->sizeHint().width() - 8;
+	const int H = m_inputScroll->height() - frame - 8;
+	constexpr int gap = 6;
+	QVector<double> unitH; /* each tile's height at scale 1 */
+	for (auto *t : m_tiles)
+		unitH.append(t->sizeHint().height() / std::max(0.1, TextScale::scaleOf(t)));
+	double best = 1.0;
+	for (int step = 20; step > 10; step--) {
+		const double k = step / 10.0;
+		const int w = (int)std::lround(220 * k);
+		const int cols = std::max(1, (W + gap) / (w + gap));
+		double total = 0;
+		for (int i = 0; i < unitH.size(); i += cols) {
+			double row = 0;
+			for (int j = i; j < std::min(i + cols, (int)unitH.size()); j++)
+				row = std::max(row, unitH[j] * k);
+			total += row + gap;
+		}
+		if (total - gap <= H) {
+			best = k;
+			break;
+		}
+	}
+	for (auto *t : m_tiles)
+		t->setTileScale(best);
+}
+
 bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 {
 	if (m_mixerScroll && obj == m_mixerScroll->viewport() && ev->type() == QEvent::Resize)
 		layoutMixerStrips();
+	else if (obj == m_inputScroll && ev->type() == QEvent::Resize)
+		layoutTiles();
 	return QMainWindow::eventFilter(obj, ev);
 }
 
@@ -2850,7 +2967,10 @@ void OpenMixWindow::layoutMixerStrips()
 	if (!m_mixerScroll || m_strips.isEmpty())
 		return;
 	const int spacing = m_mixerLayout->spacing();
-	int avail = m_mixerScroll->viewport()->width() - 8; /* container margins */
+	/* from the scroll area's own width (as if its scroll bar showed), so taller strips
+	 * bringing up the scroll bar can't change the width they get */
+	int avail = m_mixerScroll->width() - 2 * m_mixerScroll->frameWidth() -
+		    m_mixerScroll->verticalScrollBar()->sizeHint().width() - 8; /* container margins */
 	for (int i = 0; i < m_mixerLayout->count(); i++) {
 		QWidget *w = m_mixerLayout->itemAt(i)->widget();
 		if (w && !w->isHidden() && !qobject_cast<MixerStrip *>(w))

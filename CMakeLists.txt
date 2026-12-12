@@ -138,6 +138,7 @@ target_sources(
     src/ui/obs-display.cpp
     src/ui/obs-display.hpp
     src/ui/main-window.cpp
+    src/ui/text-scale.cpp
     src/ui/screen-cover.cpp
     src/ui/click-guard.cpp
     src/ui/click-guard.hpp

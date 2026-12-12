@@ -29,6 +29,7 @@
 #include "shortcuts.hpp"
 #include "api-server.hpp"
 #include "settings.hpp"
+#include "ui/text-scale.hpp"
 #include "ui/main-window.hpp"
 #include "ndi-setup.hpp"
 #include <QApplication>
@@ -75,6 +76,7 @@ static void showWindow()
 	if (!ENGINE->isInitialized())
 		ENGINE->initialize();
 	if (!g_window) {
+		TextScale::install(); /* Tallyfox's windows: text grows when there's room */
 		/* top-level window (no parent) so it gets its own taskbar/dock entry */
 		g_window = new OpenMixWindow(nullptr);
 		const QByteArray &geo = OpenMixSettings::get().windowGeometry;
@@ -232,6 +234,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 			OpenMixSettings::get().save();
 			delete g_window;
 		}
+		TextScale::uninstall();
 		API_SERVER->stop();
 		Calls::stopWatchdog();
 		OUTPUTS->shutdown();

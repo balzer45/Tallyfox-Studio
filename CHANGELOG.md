@@ -3,6 +3,18 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.17.0
+
+- **Text grows when there's room, everywhere.** The main window's text and buttons grow once
+  the window is bigger than about 1440 × 860, up to 1.6×. Smaller windows look as before.
+- **Bigger input tiles.** Input tiles, thumbnail and text, grow to fill the input area while
+  every input still fits (up to 2×), so each input is easy to read from a distance. Minimizing
+  tiles makes room for the others to grow.
+- **Bigger faders.** Mixer faders have a proper fader cap that grows with the strip, and strip
+  text grows as strips widen.
+- Tallyfox's dialogs and windows (Settings, input settings, the monitor windows and others) grow
+  their text when you make them bigger than they opened.
+
 ## 0.16.2
 
 - Mixer strips now grow up to 170 px wide (was 110), so a few inputs fill a wide mixer.

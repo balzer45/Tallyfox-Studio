@@ -101,6 +101,7 @@ public:
 	void refreshTally();
 	void refreshMedia();
 	void setCollapsed(bool collapsed); /* hide the thumbnail; remembered per input */
+	void setTileScale(double k);       /* bigger tile and text when the input area has room */
 
 signals:
 	void settingsRequested(const QString &key, int page = 0);
@@ -190,9 +191,11 @@ public:
 	void refreshTransitions();
 	void refreshStatus();
 	void openProjector(const QString &feed, int screen);
+	void layoutTiles(); /* tiles grow to fill the input area */
 
 protected:
 	bool eventFilter(QObject *obj, QEvent *ev) override;
+	void resizeEvent(class QResizeEvent *ev) override;
 
 public:
 
@@ -267,6 +270,11 @@ private:
 	/* bus columns show only for buses in use; strips share the mixer's width */
 	void refreshBusColumns();
 	void layoutMixerStrips();
+	/* text grows with the window; tiles grow to fill the input area */
+	void applyWindowScale();
+	void setWindowScale(double s);
+	double m_scale = 0.0;
+	class QTimer *m_scaleTimer = nullptr;
 	QScrollArea *m_mixerScroll = nullptr;
 	QFrame *m_busFrame = nullptr;
 	QWidget *m_busCol[kAudioBuses] = {};
