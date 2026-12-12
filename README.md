@@ -156,6 +156,20 @@ system allows: outputs pick the hardware encoder that is there (VideoToolbox on 
 Mac, NVIDIA NVENC, Intel Quick Sync or AMD on Windows/Linux, otherwise x264); "pause previews on a covered screen"
 is unavailable on Wayland; NDI and Blackmagic need their vendors' drivers on each system.
 
+### Linux: Wayland and X11
+
+The Ubuntu / Debian package and the Arch / CachyOS package both work on **Wayland**
+(GNOME, KDE Plasma, Hyprland, Sway…) as well as on X11, with the same features: Tallyfox
+draws its pictures straight into Wayland surfaces, as OBS does, and HDMI / display outputs
+and monitor walls go full screen on the screen you pick. Under Wayland:
+
+* run OBS as a Wayland program (the default in current OBS packages). Running it under
+  XWayland (`QT_QPA_PLATFORM=xcb`) also works, as plain X11;
+* "Pause previews on a covered screen" is greyed out: Wayland doesn't let programs see
+  other programs' windows;
+* OBS's global hotkeys only work while an OBS / Tallyfox window has the focus: Wayland
+  doesn't give programs keys pressed elsewhere. For Stream Deck or Companion use the API.
+
 ### On a Mac with Apple Silicon (M1–M4, Pro / Max)
 
 The macOS download is a **universal** plugin: it runs natively on Apple Silicon (no

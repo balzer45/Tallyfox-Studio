@@ -254,6 +254,25 @@ void init()
 		return;
 	done = true;
 	QObject::connect(OUTPUTS, &ExternalOutputManager::replaySaved, ENGINE, onSaved);
+	/* a Replay input that is removed takes its replay buffer with it */
+	QObject::connect(
+		ENGINE, &OpenMixEngine::inputAboutToBeRemoved, ENGINE,
+		[](const QString &key, bool keepSource) {
+			Input *in = ENGINE->inputByKey(key);
+			if (keepSource || !isReplay(in))
+				return;
+			const QString id = bufferOutput(in);
+			if (OUTPUTS->byId(id)) {
+				if (OUTPUTS->isActive(id))
+					OUTPUTS->stop(id);
+				OUTPUTS->remove(id);
+			}
+			g_pending.remove(id);
+			g_returnTo.remove(key);
+			g_status.remove(key);
+			g_lastStartMs.remove(key);
+		},
+		Qt::DirectConnection);
 	/* a replay that ends on air goes back to the shot it interrupted */
 	QObject::connect(ENGINE, &OpenMixEngine::mediaEnded, ENGINE, [](const QString &key) {
 		Input *in = ENGINE->inputByKey(key);

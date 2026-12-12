@@ -34,7 +34,22 @@
 #include <cstring>
 #endif
 #include <QGuiApplication>
+#include <QWindow>
+#ifdef OPENMIX_HAVE_WAYLAND
+#include <qpa/qplatformnativeinterface.h>
+#endif
 #include "displays-covered.hpp"
+
+/* Linux under Wayland: child windows are subsurfaces, which the compositor neither clips to
+ * their parent nor lets a program place outside it the way X11 does */
+static bool onWayland()
+{
+#if defined(_WIN32) || defined(__APPLE__)
+	return false;
+#else
+	return obs_get_nix_platform() == OBS_NIX_PLATFORM_WAYLAND;
+#endif
+}
 
 static bool toGsWindow(QWidget *w, gs_window &gw)
 {
@@ -50,10 +65,14 @@ static bool toGsWindow(QWidget *w, gs_window &gw)
 		gw.id = (uint32_t)w->winId();
 		gw.display = obs_get_nix_platform_display();
 		return true;
-#ifdef ENABLE_WAYLAND
-	case OBS_NIX_PLATFORM_WAYLAND:
-		gw.display = (void *)w->windowHandle();
+#ifdef OPENMIX_HAVE_WAYLAND
+	case OBS_NIX_PLATFORM_WAYLAND: {
+		/* OBS wants the window's wl_surface (as OBS's own previews do) */
+		QPlatformNativeInterface *native = QGuiApplication::platformNativeInterface();
+		QWindow *win = w->windowHandle();
+		gw.display = native && win ? native->nativeResourceForWindow("surface", win) : nullptr;
 		return gw.display != nullptr;
+	}
 #endif
 	default:
 		return false;
@@ -251,6 +270,10 @@ private:
 #endif
 		for (OMDisplay *d : m_displays) {
 			obs_display_t *disp = d->m_display.load();
+			if (!disp && onWayland() && d->isVisible()) {
+				d->createDisplay(); /* its surface may have arrived without an event */
+				disp = d->m_display.load();
+			}
 			if (!disp)
 				continue;
 			if (d->m_role == OMDisplay::Role::Output) {
@@ -371,9 +394,21 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 		sw = ovi.base_width;
 		sh = ovi.base_height;
 	}
-	double scale = std::min((double)cx / sw, (double)cy / sh);
+	if (self->m_parked.load())
+		return; /* out of sight (Wayland): its one pixel stays the background colour */
+	/* Wayland, partly scrolled out: the surface is only the part that can be seen, so lay the
+	 * picture out for the whole widget and shift it by where that part starts */
+	uint32_t fcx = cx, fcy = cy;
+	int ox = 0, oy = 0;
+	if (const int fw = self->m_fullW.load(); fw > 0) {
+		fcx = (uint32_t)fw;
+		fcy = (uint32_t)self->m_fullH.load();
+		ox = self->m_offX.load();
+		oy = self->m_offY.load();
+	}
+	double scale = std::min((double)fcx / sw, (double)fcy / sh);
 	int w = (int)(sw * scale), h = (int)(sh * scale);
-	int x = ((int)cx - w) / 2, y = ((int)cy - h) / 2;
+	int x = ((int)fcx - w) / 2 - ox, y = ((int)fcy - h) / 2 - oy;
 
 	gs_viewport_push();
 	gs_projection_push();
@@ -413,9 +448,12 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 
 void OMDisplay::createDisplay()
 {
-	if (m_display.load() || !isVisible() || !windowHandle() || !windowHandle()->isExposed())
+	/* Wayland: a child surface that has never shown a frame gets no frame callbacks, so Qt
+	 * calls it "not exposed" and would wait forever: make the display as soon as the surface
+	 * exists (as OBS's own previews do) */
+	if (m_display.load() || !isVisible() || !windowHandle() || (!windowHandle()->isExposed() && !onWayland()))
 		return;
-	QSize size = this->size() * devicePixelRatioF();
+	QSize size = surfaceSize() * devicePixelRatioF();
 	gs_init_data info = {};
 	info.cx = (uint32_t)size.width();
 	info.cy = (uint32_t)size.height();
@@ -428,6 +466,24 @@ void OMDisplay::createDisplay()
 		return;
 	m_display = display;
 	obs_display_add_draw_callback(display, draw, this);
+#if !defined(_WIN32) && !defined(__APPLE__)
+	/* Linux: a hidden window loses its surface (Wayland) - let go of the display first, as
+	 * OBS's own previews do, and make a new one when it shows again */
+	if (!m_visibleHooked) {
+		m_visibleHooked = true;
+		connect(windowHandle(), &QWindow::visibleChanged, this, [this](bool visible) {
+			if (!visible)
+				destroyDisplay();
+			else
+				createDisplay();
+		});
+	}
+#endif
+}
+
+QSize OMDisplay::surfaceSize() const
+{
+	return m_partial.isValid() ? m_partial.size() : size();
 }
 
 void OMDisplay::destroyDisplay()
@@ -475,7 +531,7 @@ void OMDisplay::resizeEvent(QResizeEvent *e)
 void OMDisplay::applySize()
 {
 	if (obs_display_t *display = m_display.load()) {
-		QSize size = this->size() * devicePixelRatioF();
+		QSize size = surfaceSize() * devicePixelRatioF();
 		obs_display_resize(display, (uint32_t)size.width(), (uint32_t)size.height());
 		obs_display_set_enabled(display, true); /* redraw at the new size right away */
 	}
@@ -577,6 +633,31 @@ void OMDisplay::syncNativeGeometry()
 			break;
 	}
 	QRect want(mapTo(np, QPoint(0, 0)), size());
+	if (onWayland()) {
+		/* subsurfaces aren't clipped by their parent (and showing or hiding this window would
+		 * show or hide the widget): cut one that is partly scrolled out down to the part that
+		 * can be seen, and shrink one that is out of sight to a single background pixel in the
+		 * window's corner */
+		const bool parked = vis.isEmpty();
+		m_parked = parked;
+		const QRect part = parked ? QRect(0, 0, 1, 1) : vis == rect() ? QRect() : vis;
+		if (part != m_partial) {
+			m_partial = part;
+			const qreal dpr = devicePixelRatioF();
+			m_offX = part.isValid() ? (int)(part.x() * dpr) : 0;
+			m_offY = part.isValid() ? (int)(part.y() * dpr) : 0;
+			m_fullH = part.isValid() ? (int)(height() * dpr) : 0;
+			m_fullW = part.isValid() ? (int)(width() * dpr) : 0; /* last: draw() reads it first */
+			applySize();
+		}
+		if (parked)
+			want = QRect(0, 0, 1, 1);
+		else if (part.isValid())
+			want = QRect(mapTo(np, part.topLeft()), part.size());
+		if (win->geometry() != want)
+			win->setGeometry(want);
+		return;
+	}
 	if (vis.isEmpty()) /* scrolled out of sight: park it outside its native parent */
 		want.moveTo(-want.width() - 1000, -want.height() - 1000);
 	if (win->geometry() != want)

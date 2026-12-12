@@ -46,6 +46,16 @@ if(OS_LINUX)
     target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE PkgConfig::OPENMIX_XCB)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE OPENMIX_HAVE_XCB)
   endif()
+  # Wayland: OBS draws into a window's wl_surface, which only Qt's native interface (a private
+  # Qt header, as in OBS itself) hands out. Ubuntu: qt6-base-private-dev; Arch: part of qt6-base.
+  find_package(Qt6 QUIET COMPONENTS GuiPrivate)
+  if(TARGET Qt6::GuiPrivate)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::GuiPrivate)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ENABLE_WAYLAND OPENMIX_HAVE_WAYLAND)
+    message(STATUS "Tallyfox: Wayland support on")
+  else()
+    message(WARNING "Tallyfox: Qt6 GuiPrivate not found - no pictures under Wayland (install qt6-base-private-dev)")
+  endif()
 endif()
 
 if(APPLE)

@@ -77,4 +77,10 @@ private:
 	bool m_resizePending = false;
 	void applySize();
 	uint32_t m_bg = 0x26282d; /* around the picture; the picture area itself is black */
+	/* Wayland: the visible part of a partly scrolled-out display (its surface is cut to it) */
+	QRect m_partial;
+	QSize surfaceSize() const;
+	std::atomic<int> m_fullW{0}, m_fullH{0}, m_offX{0}, m_offY{0}; /* device pixels, for draw() */
+	bool m_visibleHooked = false;
+	std::atomic<bool> m_parked{false};
 };

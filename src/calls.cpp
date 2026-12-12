@@ -4,9 +4,11 @@
 #include "calls.hpp"
 #include "engine.hpp"
 #include "outputs.hpp"
+#include "plugin-support.h"
 
 #include <obs.hpp>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QTimer>
 #include <cstring>
 #include <QUrl>
@@ -297,6 +299,52 @@ QString returnStatus(const QString &inputKey)
 	return s;
 }
 
+/* a call or phone input is being removed: end the call now (the page could otherwise keep
+ * its connection for as long as anything still holds the source) and remove its return feed,
+ * which would otherwise keep streaming the show (and its private mix-minus) to the old link */
+static void endCallOf(const QString &inputKey, bool keepSource)
+{
+	Input *in = ENGINE->inputByKey(inputKey);
+	if (!isCall(in) || keepSource)
+		return; /* keepSource: the source (and with it the call) moves to another input */
+	const Info c = info(in);
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	if (!c.returnOutput.isEmpty() && om->byId(c.returnOutput)) {
+		if (om->isActive(c.returnOutput))
+			om->stop(c.returnOutput);
+		om->remove(c.returnOutput);
+		obs_log(LOG_INFO, "Call '%s' removed: its return feed is removed too", in->title.toUtf8().constData());
+	}
+	OBSDataAutoRelease s = obs_data_create();
+	obs_data_set_string(s, "url", "about:blank");
+	obs_source_update(in->source, s);
+}
+
+/* return feeds whose call input is gone (removed before Tallyfox cleaned them up) */
+static void removeOrphanReturnFeeds()
+{
+	ExternalOutputManager *om = ExternalOutputManager::instance();
+	QSet<QString> used;
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (isCall(in))
+			used.insert(info(in).returnOutput);
+	}
+	QStringList orphans;
+	for (int i = 0; i < om->count(); i++) {
+		ExternalOutput *o = om->at(i);
+		if (o && obs_data_get_bool(o->settings, "call_return") && !used.contains(o->id))
+			orphans << o->id;
+	}
+	for (const QString &id : orphans) {
+		if (ExternalOutput *o = om->byId(id))
+			obs_log(LOG_INFO, "Removing '%s': its call input no longer exists", o->name.toUtf8().constData());
+		if (om->isActive(id))
+			om->stop(id);
+		om->remove(id);
+	}
+}
+
 static QTimer *g_watchdog = nullptr;
 
 void startWatchdog()
@@ -305,9 +353,13 @@ void startWatchdog()
 		return;
 	g_watchdog = new QTimer();
 	g_watchdog->setInterval(4000);
+	QObject::connect(ENGINE, &OpenMixEngine::inputAboutToBeRemoved, ENGINE, endCallOf, Qt::DirectConnection);
 	QObject::connect(g_watchdog, &QTimer::timeout, []() {
 		if (!ENGINE->isInitialized())
 			return;
+		static int ticks = 0;
+		if (++ticks == 3) /* once, a few seconds after the project has loaded */
+			removeOrphanReturnFeeds();
 		ExternalOutputManager *om = ExternalOutputManager::instance();
 		for (int i = 0; i < ENGINE->inputCount(); i++) {
 			Input *in = ENGINE->inputAt(i);

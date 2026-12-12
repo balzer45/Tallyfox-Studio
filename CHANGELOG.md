@@ -3,6 +3,25 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.20.0
+
+- **Wayland on Linux (Ubuntu and Arch / CachyOS).** Every picture in Tallyfox (Preview,
+  Output, input tiles, multiview, monitor walls, HDMI / display outputs) now shows under
+  Wayland. Before, they stayed black or empty because the Wayland drawing path was not
+  built in. Full-screen outputs and monitor walls go to the screen you pick, and input
+  tiles that are partly scrolled out of view are cut off properly instead of drawing over
+  the rest of the window.
+- **Removing a call or phone input ends the call and cleans up.** The guest's or phone's
+  connection is closed straight away, and the call's return feed output (and its private
+  mix-minus) is removed with it, instead of being left in the outputs list still streaming
+  to the old link. Return feeds left behind by calls removed in earlier versions are
+  removed when the project opens. Replacing an input's source with a call keeps the call
+  and its return feed.
+- Removing an Instant replay input removes its replay buffer too.
+- New: `AddInput` with `Call|<guest name>` makes a call (with a Program return feed and
+  mix-minus), for Companion and scripts.
+- Web controller: the small level bars on the Switcher cards fade out instead of jumping.
+
 ## 0.19.0
 
 - **Recording file names.** With no name given, a file is called "output name - date - time"

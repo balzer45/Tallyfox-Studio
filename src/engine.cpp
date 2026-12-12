@@ -828,6 +828,10 @@ void OpenMixEngine::removeInput(const QString &key, bool keepSource)
 	int idx = indexOf(key);
 	if (idx < 0)
 		return;
+	emit inputAboutToBeRemoved(key, keepSource);
+	idx = indexOf(key); /* a handler could have changed the list */
+	if (idx < 0)
+		return;
 
 	if (m_programKey == key)
 		cutDirect(QString());

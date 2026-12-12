@@ -441,7 +441,7 @@ void FunctionRegistry::registerAll()
 	});
 	add("AddInput", I,
 	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
-	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>', 'Phone|<name>', 'Replay|<Program, Clean or input>|<title>', 'Scoreboard|<home>|<away>|<clock minutes>|<title>', 'Jingles|<folder or files>' "
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>', 'Phone|<name>', 'Call|<guest>', 'Replay|<Program, Clean or input>|<title>', 'Scoreboard|<home>|<away>|<clock minutes>|<title>', 'Jingles|<folder or files>' "
 	    "or 'File|<file or folder>' (the kind is recognised from the file)",
 	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
@@ -461,6 +461,23 @@ void FunctionRegistry::registerAll()
 				    key = PLAYLISTS->createList(arg.isEmpty() ? QStringLiteral("List") : arg, {});
 			    return key.isEmpty() ? FunctionResult::fail("Could not create the list")
 						 : FunctionResult::success(key);
+		    }
+		    if (kind == "call") {
+			    /* Call|<guest name>: a remote guest with a return feed (Program, mix-minus) */
+			    Calls::Info ci;
+			    ci.id = Calls::newToken(10);
+			    ci.returnToken = Calls::newToken(16);
+			    ci.password = Calls::newToken(8);
+			    ci.guestName = p.mid(1).join('|').trimmed();
+			    OBSDataAutoRelease st = obs_data_create();
+			    Calls::applySourceSettings(st, ci);
+			    const QString key = ENGINE->createInput(
+				    "browser_source", ci.guestName.isEmpty() ? QStringLiteral("Call") : "Call - " + ci.guestName, st);
+			    if (key.isEmpty())
+				    return FunctionResult::fail("Could not create the call");
+			    ENGINE->setAudioAlwaysOn(key, true);
+			    Calls::createReturnFeed(key, "program", 1, true, true);
+			    return FunctionResult::success(key);
 		    }
 		    if (kind == "phone" || kind == "phonecamera") {
 			    /* Phone|<name>: a phone as a wireless camera (scan its QR code in the web controller

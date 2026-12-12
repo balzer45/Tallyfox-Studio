@@ -2,6 +2,8 @@
 #include <QScreen>
 #include <QVariant>
 #include <QWidget>
+#include <QWindow>
+#include <QGuiApplication>
 
 #ifdef __APPLE__
 #include <objc/message.h>
@@ -49,6 +51,16 @@ void ScreenCover::cover(QWidget *w, QScreen *screen)
 	w->setGeometry(screen->geometry()); /* again: the level change may have moved it below the menu bar */
 	w->raise();
 #else
+	/* Wayland ignores where a program puts its windows: a full-screen window goes to the
+	 * screen its QWindow is on, and only when it is (re)shown */
+	w->winId(); /* make sure it has a QWindow */
+	QWindow *win = w->windowHandle();
+	if (win && win->screen() != screen) {
+		const bool moveShown = w->isVisible() && QGuiApplication::platformName().startsWith("wayland");
+		if (moveShown)
+			w->hide();
+		win->setScreen(screen);
+	}
 	w->setGeometry(screen->geometry());
 	w->showFullScreen();
 #endif

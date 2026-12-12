@@ -204,6 +204,8 @@ void init()
 		return;
 	done = true;
 	/* the pads light while a clip plays: tell the screens when it ends */
+	QObject::connect(ENGINE, &OpenMixEngine::inputAboutToBeRemoved, ENGINE,
+			 [](const QString &key, bool) { g_playing.remove(key); });
 	QObject::connect(ENGINE, &OpenMixEngine::mediaEnded, ENGINE, [](const QString &key) {
 		if (g_playing.remove(key))
 			emit ENGINE->inputUpdated(key);

@@ -289,6 +289,9 @@ public:
 
 signals:
 	void inputsChanged();
+	/* just before an input is removed (still there): anything it owns (a call's return feed,
+	 * a replay buffer) is cleaned up here. keepSource: its source lives on in another input */
+	void inputAboutToBeRemoved(const QString &key, bool keepSource);
 	void inputDuplicated(const QString &fromKey, const QString &newKey);
 	void inputSourceReplaced(const QString &key);
 	void inputUpdated(const QString &key);
