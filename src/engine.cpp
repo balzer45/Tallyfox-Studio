@@ -324,6 +324,9 @@ void OpenMixEngine::rebuildOverlaySource(int ch)
 	o.type = QString::fromUtf8(obs_source_get_unversioned_id(tr));
 	Input *in = inputByKey(o.inputKey);
 	obs_transition_set(tr, in ? in->sceneSource() : obs_scene_get_source(m_empty));
+	/* a new transition starts at full volume: the channel carries its input's audio only
+	 * if the input allows it (changing the effect, or opening a project, rebuilds it) */
+	obs_source_set_volume(tr, in && in->overlayAudio ? 1.0f : 0.0f);
 
 	if (o.item) {
 		int order = obs_sceneitem_get_order_position(o.item);

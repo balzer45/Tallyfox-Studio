@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.24.1
+
+- **Fixed: an overlay's audio could be heard even when the input is set not to send its
+  audio through overlay channels.** Changing an overlay channel's effect (or its duration
+  from the web controller), or opening a project, rebuilt that channel at full volume. The
+  input on it was then heard in Program, the recording and the stream until it was taken
+  out and put back in. The channel now always follows the input's overlay audio setting.
+
 ## 0.24.0
 
 - **Record is its own setting now, not an output.** Right-click Record to choose the picture
