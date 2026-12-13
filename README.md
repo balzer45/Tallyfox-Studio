@@ -138,7 +138,7 @@ overlay 2 → wait 600 ms → set the lower third to 'Now live: input {program}'
 ## Installing
 
 Download the file for your system from the repository's **Releases** page (right-hand
-side of the GitHub page). Every build needs **OBS Studio 31 or newer**. For NDI, also
+side of the GitHub page). Every build needs **OBS Studio 31 or newer** (free download: https://obsproject.com/download). For NDI, also
 install **DistroAV** (https://github.com/DistroAV/DistroAV) and the NDI Runtime it asks
 for; for SDI/HDMI cards, **Blackmagic Desktop Video**. Start OBS afterwards: the
 Tallyfox window opens automatically and is also under **Tools → Tallyfox Studio**.
@@ -151,6 +151,31 @@ Tallyfox window opens automatically and is also under **Tools → Tallyfox Studi
 | **Ubuntu 24.04** (and Debian-based) | `…-x86_64-linux-gnu.deb` | `sudo apt install ./tallyfox-studio-*.deb`. Needs the `obs-studio` package from the OBS PPA (`sudo add-apt-repository ppa:obsproject/obs-studio`), not the Flatpak or Snap. |
 | **Arch / CachyOS** | `…-1-x86_64.pkg.tar.zst` | `sudo pacman -U tallyfox-studio-*.pkg.tar.zst`. Needs the `obs-studio` package (`sudo pacman -S obs-studio`), not the Flatpak. |
 | **Arch / CachyOS, no root** | `…-arch-x86_64.tar.xz` | Extract it and run `./install.sh`: it copies the plugin into `~/.local/share/obs-studio/plugins/` (OBS 33 and newer) and `~/.config/obs-studio/plugins/` (OBS 31 and 32). |
+
+### Windows install, step by step
+
+1. Download `tallyfox-studio-<version>-windows-x64-setup.exe` from the Releases page. If the
+   browser says the file "isn't commonly downloaded", choose **Keep**.
+2. Double-click it. Because the installer is not signed, Windows may show a blue
+   **"Windows protected your PC"** box: click **More info**, then **Run anyway**. Then click
+   **Yes** when Windows asks whether to let the app make changes.
+3. Click **Next**, then **Install**:
+
+   <img src="docs/windows-install/01-welcome.png" width="420" alt="Welcome page"> <img src="docs/windows-install/02-ready.png" width="420" alt="Ready to install page">
+
+4. If OBS is still open, the installer asks you to close it. Close OBS (**File → Exit**),
+   then click **Retry**:
+
+   <img src="docs/windows-install/03-close-obs.png" width="420" alt="OBS Studio is open, close it then click Retry">
+
+5. Click **Finish**. Leave **Start OBS Studio now** ticked and the Tallyfox Studio window
+   opens with OBS:
+
+   <img src="docs/windows-install/04-finished.png" width="420" alt="Tallyfox Studio is installed">
+
+If OBS Studio is not installed (or is older than 31), the installer says so first: install
+it from https://obsproject.com/download and run the installer again. To remove Tallyfox
+Studio, use **Settings → Apps → Installed apps → Tallyfox Studio → Uninstall**.
 
 **OBS 33's new plugin folders:** OBS 33 moved third-party plugins to new folders and marks
 plugins in the old ones as "Legacy"; a later OBS stops loading the old folders. Every
