@@ -53,6 +53,7 @@ function Package {
         ErrorAction = 'SilentlyContinue'
         Path = @(
             "${ProjectRoot}/release/${ProductName}-*-windows-*.zip"
+            "${ProjectRoot}/release/${ProductName}-*-windows-*.exe"
         )
     }
 
@@ -66,6 +67,35 @@ function Package {
         Verbose = ($Env:CI -ne $null)
     }
     Compress-Archive -Force @CompressArgs
+    Log-Group
+
+    # The setup .exe installs the same files into C:\ProgramData\obs-studio\plugins
+    Log-Group "Building ${ProductName} installer..."
+    $Iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+    $IsccCandidates = @(
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+    )
+    if ( ! $Iscc ) {
+        $Iscc = $IsccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
+    if ( ! $Iscc ) {
+        choco install innosetup -y --no-progress
+        if ( $LASTEXITCODE -ne 0 ) { throw "Could not install Inno Setup" }
+        $Iscc = $IsccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
+    if ( ! $Iscc ) { throw "Inno Setup (ISCC.exe) not found" }
+
+    $IsccArgs = @(
+        "/Qp"
+        "/DAppVersion=${ProductVersion}"
+        "/DSourceDir=${ProjectRoot}\release\${Configuration}"
+        "/DOutputDir=${ProjectRoot}\release"
+        "/DOutputName=${OutputName}-setup"
+        "${ProjectRoot}\packaging\windows\${ProductName}.iss"
+    )
+    & $Iscc @IsccArgs
+    if ( $LASTEXITCODE -ne 0 ) { throw "Inno Setup failed with exit code ${LASTEXITCODE}" }
     Log-Group
 }
 

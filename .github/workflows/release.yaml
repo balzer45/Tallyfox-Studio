@@ -135,8 +135,8 @@ jobs:
               n="${f##*/}"
               case "$n" in
                 update.json) continue ;;
-                *windows*.exe) os="Windows 10/11 (installer)" ;;
-                *windows*.zip) os="Windows 10/11 (unzip into C:\\ProgramData\\obs-studio\\plugins)" ;;
+                *windows*.exe) os="**Windows 10/11: start here** (double-click to install)" ;;
+                *windows*.zip) os="Windows 10/11, manual install (unzip into C:\\ProgramData\\obs-studio\\plugins; also used by the built-in updater)" ;;
                 *macos*.pkg) os="macOS 12+ Apple Silicon and Intel (installer)" ;;
                 *macos*.zip) os="macOS plugin bundle (used by the built-in updater)" ;;
                 *macos*) os="macOS (plugin bundle)" ;;

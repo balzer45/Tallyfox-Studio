@@ -3,6 +3,19 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.28.0
+
+- **Windows installer.** Windows now gets `tallyfox-studio-<version>-windows-x64-setup.exe`:
+  double-click, **Install**, done. No more unzipping into the hidden
+  `C:\ProgramData\obs-studio\plugins` folder by hand. It installs exactly the same files in
+  the same place as the zip (so the built-in updater keeps working), asks you to close OBS if
+  it is open, warns if OBS Studio is missing or older than 31, cleans up copies left by earlier
+  hand installs (the zip unzipped into its own folder or one level too deep, or a DLL dropped
+  into OBS's program folder) and can start OBS when it finishes. It shows up in
+  **Settings → Apps** so it can be uninstalled. The installer is not signed, so Windows may
+  show "Windows protected your PC": click **More info → Run anyway**. The zip is still there
+  for installing by hand.
+
 ## 0.27.0
 
 - **A Tallyfox Studio module for Bitfocus Companion.** It's built on the vMix module, so
