@@ -3,6 +3,18 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.25.0
+
+- **Triggers now step aside when you take over by hand.** If you take an input off air
+  yourself, its **list ended** and **media ended** triggers no longer fire when it later
+  finishes. Example: a "when Commercials ends, fade to ATEM Program" trigger used to
+  undo your cut to another input when the list ran out; now it leaves your choice alone.
+  Steps still waiting on a delay are also dropped if Program changes in the meantime. An
+  input that finishes while on air, or that never went to air, fires as before.
+- This is a new option in the trigger editor, **Step aside when I take over by hand**.
+  It's on for every trigger, including existing ones. Untick it for a trigger that must
+  always run. The OBS log notes each time a trigger stepped aside.
+
 ## 0.24.1
 
 - **Fixed: an overlay's audio could be heard even when the input is set not to send its

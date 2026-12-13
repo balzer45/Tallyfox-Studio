@@ -110,6 +110,14 @@ milliseconds first, then runs any of the 120+ functions.
   to the log.
 * **Placeholders in values:** `{input}` `{inputnumber}` `{program}` `{preview}` `{time}` `{date}`
   `{var:name}` `$trigger`
+* **Step aside when I take over by hand** (on by default for every trigger): you stay in
+  charge. If you take an input off air yourself, its "media ended" and "list ended"
+  triggers don't fire when it later finishes, so a "list ended → go back to the
+  cameras" trigger won't undo your cut to another input. Steps still waiting on a delay
+  are dropped if Program changes in the meantime (by hand, the API, a shortcut or
+  another trigger). An input that finishes while on air, or that never went to air,
+  still fires as before. Untick it for a trigger that must always run. The log says
+  each time a trigger stepped aside.
 
 Example: *"When Camera 2 goes live and we're not streaming → bring the logo in on
 overlay 2 → wait 600 ms → set the lower third to 'Now live: input {program}'."*

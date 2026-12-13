@@ -350,6 +350,7 @@ private:
 	QString m_currentId;
 	QLineEdit *m_name;
 	QCheckBox *m_enabled;
+	QCheckBox *m_yield;
 	QComboBox *m_event;
 	QComboBox *m_input;
 	QLineEdit *m_param;

@@ -3323,6 +3323,11 @@ TriggersDialog::TriggersDialog(QWidget *parent, const QString &inputKey, bool em
 	m_param2Label = new QLabel("Parameter 2", when);
 	m_param2 = new QLineEdit(when);
 	wf->addRow(m_param2Label, m_param2);
+	m_yield = new QCheckBox("Step aside when I take over by hand", when);
+	m_yield->setToolTip("On: a \"finished\" event (media ended, list ended) is ignored for an input you had already "
+			    "taken off air, and steps still waiting on a delay are dropped if Program changes in the meantime.\n"
+			    "Off: the trigger always runs.");
+	wf->addRow(QString(), m_yield);
 	rl->addWidget(when);
 	connect(m_event, &QComboBox::currentIndexChanged, this, &TriggersDialog::updateHints);
 
@@ -3580,7 +3585,7 @@ void TriggersDialog::loadEditor(const QString &id)
 	Trigger *t = TRIGGERS->byId(id);
 	bool has = t != nullptr;
 	for (QWidget *w : {(QWidget *)m_name, (QWidget *)m_enabled, (QWidget *)m_event, (QWidget *)m_input,
-			   (QWidget *)m_param, (QWidget *)m_param2, (QWidget *)m_conditions, (QWidget *)m_actions})
+			   (QWidget *)m_param, (QWidget *)m_param2, (QWidget *)m_yield, (QWidget *)m_conditions, (QWidget *)m_actions})
 		w->setEnabled(has);
 	m_conditions->setRowCount(0);
 	m_actions->setRowCount(0);
@@ -3594,6 +3599,7 @@ void TriggersDialog::loadEditor(const QString &id)
 	m_input->setCurrentIndex(std::max(0, m_input->findData(t->input)));
 	m_param->setText(t->param);
 	m_param2->setText(t->param2);
+	m_yield->setChecked(t->yieldToOperator);
 	for (auto &c : t->conditions)
 		addConditionRow(c);
 	for (auto &a : t->actions)
@@ -3627,6 +3633,7 @@ Trigger TriggersDialog::editorToTrigger() const
 	t.input = m_input->currentData().toString();
 	t.param = m_param->text();
 	t.param2 = m_param2->text();
+	t.yieldToOperator = m_yield->isChecked();
 	for (int r = 0; r < m_conditions->rowCount(); r++) {
 		auto *type = static_cast<QComboBox *>(m_conditions->cellWidget(r, 0));
 		auto text = [this, r](int c) {

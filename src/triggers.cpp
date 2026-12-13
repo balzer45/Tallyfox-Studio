@@ -108,6 +108,7 @@ void TriggerManager::connectEngine()
 				c.param2 = t->param2;
 				c.conditions = t->conditions;
 				c.actions = t->actions;
+				c.yieldToOperator = t->yieldToOperator;
 				copies.push_back(c);
 			}
 		Input *in = ENGINE->inputByKey(to);
@@ -118,13 +119,25 @@ void TriggerManager::connectEngine()
 		}
 	});
 	connect(e, &OpenMixEngine::transitionStarted, this, [this](const QString &in, const QString &out) {
+		if (!out.isEmpty() && out != in)
+			m_takenOff[out] = true;
+		if (!in.isEmpty())
+			m_takenOff.remove(in);
 		if (!out.isEmpty())
 			dispatch("TransitionOut", out);
 		if (!in.isEmpty())
 			dispatch("TransitionIn", in);
 	});
 	connect(e, &OpenMixEngine::overlayChanged, this, [this](int ch, const QString &key, bool in) {
+		if (in)
+			m_takenOff.remove(key);
+		else if (ENGINE->programKey() != key)
+			m_takenOff[key] = true;
 		dispatch(in ? "OverlayIn" : "OverlayOut", key, QString::number(ch + 1));
+	});
+	connect(e, &OpenMixEngine::inputsChanged, this, [this]() {
+		for (auto it = m_takenOff.begin(); it != m_takenOff.end();)
+			it = ENGINE->inputByKey(it.key()) ? std::next(it) : m_takenOff.erase(it);
 	});
 	connect(e, &OpenMixEngine::mediaEnded, this, [this](const QString &key) { dispatch("MediaEnded", key); });
 	connect(PLAYLISTS, &Playlists::listEnded, this, [this](const QString &key) { dispatch("ListEnded", key); });
@@ -249,6 +262,7 @@ QString TriggerManager::add(const Trigger &tIn)
 	t->param2 = tIn.param2;
 	t->conditions = tIn.conditions;
 	t->actions = tIn.actions;
+	t->yieldToOperator = tIn.yieldToOperator;
 	t->hotkeyData = tIn.hotkeyData;
 	QString id = t->id;
 	arm(t.get());
@@ -271,6 +285,7 @@ void TriggerManager::update(const QString &id, const Trigger &tIn)
 	t->param2 = tIn.param2;
 	t->conditions = tIn.conditions;
 	t->actions = tIn.actions;
+	t->yieldToOperator = tIn.yieldToOperator;
 	arm(t);
 	emit triggersChanged();
 }
@@ -433,6 +448,8 @@ struct TriggerSequence {
 	QString inputKey;
 	QString name;
 	bool ownedByInput = false; /* a trigger that belongs to one input */
+	bool yield = false;        /* drop waiting steps once Program changes by other means */
+	QString program;           /* Program as this sequence left it */
 };
 
 static void execStep(const TriggerSequence &s, int i)
@@ -459,7 +476,15 @@ static void runSequence(std::shared_ptr<TriggerSequence> s, int i, QObject *ctx)
 	for (; i < s->actions.size(); i++) {
 		int delay = s->actions[i].delayMs;
 		if (delay > 0) {
+			s->program = ENGINE->programKey();
 			QTimer::singleShot(delay, ctx, [s, i, ctx]() {
+				/* someone switched Program while this step waited: they're in charge */
+				if (s->yield && ENGINE->programKey() != s->program) {
+					obs_log(LOG_INFO, "Trigger '%s': Program was changed while it waited; its "
+							  "remaining steps (from step %d) are skipped",
+						s->name.toUtf8().constData(), i + 1);
+					return;
+				}
 				execStep(*s, i);
 				runSequence(s, i + 1, ctx);
 			});
@@ -473,6 +498,14 @@ void TriggerManager::run(Trigger *t, const QString &inputKey)
 {
 	if (!conditionsMet(*t))
 		return;
+	/* it finished, but someone had already taken it off air: they chose what comes next */
+	if (t->yieldToOperator && (t->event == "MediaEnded" || t->event == "ListEnded") &&
+	    m_takenOff.value(inputKey) && ENGINE->programKey() != inputKey && !ENGINE->isOnOverlay(inputKey)) {
+		Input *in = ENGINE->inputByKey(inputKey);
+		obs_log(LOG_INFO, "Trigger '%s' skipped (%s): %s was already taken off air", t->name.toUtf8().constData(),
+			t->event.toUtf8().constData(), in ? in->title.toUtf8().constData() : "the input");
+		return;
+	}
 	t->lastFiredMs = QDateTime::currentMSecsSinceEpoch();
 	emit triggerFired(t->id, t->name);
 	auto seq = std::make_shared<TriggerSequence>();
@@ -480,6 +513,7 @@ void TriggerManager::run(Trigger *t, const QString &inputKey)
 	seq->inputKey = inputKey;
 	seq->name = t->name;
 	seq->ownedByInput = !t->input.isEmpty();
+	seq->yield = t->yieldToOperator;
 	{
 		Input *in = ENGINE->inputByKey(inputKey);
 		QStringList steps;
@@ -556,6 +590,7 @@ void TriggerManager::save(obs_data_t *data) const
 			obs_data_array_push_back(acts, ad);
 		}
 		obs_data_set_array(d, "actions", acts);
+		obs_data_set_bool(d, "yield_to_operator", t->yieldToOperator);
 		if (t->hotkey != OBS_INVALID_HOTKEY_ID) {
 			OBSDataArrayAutoRelease hk = obs_hotkey_save(t->hotkey);
 			obs_data_set_array(d, "hotkey", hk);
@@ -597,6 +632,8 @@ void TriggerManager::load(obs_data_t *data)
 			a.duration = QString::fromUtf8(obs_data_get_string(ad, "duration"));
 			t.actions.append(a);
 		}
+		t.yieldToOperator = !obs_data_has_user_value(d, "yield_to_operator") ||
+				    obs_data_get_bool(d, "yield_to_operator");
 		OBSDataArrayAutoRelease hk = obs_data_get_array(d, "hotkey");
 		t.hotkeyData = hk.Get();
 		add(t);

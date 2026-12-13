@@ -44,6 +44,10 @@ struct Trigger {
 	QString param2; /* secondary parameter (e.g. hold time ms) */
 	QVector<TriggerCondition> conditions;
 	QVector<TriggerAction> actions;
+	/* the operator wins: an "it finished" event (MediaEnded, ListEnded) for an input someone
+	 * took off air is skipped, and steps still waiting are dropped once Program changes by
+	 * other means */
+	bool yieldToOperator = true;
 
 	/* runtime */
 	obs_hotkey_id hotkey = OBS_INVALID_HOTKEY_ID;
@@ -106,6 +110,8 @@ private:
 	void arm(Trigger *t);
 	void disarm(Trigger *t);
 	void pollLevels();
+	/* inputs taken off air (out of Program / off their overlay) and not back on since */
+	QHash<QString, bool> m_takenOff;
 
 	std::vector<std::unique_ptr<Trigger>> m_triggers;
 	QTimer m_clock;      /* 1 s: time-of-day triggers */
