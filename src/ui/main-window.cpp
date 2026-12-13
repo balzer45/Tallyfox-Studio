@@ -81,6 +81,14 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QDesktopServices>
 #include <QUrl>
 #include <QTimer>
+#include <QGraphicsOpacityEffect>
+#include <QParallelAnimationGroup>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QPainterPath>
+#include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
 #include <cmath>
 #include "title-editor.hpp"
 #include "data-sources-dialog.hpp"
@@ -115,6 +123,8 @@ QPushButton#ovBtn { min-height: 18px; padding: 1px 4px; font-size: 11px; text-al
 QScrollArea#switchScroll QScrollBar:vertical { background: #1b1d21; width: 10px; border-radius: 5px; }
 QScrollArea#switchScroll QScrollBar::handle:vertical { background: #6b7280; min-height: 24px; border-radius: 5px; }
 QScrollArea#switchScroll QScrollBar::add-line:vertical, QScrollArea#switchScroll QScrollBar::sub-line:vertical { height: 0; }
+QToolButton#recFileBtn { background: transparent; border: none; padding: 0; }
+QToolButton#recFileBtn:hover { background: rgba(255, 255, 255, 40); border-radius: 3px; }
 QToolButton#chooseBtns { background: transparent; border: none; color: #8b919a; font-size: 11px; }
 QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; font-weight: 600; }
 QPushButton#barBtn { min-width: 84px; font-weight: 600; }
@@ -2685,6 +2695,8 @@ void OpenMixWindow::onTBar(int value)
 	m_tbarUpdating = false;
 }
 
+static QIcon recordedFileIcon();
+
 QWidget *OpenMixWindow::buildBottomBar()
 {
 	auto *bar = new QWidget(this);
@@ -2713,6 +2725,34 @@ QWidget *OpenMixWindow::buildBottomBar()
 		dlg.exec();
 		refreshStatus();
 	});
+	m_recFileBtn = new QToolButton(m_recBtn);
+	m_recFileBtn->setObjectName("recFileBtn");
+	m_recFileBtn->setFocusPolicy(Qt::NoFocus);
+	m_recFileBtn->setCursor(Qt::PointingHandCursor);
+	m_recFileBtn->setIcon(recordedFileIcon());
+	m_recFileBtn->setIconSize(QSize(14, 16));
+	m_recFileBtn->setFixedSize(20, 22);
+	m_recFileBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_recFileBtn->hide();
+	connect(m_recFileBtn, &QToolButton::clicked, this, [this]() {
+		const QString dir = QFileInfo(m_recLastFile).absolutePath();
+		if (!QFileInfo(dir).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+			QMessageBox::warning(this, "Recordings", "Could not open the folder:\n" + dir);
+	});
+	connect(m_recFileBtn, &QToolButton::customContextMenuRequested, this, [this](const QPoint &p) {
+		QMenu m;
+		m.addAction("Open the folder", m_recFileBtn, &QToolButton::click);
+		QAction *play = m.addAction("Play the file", [this]() {
+			QDesktopServices::openUrl(QUrl::fromLocalFile(m_recLastFile));
+		});
+		play->setEnabled(QFileInfo::exists(m_recLastFile));
+		m.addAction("Copy the file's path",
+			    [this]() { QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(m_recLastFile)); });
+		m.addSeparator();
+		m.addAction("Hide this icon", [this]() { m_recFileBtn->hide(); });
+		m.exec(m_recFileBtn->mapToGlobal(p));
+	});
+	m_recBtn->installEventFilter(this);
 	m_extBtn = mk("External");
 	m_extBtn->setToolTip("Start/stop all external outputs. Right-click to configure.");
 	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -2866,8 +2906,98 @@ void OpenMixWindow::refreshTransitions()
 	refreshTally();
 }
 
+/* a small page with a folded corner, drawn so it looks the same on every system */
+static QIcon recordedFileIcon()
+{
+	QIcon icon;
+	for (qreal dpr : {1.0, 2.0}) {
+		QPixmap pm(QSize(14, 16) * dpr);
+		pm.setDevicePixelRatio(dpr);
+		pm.fill(Qt::transparent);
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		QPainterPath page;
+		page.moveTo(2.5, 1.5);
+		page.lineTo(8.5, 1.5);
+		page.lineTo(12.5, 5.5);
+		page.lineTo(12.5, 14.5);
+		page.lineTo(2.5, 14.5);
+		page.closeSubpath();
+		p.setPen(QPen(QColor(0xc9, 0xce, 0xd6), 1.2));
+		p.setBrush(QColor(0x3a, 0x3f, 0x47));
+		p.drawPath(page);
+		QPainterPath fold;
+		fold.moveTo(8.5, 1.5);
+		fold.lineTo(8.5, 5.5);
+		fold.lineTo(12.5, 5.5);
+		p.setBrush(Qt::NoBrush);
+		p.drawPath(fold);
+		p.setPen(QPen(QColor(0x9a, 0xa1, 0xab), 1.0));
+		p.drawLine(QPointF(4.5, 8.5), QPointF(10.5, 8.5));
+		p.drawLine(QPointF(4.5, 11), QPointF(10.5, 11));
+		p.end();
+		icon.addPixmap(pm);
+	}
+	return icon;
+}
+
+void OpenMixWindow::placeRecFileBtn()
+{
+	if (!m_recFileBtn)
+		return;
+	m_recFileBtn->move(m_recBtn->width() - m_recFileBtn->width() - 4,
+			   (m_recBtn->height() - m_recFileBtn->height()) / 2);
+}
+
+/* the recording just ended: the file icon drops into the button (once, a short animation) */
+void OpenMixWindow::showRecordedFile()
+{
+	if (!m_recFileBtn)
+		return;
+	m_recFileBtn->setToolTip(QStringLiteral("Recorded: %1\nClick to open the recordings folder. "
+						"Right-click for more.")
+					 .arg(QFileInfo(m_recLastFile).fileName()));
+	placeRecFileBtn();
+	const QPoint end = m_recFileBtn->pos();
+	auto *effect = new QGraphicsOpacityEffect(m_recFileBtn);
+	m_recFileBtn->setGraphicsEffect(effect);
+	m_recFileBtn->move(end.x(), end.y() - 14);
+	m_recFileBtn->show();
+	auto *group = new QParallelAnimationGroup(m_recFileBtn);
+	auto *move = new QPropertyAnimation(m_recFileBtn, "pos", group);
+	move->setDuration(420);
+	move->setStartValue(QPoint(end.x(), end.y() - 14));
+	move->setEndValue(end);
+	move->setEasingCurve(QEasingCurve::OutBack);
+	auto *fade = new QPropertyAnimation(effect, "opacity", group);
+	fade->setDuration(300);
+	fade->setStartValue(0.0);
+	fade->setEndValue(1.0);
+	group->addAnimation(move);
+	group->addAnimation(fade);
+	/* the effect goes once the icon has landed: nothing extra stays in the button's drawing */
+	connect(group, &QAbstractAnimation::finished, m_recFileBtn, [this]() {
+		m_recFileBtn->setGraphicsEffect(nullptr);
+		placeRecFileBtn();
+	});
+	group->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 void OpenMixWindow::refreshStatus()
 {
+	{
+		const bool recActive = OUTPUTS->recordButtonActive();
+		if (recActive) {
+			const QString f = OUTPUTS->recordButtonFile();
+			if (!f.isEmpty())
+				m_recLastFile = f;
+			if (!m_recWasActive && m_recFileBtn)
+				m_recFileBtn->hide(); /* a new recording: the icon comes back when it ends */
+		} else if (m_recWasActive && !m_recLastFile.isEmpty() && !m_recLastFile.contains("://")) {
+			showRecordedFile();
+		}
+		m_recWasActive = recActive;
+	}
 	setProp(m_recBtn, "active", OUTPUTS->recordButtonActive());
 	{
 		const QString tip = QStringLiteral("Record: %1\nRight-click for the recording settings and to choose "
@@ -3266,6 +3396,8 @@ bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 		layoutMixerStrips();
 	else if (obj == m_inputScroll && ev->type() == QEvent::Resize)
 		layoutTiles();
+	else if (obj == m_recBtn && ev->type() == QEvent::Resize)
+		placeRecFileBtn();
 	else if (ev->type() == QEvent::Wheel && m_switchScroll && qobject_cast<QSpinBox *>(obj) &&
 		 !static_cast<QWidget *>(obj)->hasFocus()) {
 		/* a transition's duration box under the pointer: scroll the panel instead */

@@ -295,6 +295,13 @@ private:
 	QPushButton *m_multiBtn = nullptr;
 
 	QPushButton *m_recBtn, *m_streamBtn, *m_extBtn, *m_vcamBtn;
+	/* after the Record button's recording ends: a small file icon in the button that opens
+	 * the folder the file went to */
+	QToolButton *m_recFileBtn = nullptr;
+	QString m_recLastFile;
+	bool m_recWasActive = false;
+	void showRecordedFile();
+	void placeRecFileBtn();
 	QLabel *m_stats;
 	QLabel *m_clock;
 	QTimer m_timer;

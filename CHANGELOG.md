@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.23.0
+
+- **Find your recording straight from the Record button.** When a recording ends, a small
+  file icon drops into the right side of the Record button. Click it to open the folder
+  the recording went to. Right-click it to play the file, copy its path, or hide the
+  icon. Hovering shows the file's name. The icon goes away when the next recording
+  starts and comes back, with that file, when it ends. It works for every output the
+  Record button can record, including OBS's own recording. It doesn't appear when the
+  output records to a network address instead of a file.
+
 ## 0.22.0
 
 - **The transition buttons are always reachable.** Quick Play, CUT, the four transitions,
