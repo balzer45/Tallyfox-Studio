@@ -87,6 +87,9 @@ private:
 	QLabel *m_title = nullptr;
 	QLabel *m_left = nullptr;
 	QPushButton *m_play, *m_prev, *m_next, *m_loop, *m_list;
+	QPushButton *m_autoFirst, *m_autoNext; /* List inputs: green when on */
+	class QHBoxLayout *m_btns = nullptr;
+	class QHBoxLayout *m_modeRow = nullptr; /* under a List tile: Loop, Auto First, Auto Next */
 	QLabel *m_item = nullptr; /* List inputs: "2/7  clip name" (under a tile) */
 	bool m_isList = false;
 	QSlider *m_seek;

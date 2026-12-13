@@ -151,6 +151,7 @@ QPushButton#ovTileBtn { padding: 1px 0px; min-width: 19px; max-width: 24px; font
 QPushButton#ovTileBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; }
 QPushButton#mediaBtn { padding: 1px 0px; min-width: 22px; font-size: 11px; }
 QPushButton#mediaBtn:checked { background: #3b82f6; border-color: #3b82f6; }
+QPushButton#mediaBtn[auto="true"]:checked { background: #1f7a35; border-color: #30a46c; color: white; font-weight: 600; }
 QPushButton#hpBtn { padding: 1px 0px; font-size: 11px; }
 QPushButton#fxBtn { padding: 1px 0px; font-size: 10px; }
 QPushButton#fxBtn[on="true"] { background: #1f7a4d; border-color: #34b37a; color: white; font-weight: 600; }
@@ -455,6 +456,14 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 	m_loop = mkm("Loop", "Loop");
 	m_loop->setCheckable(true);
 	m_list = mkm("☰", "Edit the list: tick clips, reorder, Auto Next / Auto First");
+	m_autoFirst = mkm("Auto First", "When the list goes to output, start from the first ticked clip");
+	m_autoNext = mkm("Auto Next", "When a clip ends, play the next ticked clip");
+	for (QPushButton *b : {m_autoFirst, m_autoNext}) {
+		b->setCheckable(true);
+		b->setProperty("auto", true);
+		b->setVisible(false);
+	}
+	m_btns = btns;
 
 	if (m_wide) {
 		/* [name] [buttons] 00:12 [------seek------] -01:48 */
@@ -493,6 +502,15 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 		seekRow->addWidget(m_seek, 1);
 		tv->addLayout(seekRow);
 		tv->addLayout(btns);
+		/* a List tile has no room for three more buttons in one row: Loop and the two
+		   Auto buttons get a row of their own (see refresh) */
+		btns->removeWidget(m_autoFirst);
+		btns->removeWidget(m_autoNext);
+		m_modeRow = new QHBoxLayout();
+		m_modeRow->setSpacing(2);
+		m_modeRow->addWidget(m_autoFirst);
+		m_modeRow->addWidget(m_autoNext);
+		tv->addLayout(m_modeRow);
 	}
 
 	connect(m_prev, &QPushButton::clicked, this, [this]() { ENGINE->mediaPrevious(m_key); });
@@ -505,6 +523,8 @@ MediaTransport::MediaTransport(const QString &key, bool wide, QWidget *parent)
 	connect(m_next, &QPushButton::clicked, this, [this]() { ENGINE->mediaNext(m_key); });
 	connect(m_loop, &QPushButton::clicked, this, [this](bool on) { ENGINE->mediaSetLoop(m_key, on); });
 	connect(m_list, &QPushButton::clicked, this, [this]() { ListEditor::openWindow(m_key, window()); });
+	connect(m_autoFirst, &QPushButton::clicked, this, [this](bool on) { PLAYLISTS->setAutoFirst(m_key, on); });
+	connect(m_autoNext, &QPushButton::clicked, this, [this](bool on) { PLAYLISTS->setAutoNext(m_key, on); });
 	connect(PLAYLISTS, &Playlists::listChanged, this, [this](const QString &k) {
 		if (k == m_key)
 			refresh();
@@ -548,6 +568,24 @@ void MediaTransport::refresh()
 	m_next->setVisible(playlist);
 	m_list->setVisible(m_isList);
 	m_loop->setChecked(in->loop);
+	/* on the tile only: the wide Output transport has no room for them */
+	m_autoFirst->setVisible(m_isList && m_modeRow);
+	m_autoNext->setVisible(m_isList && m_modeRow);
+	if (m_isList) {
+		m_autoFirst->setChecked(PLAYLISTS->autoFirst(m_key));
+		m_autoNext->setChecked(PLAYLISTS->autoNext(m_key));
+	}
+	/* under a List tile Loop joins the Auto buttons on their own row */
+	if (m_modeRow) {
+		QHBoxLayout *want = m_isList ? m_modeRow : m_btns;
+		if (want->indexOf(m_loop) < 0) {
+			(m_isList ? m_btns : m_modeRow)->removeWidget(m_loop);
+			if (m_isList)
+				m_modeRow->insertWidget(0, m_loop);
+			else
+				m_btns->insertWidget(m_btns->indexOf(m_list), m_loop);
+		}
+	}
 	/* a List: which clip, of how many */
 	QString item;
 	if (m_isList) {

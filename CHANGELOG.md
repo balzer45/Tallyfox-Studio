@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.29.0
+
+- **Auto First and Auto Next on the List tile.** A List input's tile now has a row of its own
+  under the transport: **Loop · Auto First · Auto Next**. Auto First and Auto Next turn green
+  when on, like the Audio button. They are the same settings as in the list editor (☰), so
+  each stays in step with the other. Other media inputs keep Loop in the transport row as
+  before.
+- README: a step-by-step Windows install with screenshots of the installer, and a link to
+  the OBS Studio download.
+
 ## 0.28.0
 
 - **Windows installer.** Windows now gets `tallyfox-studio-<version>-windows-x64-setup.exe`:
