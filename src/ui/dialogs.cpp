@@ -63,6 +63,13 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <QCompleter>
+#include <QKeyEvent>
+#include <QScreen>
+#include <QFrame>
+#include <QStandardItemModel>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSpinBox>
@@ -92,17 +99,241 @@ static QString firstAvailable(const QStringList &ids)
 	return QString();
 }
 
+/* function picker search: hide what doesn't match, open up the rest */
+static bool filterFunctionTree(QTreeWidgetItem *it, const QStringList &words)
+{
+	if (it->data(0, Qt::UserRole).isValid()) {
+		QString hay = it->text(0) + " " + it->text(1);
+		bool ok = true;
+		for (const QString &w : words)
+			ok = ok && hay.contains(w, Qt::CaseInsensitive);
+		it->setHidden(!ok);
+		return ok;
+	}
+	/* a word naming the section or group shows all of it */
+	QString title = it->data(0, Qt::UserRole + 1).toString();
+	QStringList rest;
+	for (const QString &w : words)
+		if (!title.contains(w, Qt::CaseInsensitive))
+			rest << w;
+	bool any = false;
+	for (int i = 0; i < it->childCount(); i++)
+		any = filterFunctionTree(it->child(i), rest) || any;
+	it->setHidden(!any);
+	it->setExpanded(any && !words.isEmpty());
+	return any;
+}
+
+/* A function picker: an editable combo (type to search, anywhere in the name) whose
+ * drop-down is a searchable list in sections and groups instead of one long list. */
+namespace {
+class FunctionCombo : public QComboBox {
+public:
+	using QComboBox::QComboBox;
+
+	void showPopup() override
+	{
+		auto *pop = new QFrame(this, Qt::Popup);
+		pop->setAttribute(Qt::WA_DeleteOnClose);
+		pop->setFrameShape(QFrame::StyledPanel);
+		auto *l = new QVBoxLayout(pop);
+		l->setContentsMargins(6, 6, 6, 6);
+		l->setSpacing(4);
+		auto *search = new QLineEdit(pop);
+		search->setPlaceholderText("Search functions (name or what it does)…");
+		search->setClearButtonEnabled(true);
+		l->addWidget(search);
+		auto *tree = new QTreeWidget(pop);
+		tree->setColumnCount(2);
+		tree->setHeaderHidden(true);
+		tree->setRootIsDecorated(true);
+		tree->setUniformRowHeights(true);
+		tree->setExpandsOnDoubleClick(false);
+		tree->setTextElideMode(Qt::ElideRight);
+		l->addWidget(tree, 1);
+		auto *hint = new QLabel(pop);
+		hint->setWordWrap(true);
+		hint->setStyleSheet("color: palette(placeholder-text);");
+		l->addWidget(hint);
+
+		/* build: section > group > function */
+		QFont bold = tree->font();
+		bold.setBold(true);
+		QHash<QString, QTreeWidgetItem *> sections, groups;
+		QTreeWidgetItem *currentLeaf = nullptr;
+		const QString cur = currentText().trimmed();
+		for (const FunctionInfo *f : FUNCTIONS.ordered()) {
+			auto place = FunctionRegistry::placeOf(*f);
+			QTreeWidgetItem *sec = sections.value(place.section);
+			if (!sec) {
+				sec = new QTreeWidgetItem(tree, {place.section});
+				sec->setFont(0, bold);
+				sec->setFlags(Qt::ItemIsEnabled);
+				sec->setFirstColumnSpanned(true);
+				sections.insert(place.section, sec);
+			}
+			QString gk = place.section + "/" + place.group;
+			QTreeWidgetItem *grp = groups.value(gk);
+			if (!grp) {
+				/* a section with one group of the same name needs no extra level */
+				grp = place.group == place.section ? sec : new QTreeWidgetItem(sec, {place.group});
+				if (grp != sec) {
+					grp->setFlags(Qt::ItemIsEnabled);
+					grp->setFirstColumnSpanned(true);
+				}
+				groups.insert(gk, grp);
+			}
+			auto *leaf = new QTreeWidgetItem(grp, {f->name, f->description});
+			leaf->setData(0, Qt::UserRole, f->name);
+			leaf->setToolTip(0, f->name + " — " + f->description +
+						    (f->valueHint.isEmpty() ? QString() : "\nValue: " + f->valueHint));
+			leaf->setToolTip(1, leaf->toolTip(0));
+			if (f->name.compare(cur, Qt::CaseInsensitive) == 0)
+				currentLeaf = leaf;
+		}
+		/* counts on the headings */
+		std::function<int(QTreeWidgetItem *)> count = [&](QTreeWidgetItem *it) {
+			if (it->data(0, Qt::UserRole).isValid())
+				return 1;
+			int n = 0;
+			for (int i = 0; i < it->childCount(); i++)
+				n += count(it->child(i));
+			return n;
+		};
+		std::function<void(QTreeWidgetItem *)> label = [&](QTreeWidgetItem *it) {
+			if (it->data(0, Qt::UserRole).isValid())
+				return;
+			it->setData(0, Qt::UserRole + 1, it->text(0));
+			it->setText(0, QStringLiteral("%1  (%2)").arg(it->text(0)).arg(count(it)));
+			for (int i = 0; i < it->childCount(); i++)
+				label(it->child(i));
+		};
+		for (int i = 0; i < tree->topLevelItemCount(); i++)
+			label(tree->topLevelItem(i));
+
+		auto showCurrent = [tree, currentLeaf]() {
+			tree->collapseAll();
+			if (!currentLeaf)
+				return;
+			for (QTreeWidgetItem *p = currentLeaf->parent(); p; p = p->parent())
+				p->setExpanded(true);
+			tree->setCurrentItem(currentLeaf);
+			tree->scrollToItem(currentLeaf, QAbstractItemView::PositionAtCenter);
+		};
+		showCurrent();
+
+		auto describe = [hint](QTreeWidgetItem *it) {
+			const FunctionInfo *f = it ? FUNCTIONS.find(it->data(0, Qt::UserRole).toString()) : nullptr;
+			hint->setText(f ? QStringLiteral("<b>%1</b>%2 — %3%4")
+						  .arg(f->name.toHtmlEscaped(), f->usesInput ? " [Input]" : "",
+						       f->description.toHtmlEscaped(),
+						       f->valueHint.isEmpty()
+							       ? QString()
+							       : "<br>Value: " + f->valueHint.toHtmlEscaped())
+					: QStringLiteral("Click a section to open it, or type to search all %1 functions.")
+						  .arg(FUNCTIONS.names().size()));
+		};
+		describe(currentLeaf);
+		connect(tree, &QTreeWidget::currentItemChanged, pop,
+			[describe](QTreeWidgetItem *it, QTreeWidgetItem *) { describe(it); });
+
+		connect(search, &QLineEdit::textChanged, pop, [tree, showCurrent](const QString &t) {
+			QStringList words = t.split(' ', Qt::SkipEmptyParts);
+			for (int i = 0; i < tree->topLevelItemCount(); i++)
+				filterFunctionTree(tree->topLevelItem(i), words);
+			if (words.isEmpty()) {
+				showCurrent();
+				return;
+			}
+			/* select the first match so Enter takes it */
+			for (QTreeWidgetItemIterator it(tree, QTreeWidgetItemIterator::NotHidden); *it; ++it)
+				if ((*it)->data(0, Qt::UserRole).isValid()) {
+					tree->setCurrentItem(*it);
+					break;
+				}
+		});
+
+		auto pick = [this, pop](QTreeWidgetItem *it) {
+			if (!it)
+				return;
+			if (!it->data(0, Qt::UserRole).isValid()) {
+				it->setExpanded(!it->isExpanded());
+				return;
+			}
+			QString name = it->data(0, Qt::UserRole).toString();
+			int i = findText(name);
+			if (i >= 0)
+				setCurrentIndex(i);
+			setCurrentText(name);
+			pop->close();
+		};
+		connect(tree, &QTreeWidget::itemClicked, pop, [pick](QTreeWidgetItem *it, int) { pick(it); });
+		connect(tree, &QTreeWidget::itemActivated, pop, [pick](QTreeWidgetItem *it, int) { pick(it); });
+		connect(search, &QLineEdit::returnPressed, pop, [tree, pick]() { pick(tree->currentItem()); });
+		/* arrow keys in the search field move through the list */
+		search->installEventFilter(new ArrowForwarder(tree, search));
+
+		QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1920, 1080);
+		QSize sz(std::max(width(), 640), std::min(520, avail.height() - 40));
+		QPoint at = mapToGlobal(QPoint(0, height()));
+		if (at.y() + sz.height() > avail.bottom())
+			at.setY(std::max(avail.top(), mapToGlobal(QPoint(0, 0)).y() - sz.height()));
+		at.setX(std::clamp(at.x(), avail.left(), std::max(avail.left(), avail.right() - sz.width())));
+		pop->resize(sz);
+		pop->move(at);
+		tree->setColumnWidth(0, 230);
+		pop->show();
+		search->setFocus();
+	}
+
+private:
+	/* Up/Down/PageUp/PageDown typed in the search box go to the list */
+	struct ArrowForwarder : QObject {
+		QTreeWidget *tree;
+		ArrowForwarder(QTreeWidget *t, QObject *parent) : QObject(parent), tree(t) {}
+		bool eventFilter(QObject *, QEvent *e) override
+		{
+			if (e->type() != QEvent::KeyPress)
+				return false;
+			int k = static_cast<QKeyEvent *>(e)->key();
+			if (k != Qt::Key_Up && k != Qt::Key_Down && k != Qt::Key_PageUp && k != Qt::Key_PageDown)
+				return false;
+			QKeyEvent copy(QEvent::KeyPress, k, Qt::NoModifier);
+			QCoreApplication::sendEvent(tree, &copy);
+			return true;
+		}
+	};
+};
+} // namespace
+
+/* a heading row in a combo's list: shown, not choosable */
+static void addComboHeading(QComboBox *c, const QString &text)
+{
+	c->addItem(text);
+	if (auto *m = qobject_cast<QStandardItemModel *>(c->model())) {
+		QStandardItem *it = m->item(c->count() - 1);
+		it->setFlags(Qt::NoItemFlags);
+		QFont f = it->font();
+		f.setBold(true);
+		it->setFont(f);
+	}
+}
+
 QComboBox *makeFunctionCombo(QWidget *parent, const QString &current)
 {
-	auto *c = new QComboBox(parent);
+	auto *c = new FunctionCombo(parent);
 	c->setEditable(true);
 	c->setInsertPolicy(QComboBox::NoInsert);
-	for (const QString &cat : FUNCTIONS.categories()) {
-		for (auto *f : FUNCTIONS.inCategory(cat)) {
-			c->addItem(f->name, f->name);
-			c->setItemData(c->count() - 1, QStringLiteral("[%1] %2").arg(cat, f->description), Qt::ToolTipRole);
-		}
+	for (const FunctionInfo *f : FUNCTIONS.ordered()) {
+		auto place = FunctionRegistry::placeOf(*f);
+		c->addItem(f->name, f->name);
+		c->setItemData(c->count() - 1,
+			       QStringLiteral("[%1 › %2] %3").arg(place.section, place.group, f->description),
+			       Qt::ToolTipRole);
 	}
+	/* typing finds a function by any part of its name */
+	c->completer()->setFilterMode(Qt::MatchContains);
+	c->completer()->setCompletionMode(QCompleter::PopupCompletion);
 	c->setCurrentText(current);
 	return c;
 }
@@ -3312,8 +3543,24 @@ TriggersDialog::TriggersDialog(QWidget *parent, const QString &inputKey, bool em
 	nameRow->addWidget(m_enabled);
 	wf->addRow("Name", nameRow);
 	m_event = new QComboBox(when);
-	for (const auto &e : TriggerManager::eventTypes())
-		m_event->addItem(e.label, e.id);
+	{
+		/* grouped under headings, in the order each group first appears */
+		QStringList order;
+		for (const auto &e : TriggerManager::eventTypes())
+			if (!order.contains(TriggerManager::eventGroup(e.id)))
+				order << TriggerManager::eventGroup(e.id);
+		/* the catch-all group last */
+		QString other = TriggerManager::eventGroup("Manual");
+		order.removeAll(other);
+		order << other;
+		for (const QString &g : order) {
+			addComboHeading(m_event, g);
+			for (const auto &e : TriggerManager::eventTypes())
+				if (TriggerManager::eventGroup(e.id) == g)
+					m_event->addItem(e.label, e.id);
+		}
+		m_event->setMaxVisibleItems(30);
+	}
 	wf->addRow("Event", m_event);
 	m_input = makeInputCombo(when, QString(), "(any input)");
 	wf->addRow("Input", m_input);
@@ -3551,8 +3798,17 @@ void TriggersDialog::addConditionRow(const TriggerCondition &c)
 	int row = m_conditions->rowCount();
 	m_conditions->insertRow(row);
 	auto *type = new QComboBox(m_conditions);
-	type->addItems(TriggerManager::conditionTypes());
-	type->setCurrentText(c.type);
+	QString group;
+	for (const auto &ct : TriggerManager::conditionTypes()) {
+		if (ct.group != group)
+			addComboHeading(type, group = ct.group);
+		type->addItem(ct.label, ct.id);
+	}
+	type->setMaxVisibleItems(30);
+	int at = type->findData(c.type);
+	if (at < 0) /* a condition this version doesn't know: keep it */
+		type->addItem(c.type, c.type), at = type->count() - 1;
+	type->setCurrentIndex(at);
 	m_conditions->setCellWidget(row, 0, type);
 	m_conditions->setItem(row, 1, new QTableWidgetItem(c.arg1));
 	m_conditions->setItem(row, 2, new QTableWidgetItem(c.arg2));
@@ -3595,7 +3851,10 @@ void TriggersDialog::loadEditor(const QString &id)
 	}
 	m_name->setText(t->name);
 	m_enabled->setChecked(t->enabled);
-	m_event->setCurrentIndex(std::max(0, m_event->findData(t->event)));
+	{
+		int ev = m_event->findData(t->event);
+		m_event->setCurrentIndex(ev >= 0 ? ev : m_event->findData("Manual"));
+	}
 	m_input->setCurrentIndex(std::max(0, m_input->findData(t->input)));
 	m_param->setText(t->param);
 	m_param2->setText(t->param2);
@@ -3640,7 +3899,7 @@ Trigger TriggersDialog::editorToTrigger() const
 			QTableWidgetItem *i = m_conditions->item(r, c);
 			return i ? i->text() : QString();
 		};
-		t.conditions.append({type->currentText(), text(1), text(2)});
+		t.conditions.append({type->currentData().toString(), text(1), text(2)});
 	}
 	for (int r = 0; r < m_actions->rowCount(); r++) {
 		TriggerAction a;
@@ -4151,15 +4410,27 @@ FunctionReferenceDialog::FunctionReferenceDialog(QWidget *parent) : QDialog(pare
 	html += "<p>Use these from triggers, shortcuts, the Web API "
 		"(<code>/api/?Function=Name&amp;Input=1&amp;Value=…</code>) or the TCP API "
 		"(<code>FUNCTION Name Input=1&amp;Value=…</code>). Input accepts a number, title or key.</p>";
-	for (const QString &cat : FUNCTIONS.categories()) {
-		html += "<h3>" + cat.toHtmlEscaped() + "</h3><table>";
-		for (auto *f : FUNCTIONS.inCategory(cat))
-			html += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td><td>%3</td><td>%4</td></tr>")
-					.arg(f->name.toHtmlEscaped(), f->usesInput ? "Input" : "",
-					     f->valueHint.isEmpty() ? "" : "Value: " + f->valueHint.toHtmlEscaped(),
-					     f->description.toHtmlEscaped());
-		html += "</table>";
+	QString sec, grp;
+	for (const FunctionInfo *f : FUNCTIONS.ordered()) {
+		auto place = FunctionRegistry::placeOf(*f);
+		if (place.section != sec || place.group != grp) {
+			if (!sec.isEmpty())
+				html += "</table>";
+			if (place.section != sec)
+				html += "<h2>" + place.section.toHtmlEscaped() + "</h2>";
+			if (place.group != place.section)
+				html += "<h3>" + place.group.toHtmlEscaped() + "</h3>";
+			html += "<table>";
+			sec = place.section;
+			grp = place.group;
+		}
+		html += QStringLiteral("<tr><td><b>%1</b></td><td>%2</td><td>%3</td><td>%4</td></tr>")
+				.arg(f->name.toHtmlEscaped(), f->usesInput ? "Input" : "",
+				     f->valueHint.isEmpty() ? "" : "Value: " + f->valueHint.toHtmlEscaped(),
+				     f->description.toHtmlEscaped());
 	}
+	if (!sec.isEmpty())
+		html += "</table>";
 	view->setHtml(html);
 	root->addWidget(view);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);

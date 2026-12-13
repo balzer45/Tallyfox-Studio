@@ -3,6 +3,32 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.26.0
+
+- **Triggers tell apart the three ways an input can be on air:** as the Program input,
+  on an overlay channel, or as a layer. New events **Appears as a layer on air** and
+  **Stops being a layer on air** sit next to the Program events (OnTransitionIn/Out)
+  and the overlay events, and each can run any steps you like.
+- New events **Goes on air** and **Is no longer on air** fire when an input goes on or
+  off air in any way. Put `Program`, `Overlay` or `Layer` (or a mix, like
+  `Overlay, Layer`) in the parameter to count only those ways. They fire only on a real
+  change: a graphic already on air as a layer doesn't fire again when it also comes in
+  on an overlay.
+- New conditions: the input **is (or isn't) a layer on air**, and **is (or isn't) on air
+  at all**. Conditions now show plain names ("Input is on an overlay channel")
+  instead of codes.
+- **Step aside when I take over by hand** now also counts layers: an input still on
+  air as a layer when it finishes is on air, so its trigger runs.
+- **Finding a function is much easier.** The function picker in triggers and shortcuts
+  opens a list in sections and groups: Switching, Overlays (one group per channel),
+  Layers, Inputs, Audio (Master, Buses, Headphones & solo, …), Media (Playback, Lists,
+  Instant replay, Jingles), Titles & graphics, Cameras (PTZ), Video calls, Recording &
+  streaming, External outputs and Automation. A search box at the top finds a
+  function by any part of its name or description, and arrow keys and Enter pick one.
+  Typing straight into the box also finds names by any part. The trigger event list
+  is grouped under headings too.
+- The Function Reference window and the `/functions` web page use the same groups.
+
 ## 0.25.0
 
 - **Triggers now step aside when you take over by hand.** If you take an input off air

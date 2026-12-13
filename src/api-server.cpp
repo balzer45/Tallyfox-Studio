@@ -1480,13 +1480,21 @@ std::string ApiServer::handleHttp(const std::string &request)
 	if (path == "/functions" || path == "/functions/") {
 		std::string out = runOnMain([]() {
 			QString s;
-			for (const QString &cat : FUNCTIONS.categories()) {
-				s += "## " + cat + "\n";
-				for (auto *f : FUNCTIONS.inCategory(cat))
-					s += f->name + (f->usesInput ? " [Input]" : "") +
-					     (f->valueHint.isEmpty() ? "" : " [Value: " + f->valueHint + "]") + " - " +
-					     f->description + "\n";
-				s += "\n";
+			QString sec, grp;
+			for (const FunctionInfo *f : FUNCTIONS.ordered()) {
+				auto place = FunctionRegistry::placeOf(*f);
+				if (place.section != sec) {
+					s += (sec.isEmpty() ? "" : "\n") + QString("## ") + place.section + "\n";
+					sec = place.section;
+					grp.clear();
+				}
+				if (place.group != grp && place.group != place.section) {
+					s += "\n### " + place.group + "\n";
+					grp = place.group;
+				}
+				s += f->name + (f->usesInput ? " [Input]" : "") +
+				     (f->valueHint.isEmpty() ? "" : " [Value: " + f->valueHint + "]") + " - " +
+				     f->description + "\n";
 			}
 			return s.toStdString();
 		});

@@ -62,6 +62,18 @@ public:
 	QStringList categories() const;
 	QVector<const FunctionInfo *> inCategory(const QString &cat) const;
 
+	/* Where a function sits in the pickers and references: a section ("Audio") and a
+	 * group within it ("Headphones & solo"). Finer than `category`, which stays as is
+	 * for compatibility. */
+	struct Place {
+		QString section;
+		QString group;
+	};
+	static Place placeOf(const FunctionInfo &f);
+	static QStringList sections(); /* in display order */
+	/* every function in display order: by section, then group (first seen), then as registered */
+	QVector<const FunctionInfo *> ordered() const;
+
 	bool allowRemoteLocalOnly = false; /* user setting */
 
 private:

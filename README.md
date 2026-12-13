@@ -93,16 +93,29 @@ A trigger is **WHEN** an event happens (optionally for one input), **IF** all of
 conditions are true, **DO** a list of steps. Each step can wait a number of
 milliseconds first, then runs any of the 120+ functions.
 
-* **Events:** input to program, input leaves program, input to preview, overlay in/out
-  (any channel or a specific one), media ended, media started, audio above a
-  threshold, audio below a threshold (silence detection, with a hold time), every
-  N seconds, a time of day, startup, an OBS hotkey (so MIDI controllers and Stream
-  Decks work too), streaming or recording started/stopped, Fade to Black on/off, a
-  variable changed, or manual (fired from the API or another trigger).
-* **Conditions:** program/preview is or isn't an input, input is or isn't on an
-  overlay, streaming/recording or not, variable equals or doesn't, time between,
-  faded to black or not.
-* **Steps:** any function: switch, transition, overlays, layers, audio fades, media
+* **Events:** an input can be on air in three different ways, and each has its own
+  events: it **becomes the Program input** or stops being it (OnTransitionIn/Out), it
+  **comes in on an overlay channel** or goes out (any channel or a specific one), or it
+  **appears as a layer on air** or stops being one (an enabled layer of the Program
+  input or of an input on an overlay). **Goes on air / is no longer on air** covers
+  them all, or just the ways you name in its parameter (`Program`, `Overlay`, `Layer`,
+  in any combination), and fires only when the input actually goes on or off air. A
+  graphic that is already a layer doesn't fire again when it also comes in on an
+  overlay. Other events: input to preview, media ended, media started, list ended,
+  audio above a threshold, audio below a threshold (silence detection, with a hold
+  time), every N seconds, a time of day, startup, an OBS hotkey (so MIDI controllers
+  and Stream Decks work too), streaming or recording started/stopped, Fade to Black
+  on/off, a variable changed, or manual (fired from the API or another trigger). The
+  event list is grouped under headings.
+* **Conditions:** the input is or isn't the Program input, on an overlay, a layer on
+  air or on air at all; preview is or isn't an input; streaming/recording or not;
+  faded to black or not; variable equals or doesn't; time between.
+* **Steps:** any function, picked from a list in sections and groups (Switching,
+  Overlays by channel, Layers, Inputs, Audio, Media, Titles & graphics, Cameras,
+  Video calls, Recording & streaming, External outputs, Automation). Type in the box
+  to find a function by any part of its name or what it does. The same picker is
+  used for shortcuts, and the Function Reference and `/functions` page use the same
+  groups. Functions: switch, transition, overlays, layers, audio fades, media
   control, set text, image or URL, set any OBS source setting, enable or disable
   filters, start/stop/route outputs, streaming, recording, replay buffer,
   snapshots, variables, fire another trigger, HTTP webhooks (GET/POST), run a

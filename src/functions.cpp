@@ -98,6 +98,150 @@ QVector<const FunctionInfo *> FunctionRegistry::inCategory(const QString &cat) c
 	return v;
 }
 
+QStringList FunctionRegistry::sections()
+{
+	return {"Switching",      "Overlays",       "Layers",          "Inputs",
+		"Audio",          "Media",          "Titles & graphics", "Cameras (PTZ)",
+		"Video calls",    "Recording & streaming", "External outputs", "Automation"};
+}
+
+FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
+{
+	const QString &n = f.name;
+	auto is = [&n](std::initializer_list<const char *> names) {
+		for (const char *x : names)
+			if (n == QLatin1String(x))
+				return true;
+		return false;
+	};
+	auto re = [&n](const char *pattern) { return QRegularExpression(pattern).match(n).hasMatch(); };
+
+	/* overlays: one group per channel */
+	static const QRegularExpression ovCh("^(?:OverlayInput|SetOverlay[A-Za-z]+?)(\\d)");
+	if (f.category == "Overlay") {
+		auto m = ovCh.match(n);
+		return {"Overlays", m.hasMatch() ? "Overlay channel " + m.captured(1) : "All channels"};
+	}
+	if (f.category == "Layers")
+		return {"Layers", "Layers"};
+	if (f.category == "Video Call")
+		return {"Video calls", "Video calls"};
+
+	/* switching */
+	if (re("^(Transition\\d|SetTransition(Duration|Effect)\\d)"))
+		return {"Switching", "Transition buttons 1-4"};
+	if (is({"FadeToBlack", "SetFader"}))
+		return {"Switching", "Fade to black & T-bar"};
+	if (is({"PreviewInput", "PreviewInputNext", "PreviewInputPrevious", "ActiveInput", "TakeOverProgram"}))
+		return {"Switching", "Preview & Program"};
+	if (f.category == "Transition")
+		return {"Switching", "Cut & transition effects"};
+
+	/* inputs */
+	if (is({"SetZoom", "SetPanX", "SetPanY"}))
+		return {"Inputs", "Zoom & pan"};
+	if (is({"SetInputSetting", "FilterOn", "FilterOff", "SetNDISource"}))
+		return {"Inputs", "Source settings & filters"};
+	if (is({"SetVideoDelay", "SetFrameDelay", "SetInputDelay"}))
+		return {"Inputs", "Delay"};
+	if (f.category == "Input")
+		return {"Inputs", "Add, remove & arrange"};
+
+	/* audio */
+	if (n.startsWith("AudioTool"))
+		return {"Audio", "Audio tools (EQ, compressor, gate)"};
+	if (re("Solo|^Headphones|^SetHeadphones"))
+		return {"Audio", "Headphones & solo"};
+	if (re("^(SetMasterVolume|MasterAudio)"))
+		return {"Audio", "Master"};
+	if (re("^(SetBus[A-EX]Volume|Bus[A-EX](Audio|SendToMaster))"))
+		return {"Audio", "Buses"};
+	if (is({"AudioBus", "AudioBusOn", "AudioBusOff", "SetAudioBuses", "SetBusSend"}))
+		return {"Audio", "Input routing (buses)"};
+	if (f.category == "Audio")
+		return {"Audio", "Input audio"};
+
+	/* media */
+	if (n.startsWith("Replay"))
+		return {"Media", "Instant replay"};
+	if (n.contains("Jingle"))
+		return {"Media", "Jingles"};
+	if (re("^(List|AutoPlay)") || is({"SelectIndex", "NextItem", "PreviousItem"}))
+		return {"Media", "Lists"};
+	if (f.category == "Media")
+		return {"Media", "Playback"};
+
+	/* titles, data, cameras, variables */
+	if (n.startsWith("PTZ")) {
+		if (n.startsWith("PTZMove"))
+			return {"Cameras (PTZ)", "Move"};
+		if (re("^PTZ(Zoom|Focus)"))
+			return {"Cameras (PTZ)", "Zoom & focus"};
+		return {"Cameras (PTZ)", "Presets & home"};
+	}
+	if (n.contains("Countdown"))
+		return {"Titles & graphics", "Countdowns"};
+	if (re("Score|TeamName|Period$"))
+		return {"Titles & graphics", "Scoreboards"};
+	if (n.startsWith("DataSource"))
+		return {"Titles & graphics", "Data sources"};
+	if (re("^(SetDynamic|IncrementVariable)"))
+		return {"Automation", "Variables & dynamic values"};
+	if (f.category == "Title / Data")
+		return {"Titles & graphics", "Text, images & colours"};
+
+	/* outputs */
+	if (n.contains("Streaming"))
+		return {"Recording & streaming", "Streaming"};
+	if (n.contains("MultiCorder"))
+		return {"Recording & streaming", "MultiCorder"};
+	if (n.contains("VirtualCam"))
+		return {"Recording & streaming", "Virtual camera"};
+	if (n.startsWith("Snapshot"))
+		return {"Recording & streaming", "Snapshots"};
+	if ((n.endsWith("Recording") && !n.contains("Output")) || n == "SetRecordOutput")
+		return {"Recording & streaming", "Record button"};
+	if (re("^(Fullscreen|OpenMonitor|CloseMonitors)"))
+		return {"External outputs", "Fullscreen & monitors"};
+	if (re("^(Start|Stop|StartStop)(External|Output)"))
+		return {"External outputs", "Start & stop"};
+	if (f.category == "Output")
+		return {"External outputs", "Settings"};
+
+	/* general */
+	if (n.startsWith("Trigger") || n == "FireTrigger")
+		return {"Automation", n == "TriggerObsHotkey" ? "OBS, web & programs" : "Triggers"};
+	return {"Automation", "OBS, web & programs"};
+}
+
+QVector<const FunctionInfo *> FunctionRegistry::ordered() const
+{
+	QStringList secs = sections();
+	QHash<QString, int> groupOrder; /* "section/group" -> first registration index */
+	QVector<Place> places;
+	places.reserve(m_functions.size());
+	for (int i = 0; i < m_functions.size(); i++) {
+		places << placeOf(m_functions[i]);
+		QString g = places.last().section + "/" + places.last().group;
+		if (!groupOrder.contains(g))
+			groupOrder.insert(g, i);
+	}
+	QVector<int> idx(m_functions.size());
+	for (int i = 0; i < idx.size(); i++)
+		idx[i] = i;
+	std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) {
+		qsizetype sa = secs.indexOf(places[a].section), sb = secs.indexOf(places[b].section);
+		if (sa != sb)
+			return sa < sb;
+		return groupOrder.value(places[a].section + "/" + places[a].group) <
+		       groupOrder.value(places[b].section + "/" + places[b].group);
+	});
+	QVector<const FunctionInfo *> v;
+	for (int i : idx)
+		v << &m_functions[i];
+	return v;
+}
+
 FunctionResult FunctionRegistry::execute(const QString &name, const QString &input, const QString &value,
 					 const QString &duration)
 {

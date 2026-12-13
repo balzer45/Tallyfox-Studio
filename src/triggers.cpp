@@ -35,11 +35,16 @@ void TriggerManager::destroyInstance()
 QVector<EventType> TriggerManager::eventTypes()
 {
 	return {
-		{"TransitionIn", "Input transitions to program (OnTransitionIn)", true, "", ""},
-		{"TransitionOut", "Input leaves program (OnTransitionOut)", true, "", ""},
+		{"TransitionIn", "Becomes the Program input (OnTransitionIn)", true, "", ""},
+		{"TransitionOut", "Stops being the Program input (OnTransitionOut)", true, "", ""},
+		{"OverlayIn", "Comes in on an overlay channel", true, "channel (blank = any)", ""},
+		{"OverlayOut", "Goes out of an overlay channel", true, "channel (blank = any)", ""},
+		{"LayerIn", "Appears as a layer on air (of the Program input or of an overlay)", true, "", ""},
+		{"LayerOut", "Stops being a layer on air", true, "", ""},
+		{"OnAir", "Goes on air in any of these ways", true, "ways (Program, Overlay, Layer; blank = any)", ""},
+		{"OffAir", "Is no longer on air in any of these ways", true, "ways (Program, Overlay, Layer; blank = any)",
+		 ""},
 		{"PreviewIn", "Input goes to preview", true, "", ""},
-		{"OverlayIn", "Input comes in on an overlay", true, "channel (blank = any)", ""},
-		{"OverlayOut", "Input goes out of an overlay", true, "channel (blank = any)", ""},
 		{"MediaEnded", "Media input finished playing (OnCompletion)", true, "", ""},
 		{"MediaStarted", "Media input started playing", true, "", ""},
 		{"ListEnded", "List finished its last ticked item (never while Loop is on); with Auto Next off, when the current clip finishes", true, "", ""},
@@ -63,12 +68,119 @@ QVector<EventType> TriggerManager::eventTypes()
 	};
 }
 
-QStringList TriggerManager::conditionTypes()
+QVector<ConditionType> TriggerManager::conditionTypes()
 {
-	return {"ProgramIs",        "ProgramIsNot",   "PreviewIs",    "PreviewIsNot",
-		"InputOnOverlay",   "InputNotOnOverlay", "Streaming", "NotStreaming",
-		"Recording",        "NotRecording",   "VariableEquals", "VariableNotEquals",
-		"TimeBetween",      "FadedToBlack",   "NotFadedToBlack"};
+	return {
+		{"ProgramIs", "On air", "Input is the Program input"},
+		{"ProgramIsNot", "On air", "Input is not the Program input"},
+		{"InputOnOverlay", "On air", "Input is on an overlay channel"},
+		{"InputNotOnOverlay", "On air", "Input is not on an overlay channel"},
+		{"InputIsLayer", "On air", "Input is a layer on air"},
+		{"InputNotLayer", "On air", "Input is not a layer on air"},
+		{"InputOnAir", "On air", "Input is on air in any way"},
+		{"InputNotOnAir", "On air", "Input is not on air at all"},
+		{"PreviewIs", "Preview", "Input is in preview"},
+		{"PreviewIsNot", "Preview", "Input is not in preview"},
+		{"Streaming", "Outputs", "Streaming"},
+		{"NotStreaming", "Outputs", "Not streaming"},
+		{"Recording", "Outputs", "Recording"},
+		{"NotRecording", "Outputs", "Not recording"},
+		{"FadedToBlack", "Outputs", "Faded to black"},
+		{"NotFadedToBlack", "Outputs", "Not faded to black"},
+		{"VariableEquals", "Variables & time", "Variable equals"},
+		{"VariableNotEquals", "Variables & time", "Variable doesn't equal"},
+		{"TimeBetween", "Variables & time", "Time is between"},
+	};
+}
+
+QString TriggerManager::eventGroup(const QString &id)
+{
+	static const QHash<QString, QString> g = {
+		{"TransitionIn", "On air: Program input"},   {"TransitionOut", "On air: Program input"},
+		{"OverlayIn", "On air: overlay channel"},    {"OverlayOut", "On air: overlay channel"},
+		{"LayerIn", "On air: layer"},                {"LayerOut", "On air: layer"},
+		{"OnAir", "On air: any way"},                {"OffAir", "On air: any way"},
+		{"PreviewIn", "Preview"},                    {"MediaEnded", "Media & lists"},
+		{"MediaStarted", "Media & lists"},           {"ListEnded", "Media & lists"},
+		{"AudioAbove", "Audio level"},               {"AudioBelow", "Audio level"},
+		{"Timer", "Time"},                           {"TimeOfDay", "Time"},
+		{"StreamingStarted", "Streaming, recording & FTB"}, {"StreamingStopped", "Streaming, recording & FTB"},
+		{"RecordingStarted", "Streaming, recording & FTB"}, {"RecordingStopped", "Streaming, recording & FTB"},
+		{"FadeToBlackOn", "Streaming, recording & FTB"},    {"FadeToBlackOff", "Streaming, recording & FTB"},
+	};
+	return g.value(id, "Start-up, hotkeys, variables & manual");
+}
+
+/* "Program, Overlay, Layer" -> AirProgram|AirOverlay|AirLayer; blank or nothing known = all */
+static int parseWays(const QString &s)
+{
+	int m = 0;
+	QString l = s.toLower();
+	if (l.contains("prog"))
+		m |= TriggerManager::AirProgram;
+	if (l.contains("over"))
+		m |= TriggerManager::AirOverlay;
+	if (l.contains("layer"))
+		m |= TriggerManager::AirLayer;
+	return m ? m : TriggerManager::AirAny;
+}
+
+int TriggerManager::airState(const QString &key) const
+{
+	return m_airState.value(key, 0);
+}
+
+/* how each input is on air now; dispatches LayerIn/Out and OnAir/OffAir for what changed */
+void TriggerManager::updateAirState(bool silent)
+{
+	QHash<QString, int> now;
+	auto addLayers = [&now](const QString &host) {
+		Input *in = ENGINE->inputByKey(host);
+		if (!in)
+			return;
+		for (const auto &l : in->layers)
+			if (l.enabled && !l.inputKey.isEmpty())
+				now[l.inputKey] |= AirLayer;
+	};
+	QString pgm = ENGINE->programKey();
+	if (!pgm.isEmpty()) {
+		now[pgm] |= AirProgram;
+		addLayers(pgm);
+	}
+	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++) {
+		QString k = ENGINE->overlay(ch).inputKey;
+		if (k.isEmpty())
+			continue;
+		now[k] |= AirOverlay;
+		addLayers(k);
+	}
+	if (now == m_airState)
+		return;
+	QHash<QString, int> before = m_airState;
+	m_airState = now;
+	if (silent)
+		return;
+	QSet<QString> keys;
+	for (auto it = before.cbegin(); it != before.cend(); ++it)
+		keys.insert(it.key());
+	for (auto it = now.cbegin(); it != now.cend(); ++it)
+		keys.insert(it.key());
+	for (const QString &k : keys) {
+		int a = before.value(k, 0), b = now.value(k, 0);
+		if (a == b)
+			continue;
+		if (b)
+			m_takenOff.remove(k);
+		else
+			m_takenOff[k] = true;
+		if (!(a & AirLayer) && (b & AirLayer))
+			dispatch("LayerIn", k);
+		else if ((a & AirLayer) && !(b & AirLayer))
+			dispatch("LayerOut", k);
+		QString change = QStringLiteral("%1,%2").arg(a).arg(b);
+		dispatch("OnAir", k, change);
+		dispatch("OffAir", k, change);
+	}
 }
 
 TriggerManager::TriggerManager()
@@ -119,20 +231,12 @@ void TriggerManager::connectEngine()
 		}
 	});
 	connect(e, &OpenMixEngine::transitionStarted, this, [this](const QString &in, const QString &out) {
-		if (!out.isEmpty() && out != in)
-			m_takenOff[out] = true;
-		if (!in.isEmpty())
-			m_takenOff.remove(in);
 		if (!out.isEmpty())
 			dispatch("TransitionOut", out);
 		if (!in.isEmpty())
 			dispatch("TransitionIn", in);
 	});
 	connect(e, &OpenMixEngine::overlayChanged, this, [this](int ch, const QString &key, bool in) {
-		if (in)
-			m_takenOff.remove(key);
-		else if (ENGINE->programKey() != key)
-			m_takenOff[key] = true;
 		dispatch(in ? "OverlayIn" : "OverlayOut", key, QString::number(ch + 1));
 	});
 	connect(e, &OpenMixEngine::inputsChanged, this, [this]() {
@@ -148,6 +252,7 @@ void TriggerManager::connectEngine()
 		[this](const QString &name, const QString &) { dispatch("VariableChanged", QString(), name); });
 	auto lastPreview = std::make_shared<QString>();
 	connect(e, &OpenMixEngine::tallyChanged, this, [this, lastPreview]() {
+		updateAirState();
 		QString pv = ENGINE->previewKey();
 		if (pv != *lastPreview) {
 			*lastPreview = pv;
@@ -307,6 +412,7 @@ void TriggerManager::clear()
 	for (auto &t : m_triggers)
 		disarm(t.get());
 	m_triggers.clear();
+	m_takenOff.clear();
 	emit triggersChanged();
 }
 
@@ -353,6 +459,12 @@ void TriggerManager::dispatch(const QString &event, const QString &inputKey, con
 		if ((event == "OverlayIn" || event == "OverlayOut") && !t->param.trimmed().isEmpty() &&
 		    t->param.trimmed() != param)
 			continue;
+		if (event == "OnAir" || event == "OffAir") {
+			int w = parseWays(t->param);
+			int a = param.section(',', 0, 0).toInt() & w, b = param.section(',', 1, 1).toInt() & w;
+			if (event == "OnAir" ? (a || !b) : (!a || b))
+				continue;
+		}
 		if (event == "VariableChanged") {
 			if (!t->param.trimmed().isEmpty() && t->param.trimmed() != param)
 				continue;
@@ -384,6 +496,14 @@ bool TriggerManager::conditionsMet(const Trigger &t) const
 			ok = ENGINE->isOnOverlay(key);
 		else if (c.type == "InputNotOnOverlay")
 			ok = !ENGINE->isOnOverlay(key);
+		else if (c.type == "InputIsLayer")
+			ok = airState(key) & AirLayer;
+		else if (c.type == "InputNotLayer")
+			ok = !(airState(key) & AirLayer);
+		else if (c.type == "InputOnAir")
+			ok = airState(key) != 0;
+		else if (c.type == "InputNotOnAir")
+			ok = airState(key) == 0;
 		else if (c.type == "Streaming")
 			ok = obs_frontend_streaming_active();
 		else if (c.type == "NotStreaming")
@@ -500,7 +620,7 @@ void TriggerManager::run(Trigger *t, const QString &inputKey)
 		return;
 	/* it finished, but someone had already taken it off air: they chose what comes next */
 	if (t->yieldToOperator && (t->event == "MediaEnded" || t->event == "ListEnded") &&
-	    m_takenOff.value(inputKey) && ENGINE->programKey() != inputKey && !ENGINE->isOnOverlay(inputKey)) {
+	    m_takenOff.value(inputKey) && !airState(inputKey)) {
 		Input *in = ENGINE->inputByKey(inputKey);
 		obs_log(LOG_INFO, "Trigger '%s' skipped (%s): %s was already taken off air", t->name.toUtf8().constData(),
 			t->event.toUtf8().constData(), in ? in->title.toUtf8().constData() : "the input");
@@ -638,4 +758,6 @@ void TriggerManager::load(obs_data_t *data)
 		t.hotkeyData = hk.Get();
 		add(t);
 	}
+	/* what's on air in the loaded project is where we start, not a change */
+	updateAirState(true);
 }

@@ -66,6 +66,12 @@ struct EventType {
 	QString param2Hint;
 };
 
+struct ConditionType {
+	QString id;
+	QString group;
+	QString label;
+};
+
 class TriggerManager : public QObject {
 	Q_OBJECT
 public:
@@ -73,7 +79,13 @@ public:
 	static void destroyInstance();
 
 	static QVector<EventType> eventTypes();
-	static QStringList conditionTypes();
+	static QVector<ConditionType> conditionTypes();
+	static QString eventGroup(const QString &eventId); /* heading for the event list */
+
+	/* how an input is on air: as the Program input, on an overlay channel, as an enabled
+	 * layer of either (any combination) */
+	enum AirWay { AirProgram = 1, AirOverlay = 2, AirLayer = 4, AirAny = 7 };
+	int airState(const QString &key) const;
 
 	int count() const { return (int)m_triggers.size(); }
 	Trigger *at(int i) { return (i >= 0 && i < count()) ? m_triggers[i].get() : nullptr; }
@@ -112,6 +124,8 @@ private:
 	void pollLevels();
 	/* inputs taken off air (out of Program / off their overlay) and not back on since */
 	QHash<QString, bool> m_takenOff;
+	QHash<QString, int> m_airState; /* AirWay bits per input on air */
+	void updateAirState(bool silent = false); /* silent: just note it (project loaded) */
 
 	std::vector<std::unique_ptr<Trigger>> m_triggers;
 	QTimer m_clock;      /* 1 s: time-of-day triggers */
