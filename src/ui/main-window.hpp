@@ -250,8 +250,15 @@ private:
 	QToolButton *m_transMenuBtn[4];
 	QSpinBox *m_transDur[4];
 	QPushButton *m_ovBtn[8];
-	QHBoxLayout *m_ovLayout;
 	QPushButton *m_ftb;
+	/* the buttons between Preview and Output, by id (quick, cut, t1-t4, ftb, ovl, ov1-ov8,
+	 * tbar): each can be hidden (Settings: switcherHidden) */
+	QHash<QString, QWidget *> m_switchItem;
+	QScrollArea *m_switchScroll = nullptr;
+	bool switcherShows(const QString &id) const;
+	void applySwitcherButtons();
+	void showSwitcherButtonsMenu(const QPoint &globalPos);
+	void showOverlayMenu(int ch, const QPoint &globalPos);
 	QSlider *m_tbar;
 	bool m_tbarInverted = false;
 	bool m_tbarUpdating = false;

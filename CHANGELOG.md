@@ -3,6 +3,29 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.22.0
+
+- **The transition buttons are always reachable.** Quick Play, CUT, the four transitions,
+  FTB and the overlay channels between Preview and Output now scroll when the window is
+  short, instead of being cut off. The T-bar stays beside them, and the mouse wheel
+  scrolls the list (a transition's duration box only takes the wheel once you click
+  into it).
+- **The overlay channel buttons have moved into that column**, under the transitions,
+  with All Off. That gives the input tiles the row they used to take. They work as
+  before: click to bring the channel's last input back in (or the preview input the
+  first time) or take it out; right-click for Put preview on it, effect, duration and
+  position.
+- **Choose which buttons show there.** Click **Choose buttons…** at the bottom of the
+  list, or right-click an empty spot in it, and untick what you don't use (any
+  transition, Quick Play, CUT, FTB, the T-bar, each overlay channel). Show all brings
+  everything back. The choice is remembered.
+- **Overlay channels in the web controller work like the app's.** The Switcher tab has
+  the overlay channel buttons and All off. Each button shows what is on the channel, or
+  what a tap brings back. Tap to bring the last input back in (the preview input the
+  first time) or take it out. Long-press or right-click for Put preview on it, effect,
+  duration and position (Fullscreen or a PIP box). The Overlays tab has the same
+  buttons and a Settings… button, next to the inputs you can put on each channel.
+
 ## 0.21.0
 
 - **The Record button now works like MultiCorder, for one output you choose.**

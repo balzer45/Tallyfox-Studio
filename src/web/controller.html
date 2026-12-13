@@ -51,8 +51,11 @@ h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mu
 .pic{position:relative;aspect-ratio:16/9;background:#000;width:100%}
 .pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .pic .off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#555;font-size:.85rem}
-.tcol{display:flex;flex-direction:column;gap:.4rem;min-width:8.5rem}
+.tcol{display:flex;flex-direction:column;gap:.4rem;min-width:8.5rem;max-width:13rem}
 .tcol button{padding:.75rem .5rem}.tcol button small{display:block;font-weight:400;color:var(--mut);font-size:.72rem}
+.tcol .ovh{display:flex;justify-content:space-between;align-items:center;font-size:.75rem;color:var(--mut);font-weight:700;letter-spacing:.05em;margin-top:.2rem}.tcol .ovh button{padding:.3rem .5rem;font-size:.75rem}
+.ovgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3rem}.tcol .ovgrid button,button.ovm{padding:.45rem .45rem;font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.pop label{display:block;margin:.45rem 0 .15rem;color:var(--mut);font-size:.8rem}.pop select,.pop input[type=number]{width:100%}
 .tcol .cut{font-size:1.1rem}.tcol .ftb.on{background:#000;border-color:var(--pgm);color:var(--pgm)}
 .tbarbox{display:flex;justify-content:center;flex:1;min-height:6rem}
 .inputs{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--tile,11rem),1fr));gap:.55rem}
@@ -103,7 +106,7 @@ h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mu
 .item{display:flex;gap:.5rem;padding:.5rem .6rem;border-bottom:1px solid var(--line);cursor:pointer}
 .item:last-child{border-bottom:0}.item.cur{background:#173d20}.item.off{opacity:.45}.item .d{margin-left:auto;color:var(--mut);font-family:ui-monospace,monospace}
 .ovrow{display:flex;gap:.5rem;align-items:center;padding:.5rem 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.ovrow .ch{font-weight:700;width:6rem}.ovrow .cur{width:11rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ovrow .ch{font-weight:700;width:6rem}.ovrow .ovm{width:12rem;flex:none;padding:.6rem .6rem;font-size:.9rem;font-weight:700}.ovrow .cur{width:11rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chips{display:flex;gap:.3rem;flex-wrap:wrap;flex:1}.chips button{padding:.35rem .55rem;font-size:.82rem}
 .trigs{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:.5rem}
 .trig{display:flex;flex-direction:column;align-items:stretch;text-align:left;padding:.75rem}
@@ -111,7 +114,7 @@ h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mu
 .outs td,.outs th{padding:.45rem .5rem;border-bottom:1px solid var(--line);text-align:left}.outs{border-collapse:collapse;width:100%}
 .set label{display:flex;gap:.6rem;align-items:center;padding:.45rem 0}
 .kbd{font-family:ui-monospace,monospace;background:var(--line);padding:.05rem .35rem;border-radius:.25rem}
-@media (max-width:760px){.mons{grid-template-columns:1fr 1fr}.tcol{grid-column:1/-1;order:3;flex-direction:row;flex-wrap:wrap}.tcol button{flex:1}.tbarbox{display:none}.strip{width:6.6rem}}
+@media (max-width:760px){.mons{grid-template-columns:1fr 1fr}.tcol{grid-column:1/-1;order:3;flex-direction:row;flex-wrap:wrap}.tcol button{flex:1}.tbarbox{display:none}.tcol{max-width:none}.tcol .ovh,.tcol .ovgrid{flex-basis:100%}.tcol .ovh button{flex:none}.tcol .ovgrid{grid-template-columns:repeat(auto-fill,minmax(7rem,1fr))}.strip{width:6.6rem}}
 </style></head><body>
 <header>
  <div class="top"><span class="dot" id="dot" title="Connection"></span><h1>Tallyfox<small id="proj"></small></h1>
@@ -229,6 +232,7 @@ V.switcher={
   tc.append(el('button',{cls:'cut',onclick:()=>fn('Cut')},'CUT'));
   S.transitions.forEach((t,i)=>tc.append(el('button',{cls:i===0?'on':'',id:'tr'+i,onclick:()=>fn('Transition'+(i+1))},t.effect,el('small',{},t.duration+' ms'))));
   tc.append(el('button',{cls:'ftb red',id:'ftb',onclick:()=>fn('FadeToBlack')},'FTB'));
+  if(S.overlays.length)tc.append(el('div',{cls:'ovh'},'OVERLAY',el('button',{onclick:()=>fn('OverlayInputAllOff'),title:'Take every overlay channel out'},'All off')),el('div',{cls:'ovgrid'},S.overlays.map((_,ch)=>ovButton(ch))));
   const tb=fader({max:255,value:S.tbar,marks:[],onchange:v=>fn('SetFader',{Value:Math.round(v)}),onend:v=>{if(v>=250)fn('SetFader',{Value:255})}});
   tb.id='tbar';tb.title='T-bar';tc.append(el('div',{cls:'tbarbox'},tb));
   m.append(el('section',{},el('div',{cls:'mons'},pv,tc,pg)));
@@ -251,7 +255,7 @@ V.switcher={
  update(){
   const pv=inputByN(S.preview),pg=inputByN(S.program);
   $('#pvName').textContent=pv?pv.n+'  '+pv.title:'—';$('#pgName').textContent=pg?pg.n+'  '+pg.title:'—';
-  $('#ftb').classList.toggle('on',S.ftb);
+  $('#ftb').classList.toggle('on',S.ftb);ovUpdate();
   const tb=$('#tbar');if(tb)tb.set(S.tbar);
   const onOv=new Set(S.overlays.map((n,ch)=>n+'_'+ch));
   for(const i of S.inputs){const c=document.querySelector('.inp[data-n="'+i.n+'"]');if(!c)continue;
@@ -357,17 +361,40 @@ function sendPop(anchor,n,b){
   p.append(t,r,el('div',{cls:'row',style:'margin-top:.5rem'},el('button',{onclick:()=>{r.value=100;show(100);fn('SetBusSend',{Input:n,Value:busName(b)+',100'})}},'Reset to 0 dB'),el('button',{onclick:closePop},'Close')))}
  document.body.append(p);const rc=anchor.getBoundingClientRect();p.style.left=Math.max(8,Math.min(innerWidth-p.offsetWidth-8,rc.left))+'px';p.style.top=Math.max(8,rc.top-p.offsetHeight-8)+'px';popEl=p;
 }
+/* ---- overlay channel buttons (as in the app): tap = the channel's last input in / out (the
+ * preview input the first time); long-press or right-click = preview on it, effect, position */
+function ovLabel(ch){const on=inputByN(S.overlays[ch]),inf=(S.overlayInfo||[])[ch]||{},last=on?null:inputByN(inf.last);return on?(ch+1)+': '+on.title:last?(ch+1)+' ('+last.title+')':String(ch+1)}
+function ovButton(ch){
+ const b=el('button',{cls:'ovl ovm','data-ch':ch,title:'Tap: bring the last input used on overlay '+(ch+1)+' back in (the preview input if it has none yet), or take it out. Long-press or right-click: put the preview on it, effect, duration and position',onclick:()=>{if(b._lp){b._lp=0;return}fn('OverlayInput'+(ch+1))}},ovLabel(ch));
+ b.addEventListener('contextmenu',e=>{e.preventDefault();ovPop(b,ch)});
+ let lt=0;b.addEventListener('pointerdown',()=>{b._lp=0;lt=setTimeout(()=>{b._lp=1;ovPop(b,ch)},550)});
+ for(const t of['pointerup','pointerleave','pointercancel'])b.addEventListener(t,()=>clearTimeout(lt));
+ return b}
+function ovUpdate(){document.querySelectorAll('button.ovm').forEach(b=>{const ch=+b.dataset.ch,t=ovLabel(ch);if(b.textContent!==t)b.textContent=t;b.classList.toggle('on',!!inputByN(S.overlays[ch]))})}
+function ovPop(anchor,ch){
+ closePop();const inf=(S.overlayInfo||[])[ch];if(!inf)return;const N=ch+1,pv=inputByN(S.preview);
+ const p=el('div',{cls:'pop'},el('b',{},'Overlay '+N));
+ if(pv)p.append(el('button',{style:'display:block;width:100%;margin-top:.5rem',disabled:S.overlays[ch]===pv.n,onclick:()=>{fn('OverlayInput'+N+'In',{Input:pv.n});closePop()}},'Put preview on it ('+pv.n+'  '+pv.title+')'));
+ const effs=S.effects||[];
+ p.append(el('label',{},'Effect'),el('select',{onchange:e=>{inf.effect=e.target.value;fn('SetOverlayEffect'+N,{Value:inf.effect,Duration:inf.duration})}},effs.map(([id,name])=>el('option',{value:id,selected:id===inf.effect},name))));
+ p.append(el('label',{},'Duration (ms)'),el('input',{type:'number',min:0,max:60000,step:50,value:inf.duration,onchange:e=>{inf.duration=Math.max(0,+e.target.value|0);fn('SetOverlayEffect'+N,{Value:inf.effect,Duration:inf.duration})}}));
+ const pos=[['Fullscreen','Fullscreen']].concat((S.pipBoxes||[]).map(([id,name])=>[id,'PIP - '+name]));if(inf.pos==='Custom')pos.push(['Custom','Custom PIP box (set in the app)']);
+ p.append(el('label',{},'Position'),el('select',{onchange:e=>{if(e.target.value!=='Custom')fn('SetOverlayPosition'+N,{Value:e.target.value})}},pos.map(([id,name])=>el('option',{value:id,selected:id===inf.pos},name))));
+ p.append(el('div',{cls:'row',style:'margin-top:.6rem'},el('button',{cls:'ovl'+(inputByN(S.overlays[ch])?' on':''),onclick:()=>{fn('OverlayInput'+N+'Out');closePop()}},'Take out'),el('button',{onclick:closePop},'Close')));
+ document.body.append(p);const rc=anchor.getBoundingClientRect();p.style.left=Math.max(8,Math.min(innerWidth-p.offsetWidth-8,rc.left))+'px';
+ p.style.top=(rc.top-p.offsetHeight-8>=8?rc.top-p.offsetHeight-8:Math.max(8,Math.min(innerHeight-p.offsetHeight-8,rc.bottom+8)))+'px';popEl=p;
+}
 /* ---- overlays ---- */
 V.overlays={
  sig(){return JSON.stringify([S.overlays.length,S.inputs.map(i=>[i.n,i.title])])},
  build(m){
-  const sec=el('section',{cls:'card'},el('div',{cls:'row',style:'justify-content:space-between'},el('h2',{},'Overlay channels'),el('button',{onclick:()=>fn('OverlayInputAllOff')},'All off')));
+  const sec=el('section',{cls:'card'},el('div',{cls:'row',style:'justify-content:space-between'},el('h2',{},'Overlay channels'),el('button',{onclick:()=>fn('OverlayInputAllOff')},'All off')),el('p',{cls:'muted'},'Tap a channel to bring its last input back in (the preview input the first time) or take it out; long-press or right-click it for effect, duration and position. Or tap an input below to put it on that channel.'));
   S.overlays.forEach((_,ch)=>{
    const chips=el('div',{cls:'chips'},S.inputs.map(i=>el('button',{cls:'ovl','data-n':i.n,onclick:()=>fn('OverlayInput'+(ch+1)+'In',{Input:i.n})},i.n+' '+i.title)));
-   sec.append(el('div',{cls:'ovrow',id:'ovr'+ch},el('span',{cls:'ch'},'Overlay '+(ch+1)),el('span',{cls:'cur'}),el('button',{cls:'ovl out',onclick:()=>fn('OverlayInput'+(ch+1)+'Out')},'Out'),el('button',{onclick:()=>fn('OverlayInput'+(ch+1)+'Zoom'),title:'PIP / fullscreen'},'PIP ⇄ Full'),chips))});
+   sec.append(el('div',{cls:'ovrow',id:'ovr'+ch},ovButton(ch),el('button',{cls:'ovl out',onclick:()=>fn('OverlayInput'+(ch+1)+'Out')},'Out'),el('button',{onclick:()=>fn('OverlayInput'+(ch+1)+'Zoom'),title:'PIP / fullscreen'},'PIP ⇄ Full'),el('button',{onclick:e=>ovPop(e.currentTarget,ch),title:'Effect, duration and position'},'Settings…'),chips))});
   m.append(sec);
  },
- update(){S.overlays.forEach((n,ch)=>{const r=$('#ovr'+ch);if(!r)return;const i=inputByN(n);r.querySelector('.cur').textContent=i?i.n+'  '+i.title:'—';r.querySelector('.out').classList.toggle('on',!!i);r.querySelectorAll('.chips button').forEach(b=>b.classList.toggle('on',+b.dataset.n===n))})}
+ update(){ovUpdate();S.overlays.forEach((n,ch)=>{const r=$('#ovr'+ch);if(!r)return;const i=inputByN(n);r.querySelector('.out').classList.toggle('on',!!i);r.querySelectorAll('.chips button').forEach(b=>b.classList.toggle('on',+b.dataset.n===n))})}
 };
 /* ---- titles ---- */
 V.titles={

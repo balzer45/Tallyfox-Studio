@@ -111,7 +111,11 @@ QPushButton#transBtn { font-weight: 600; min-height: 30px; background: #2f4f7a; 
 QPushButton#quickPlay { font-weight: 600; min-height: 30px; background: #1f5e33; border-color: #2e8b4a; }
 QPushButton#ftbBtn { font-weight: 700; min-height: 30px; }
 QPushButton#ftbBtn:checked { background: #000; color: #ff4d4d; border-color: #ff4d4d; }
-QPushButton#ovBtn { min-height: 18px; padding: 1px 4px; font-size: 11px; }
+QPushButton#ovBtn { min-height: 18px; padding: 1px 4px; font-size: 11px; text-align: left; }
+QScrollArea#switchScroll QScrollBar:vertical { background: #1b1d21; width: 10px; border-radius: 5px; }
+QScrollArea#switchScroll QScrollBar::handle:vertical { background: #6b7280; min-height: 24px; border-radius: 5px; }
+QScrollArea#switchScroll QScrollBar::add-line:vertical, QScrollArea#switchScroll QScrollBar::sub-line:vertical { height: 0; }
+QToolButton#chooseBtns { background: transparent; border: none; color: #8b919a; font-size: 11px; }
 QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; font-weight: 600; }
 QPushButton#barBtn { min-width: 84px; font-weight: 600; }
 QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
@@ -1733,90 +1737,10 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	});
 
 	topLayout->addWidget(pvPane, 5);
-	/* the transition buttons scroll when the row is short, so they don't stop it shrinking */
-	auto *transScroll = new QScrollArea(top);
-	transScroll->setFrameShape(QFrame::NoFrame);
-	transScroll->setWidgetResizable(true);
-	transScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	transScroll->setWidget(buildTransitionPanel());
-	transScroll->setFixedWidth(230 + transScroll->verticalScrollBar()->sizeHint().width());
-	transScroll->setMinimumHeight(60);
-	topLayout->addWidget(transScroll, 0);
+	/* Quick Play, CUT, the transitions, FTB and the overlay channels: always reachable, the
+	 * list scrolls when the row is short (the T-bar stays beside it) */
+	topLayout->addWidget(buildTransitionPanel(), 0);
 	topLayout->addWidget(pgPane, 5);
-
-	/* ---- overlay channel row ---- */
-	auto *ovRow = new QWidget(root);
-	m_ovLayout = new QHBoxLayout(ovRow);
-	m_ovLayout->setContentsMargins(0, 0, 0, 0);
-	m_ovLayout->setSpacing(4);
-	auto *ovLabel = new QLabel("OVERLAY", ovRow);
-	ovLabel->setStyleSheet("color:#9aa1ab;font-weight:600;");
-	m_ovLayout->addWidget(ovLabel);
-	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
-		m_ovBtn[ch] = new QPushButton(QString::number(ch + 1), ovRow);
-		m_ovBtn[ch]->setObjectName("ovBtn");
-		m_ovBtn[ch]->setFocusPolicy(Qt::NoFocus);
-		m_ovBtn[ch]->setToolTip("Click: bring the last input used on this overlay back in (the preview input "
-					"if it has none yet), or take it out. Right-click: put the preview input on it, "
-					"and settings.");
-		m_ovBtn[ch]->setContextMenuPolicy(Qt::CustomContextMenu);
-		connect(m_ovBtn[ch], &QPushButton::clicked, this, [ch]() {
-			ENGINE->overlayToggle(ch, QString()); /* on/off with the channel's own input */
-		});
-		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this, [this, ch](const QPoint &p) {
-			QMenu m;
-			OverlayChannel &o = ENGINE->overlay(ch);
-			if (Input *pv = ENGINE->inputByKey(ENGINE->previewKey())) {
-				QAction *a = m.addAction(QStringLiteral("Put preview on it (%1  %2)")
-								 .arg(ENGINE->indexOf(pv->key) + 1)
-								 .arg(pv->title),
-							 [ch, key = pv->key]() { ENGINE->overlayIn(ch, key); });
-				a->setEnabled(o.inputKey != pv->key);
-				m.addSeparator();
-			}
-			QMenu *eff = m.addMenu("Effect");
-			for (auto &t : OpenMixEngine::availableTransitions()) {
-				QAction *a = eff->addAction(t.second, [ch, id = t.first]() {
-					ENGINE->setOverlayEffect(ch, id, ENGINE->overlay(ch).durationMs);
-				});
-				a->setCheckable(true);
-				a->setChecked(t.first == o.type);
-			}
-			m.addAction(QStringLiteral("Duration (%1 ms)…").arg(o.durationMs), [this, ch]() {
-				bool ok = false;
-				int ms = QInputDialog::getInt(this, "Overlay duration", "Milliseconds:",
-							      ENGINE->overlay(ch).durationMs, 0, 60000, 50, &ok);
-				if (ok)
-					ENGINE->setOverlayEffect(ch, ENGINE->overlay(ch).type, ms);
-			});
-			QMenu *pos = m.addMenu(o.pip ? "Position: PIP" : "Position: Fullscreen");
-			{
-				QAction *a = pos->addAction("Fullscreen", [ch]() { ENGINE->setOverlayFullscreen(ch); });
-				a->setCheckable(true);
-				a->setChecked(!o.pip);
-				pos->addSeparator();
-				for (int i = 0; i < kOverlayPresetCount; i++) {
-					const OverlayPreset &pr = kOverlayPresets[i];
-					QAction *b = pos->addAction(QString("PIP - ") + pr.name, [ch, i]() {
-						const OverlayPreset &q = kOverlayPresets[i];
-						ENGINE->setOverlayPosition(ch, true, q.x, q.y, q.w, q.h);
-					});
-					b->setCheckable(true);
-					b->setChecked(o.pip && qFuzzyCompare(o.x + 1, pr.x + 1) && qFuzzyCompare(o.y + 1, pr.y + 1) &&
-						      qFuzzyCompare(o.w + 1, pr.w + 1) && qFuzzyCompare(o.h + 1, pr.h + 1));
-				}
-				pos->addSeparator();
-				pos->addAction("Custom PIP box…", [this, ch]() { editOverlayPosition(ch); });
-			}
-			m.addAction("Take out", [ch]() { ENGINE->overlayOut(ch); });
-			m.exec(m_ovBtn[ch]->mapToGlobal(p));
-		});
-		m_ovLayout->addWidget(m_ovBtn[ch], 1);
-	}
-	auto *allOff = new QPushButton("All Off", ovRow);
-	allOff->setFocusPolicy(Qt::NoFocus);
-	connect(allOff, &QPushButton::clicked, this, []() { ENGINE->overlayAllOff(); });
-	m_ovLayout->addWidget(allOff);
 
 	/* ---- bottom: inputs | mixer ---- */
 	auto *split = new QSplitter(Qt::Horizontal, root);
@@ -1977,7 +1901,6 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	auto *lowerLayout = new QVBoxLayout(lower);
 	lowerLayout->setContentsMargins(0, 0, 0, 0);
 	lowerLayout->setSpacing(6);
-	lowerLayout->addWidget(ovRow, 0);
 	lowerLayout->addWidget(split, 1);
 	vsplit->addWidget(top);
 	vsplit->addWidget(lower);
@@ -2481,34 +2404,52 @@ void OpenMixWindow::connectUpdatePrompts()
 QWidget *OpenMixWindow::buildTransitionPanel()
 {
 	auto *panel = new QWidget(this);
-	panel->setFixedWidth(230);
-	auto *v = new QVBoxLayout(panel);
-	v->setContentsMargins(0, 0, 0, 0);
-	v->setSpacing(4);
+	auto *h = new QHBoxLayout(panel);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(4);
 
-	auto *h = new QHBoxLayout();
-	auto *col = new QVBoxLayout();
+	/* the buttons scroll when the row is short, so they never get cut off and don't stop
+	 * the row shrinking */
+	auto *scroll = new QScrollArea(panel);
+	scroll->setObjectName("switchScroll");
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	scroll->setMinimumHeight(60);
+	m_switchScroll = scroll;
+	auto *list = new QWidget(scroll);
+	list->setObjectName("switchList");
+	list->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(list, &QWidget::customContextMenuRequested, this,
+		[this, list](const QPoint &p) { showSwitcherButtonsMenu(list->mapToGlobal(p)); });
+	auto *col = new QVBoxLayout(list);
+	col->setContentsMargins(0, 0, 2, 0);
 	col->setSpacing(4);
 
-	auto *quick = new QPushButton("Quick Play", panel);
+	auto *quick = new QPushButton("Quick Play", list);
 	quick->setObjectName("quickPlay");
 	quick->setToolTip("Transition 1 from the preview input");
 	connect(quick, &QPushButton::clicked, this, []() { ENGINE->transition(0); });
 	col->addWidget(quick);
+	m_switchItem["quick"] = quick;
 
-	auto *cut = new QPushButton("CUT", panel);
+	auto *cut = new QPushButton("CUT", list);
 	cut->setObjectName("cutBtn");
 	connect(cut, &QPushButton::clicked, this, []() { ENGINE->cut(); });
 	col->addWidget(cut);
+	m_switchItem["cut"] = cut;
 
 	for (int i = 0; i < kTransitionButtons; i++) {
-		auto *row = new QHBoxLayout();
+		auto *rowW = new QWidget(list);
+		auto *row = new QHBoxLayout(rowW);
+		row->setContentsMargins(0, 0, 0, 0);
 		row->setSpacing(2);
-		m_transBtn[i] = new QPushButton(panel);
+		m_transBtn[i] = new QPushButton(rowW);
 		m_transBtn[i]->setObjectName("transBtn");
 		m_transBtn[i]->setFocusPolicy(Qt::NoFocus);
 		connect(m_transBtn[i], &QPushButton::clicked, this, [i]() { ENGINE->transition(i); });
-		m_transMenuBtn[i] = new QToolButton(panel);
+		m_transMenuBtn[i] = new QToolButton(rowW);
 		m_transMenuBtn[i]->setText("▾");
 		m_transMenuBtn[i]->setPopupMode(QToolButton::InstantPopup);
 		auto *menu = new QMenu(m_transMenuBtn[i]);
@@ -2527,11 +2468,14 @@ QWidget *OpenMixWindow::buildTransitionPanel()
 					[i]() { ENGINE->openTransitionProperties(i); });
 		});
 		m_transMenuBtn[i]->setMenu(menu);
-		m_transDur[i] = new QSpinBox(panel);
+		m_transDur[i] = new QSpinBox(rowW);
 		m_transDur[i]->setRange(0, 60000);
 		m_transDur[i]->setSingleStep(100);
 		m_transDur[i]->setSuffix(" ms");
 		m_transDur[i]->setFixedWidth(78);
+		/* the wheel scrolls the panel; it only changes the duration once the box has focus */
+		m_transDur[i]->setFocusPolicy(Qt::StrongFocus);
+		m_transDur[i]->installEventFilter(this);
 		connect(m_transDur[i], &QSpinBox::valueChanged, this, [i](int ms) {
 			if (ENGINE->transitionSlot(i).durationMs != ms)
 				ENGINE->setTransitionDuration(i, ms);
@@ -2539,10 +2483,11 @@ QWidget *OpenMixWindow::buildTransitionPanel()
 		row->addWidget(m_transBtn[i], 1);
 		row->addWidget(m_transMenuBtn[i]);
 		row->addWidget(m_transDur[i]);
-		col->addLayout(row);
+		col->addWidget(rowW);
+		m_switchItem[QStringLiteral("t%1").arg(i + 1)] = rowW;
 	}
 
-	m_ftb = new QPushButton("FTB", panel);
+	m_ftb = new QPushButton("FTB", list);
 	m_ftb->setObjectName("ftbBtn");
 	m_ftb->setCheckable(true);
 	m_ftb->setToolTip("Fade to black");
@@ -2551,19 +2496,179 @@ QWidget *OpenMixWindow::buildTransitionPanel()
 		m_ftb->setChecked(ENGINE->isFadedToBlack());
 	});
 	col->addWidget(m_ftb);
+	m_switchItem["ftb"] = m_ftb;
+
+	/* the overlay channels: OVERLAY + All Off, then one button per channel */
+	{
+		auto *hdrW = new QWidget(list);
+		auto *hdr = new QHBoxLayout(hdrW);
+		hdr->setContentsMargins(0, 4, 0, 0);
+		hdr->setSpacing(4);
+		auto *ovLabel = new QLabel("OVERLAY", hdrW);
+		ovLabel->setStyleSheet("color:#9aa1ab;font-weight:600;");
+		auto *allOff = new QPushButton("All Off", hdrW);
+		allOff->setObjectName("ovBtn");
+		allOff->setFocusPolicy(Qt::NoFocus);
+		allOff->setToolTip("Take every overlay channel out");
+		connect(allOff, &QPushButton::clicked, this, []() { ENGINE->overlayAllOff(); });
+		hdr->addWidget(ovLabel, 1);
+		hdr->addWidget(allOff);
+		col->addWidget(hdrW);
+		m_switchItem["ovl"] = hdrW;
+	}
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		m_ovBtn[ch] = new QPushButton(QString::number(ch + 1), list);
+		m_ovBtn[ch]->setObjectName("ovBtn");
+		m_ovBtn[ch]->setFocusPolicy(Qt::NoFocus);
+		m_ovBtn[ch]->setMinimumWidth(1); /* long input names are shortened, not widening the panel */
+		m_ovBtn[ch]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+		m_ovBtn[ch]->setToolTip("Click: bring the last input used on this overlay back in (the preview input "
+					"if it has none yet), or take it out. Right-click: put the preview input on it, "
+					"and settings.");
+		m_ovBtn[ch]->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(m_ovBtn[ch], &QPushButton::clicked, this, [ch]() {
+			ENGINE->overlayToggle(ch, QString()); /* on/off with the channel's own input */
+		});
+		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this,
+			[this, ch](const QPoint &p) { showOverlayMenu(ch, m_ovBtn[ch]->mapToGlobal(p)); });
+		col->addWidget(m_ovBtn[ch]);
+		m_switchItem[QStringLiteral("ov%1").arg(ch + 1)] = m_ovBtn[ch];
+	}
+
+	auto *choose = new QToolButton(list);
+	choose->setText("Choose buttons…");
+	choose->setObjectName("chooseBtns");
+	choose->setToolTip("Pick which buttons show here (also: right-click an empty spot)");
+	choose->setFocusPolicy(Qt::NoFocus);
+	connect(choose, &QToolButton::clicked, this,
+		[this, choose]() { showSwitcherButtonsMenu(choose->mapToGlobal(QPoint(0, choose->height()))); });
+	col->addWidget(choose, 0, Qt::AlignHCenter);
 	col->addStretch(1);
+	scroll->setWidget(list);
 
 	m_tbar = new QSlider(Qt::Vertical, panel);
 	m_tbar->setObjectName("tbar");
 	m_tbar->setRange(0, 1000);
 	m_tbar->setInvertedAppearance(true);
 	m_tbar->setToolTip("T-bar (manual transition 1)");
+	m_tbar->setMinimumHeight(40);
 	connect(m_tbar, &QSlider::valueChanged, this, &OpenMixWindow::onTBar);
+	m_switchItem["tbar"] = m_tbar;
 
-	h->addLayout(col, 1);
+	h->addWidget(scroll, 1);
 	h->addWidget(m_tbar);
-	v->addLayout(h, 1);
+	panel->setFixedWidth(240 + scroll->verticalScrollBar()->sizeHint().width());
+	applySwitcherButtons();
 	return panel;
+}
+
+bool OpenMixWindow::switcherShows(const QString &id) const
+{
+	static const QRegularExpression sep(QStringLiteral("\\s*,\\s*"));
+	return !OpenMixSettings::get().switcherHidden.split(sep, Qt::SkipEmptyParts).contains(id);
+}
+
+void OpenMixWindow::applySwitcherButtons()
+{
+	for (auto it = m_switchItem.cbegin(); it != m_switchItem.cend(); ++it) {
+		bool show = switcherShows(it.key());
+		if (it.key().startsWith("ov") && it.key() != "ovl")
+			show = show && it.key().mid(2).toInt() <= ENGINE->overlayChannelCount();
+		/* setVisible(true) on a widget whose parent isn't shown yet would make it a window */
+		if (it.value()->isVisibleTo(it.value()->parentWidget()) != show)
+			it.value()->setVisible(show);
+	}
+}
+
+void OpenMixWindow::showSwitcherButtonsMenu(const QPoint &globalPos)
+{
+	QMenu m;
+	m.addSection("Buttons between Preview and Output");
+	auto add = [&](QMenu *menu, const QString &id, const QString &text) {
+		QAction *a = menu->addAction(text);
+		a->setCheckable(true);
+		a->setChecked(switcherShows(id));
+		connect(a, &QAction::toggled, this, [this, id](bool on) {
+			static const QRegularExpression sep(QStringLiteral("\\s*,\\s*"));
+			QStringList hidden = OpenMixSettings::get().switcherHidden.split(sep, Qt::SkipEmptyParts);
+			hidden.removeAll(id);
+			if (!on)
+				hidden.append(id);
+			OpenMixSettings::get().switcherHidden = hidden.join(',');
+			OpenMixSettings::get().save();
+			applySwitcherButtons();
+		});
+	};
+	add(&m, "quick", "Quick Play");
+	add(&m, "cut", "CUT");
+	for (int i = 0; i < kTransitionButtons; i++)
+		add(&m, QStringLiteral("t%1").arg(i + 1),
+		    QStringLiteral("Transition %1 (%2)")
+			    .arg(i + 1)
+			    .arg(OpenMixEngine::transitionDisplayName(ENGINE->transitionSlot(i).type)));
+	add(&m, "ftb", "FTB (fade to black)");
+	add(&m, "tbar", "T-bar");
+	m.addSeparator();
+	add(&m, "ovl", "OVERLAY heading and All Off");
+	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++)
+		add(&m, QStringLiteral("ov%1").arg(ch + 1), QStringLiteral("Overlay %1").arg(ch + 1));
+	m.addSeparator();
+	m.addAction("Show all", [this]() {
+		OpenMixSettings::get().switcherHidden.clear();
+		OpenMixSettings::get().save();
+		applySwitcherButtons();
+	});
+	m.exec(globalPos);
+}
+
+void OpenMixWindow::showOverlayMenu(int ch, const QPoint &globalPos)
+{
+	QMenu m;
+	OverlayChannel &o = ENGINE->overlay(ch);
+	if (Input *pv = ENGINE->inputByKey(ENGINE->previewKey())) {
+		QAction *a = m.addAction(QStringLiteral("Put preview on it (%1  %2)")
+						 .arg(ENGINE->indexOf(pv->key) + 1)
+						 .arg(pv->title),
+					 [ch, key = pv->key]() { ENGINE->overlayIn(ch, key); });
+		a->setEnabled(o.inputKey != pv->key);
+		m.addSeparator();
+	}
+	QMenu *eff = m.addMenu("Effect");
+	for (auto &t : OpenMixEngine::availableTransitions()) {
+		QAction *a = eff->addAction(t.second, [ch, id = t.first]() {
+			ENGINE->setOverlayEffect(ch, id, ENGINE->overlay(ch).durationMs);
+		});
+		a->setCheckable(true);
+		a->setChecked(t.first == o.type);
+	}
+	m.addAction(QStringLiteral("Duration (%1 ms)…").arg(o.durationMs), [this, ch]() {
+		bool ok = false;
+		int ms = QInputDialog::getInt(this, "Overlay duration", "Milliseconds:",
+					      ENGINE->overlay(ch).durationMs, 0, 60000, 50, &ok);
+		if (ok)
+			ENGINE->setOverlayEffect(ch, ENGINE->overlay(ch).type, ms);
+	});
+	QMenu *pos = m.addMenu(o.pip ? "Position: PIP" : "Position: Fullscreen");
+	{
+		QAction *a = pos->addAction("Fullscreen", [ch]() { ENGINE->setOverlayFullscreen(ch); });
+		a->setCheckable(true);
+		a->setChecked(!o.pip);
+		pos->addSeparator();
+		for (int i = 0; i < kOverlayPresetCount; i++) {
+			const OverlayPreset &pr = kOverlayPresets[i];
+			QAction *b = pos->addAction(QString("PIP - ") + pr.name, [ch, i]() {
+				const OverlayPreset &q = kOverlayPresets[i];
+				ENGINE->setOverlayPosition(ch, true, q.x, q.y, q.w, q.h);
+			});
+			b->setCheckable(true);
+			b->setChecked(o.pip && qFuzzyCompare(o.x + 1, pr.x + 1) && qFuzzyCompare(o.y + 1, pr.y + 1) &&
+				      qFuzzyCompare(o.w + 1, pr.w + 1) && qFuzzyCompare(o.h + 1, pr.h + 1));
+		}
+		pos->addSeparator();
+		pos->addAction("Custom PIP box…", [this, ch]() { editOverlayPosition(ch); });
+	}
+	m.addAction("Take out", [ch]() { ENGINE->overlayOut(ch); });
+	m.exec(globalPos);
 }
 
 void OpenMixWindow::onTBar(int value)
@@ -2727,16 +2832,17 @@ void OpenMixWindow::refreshTally()
 		t->refreshTally();
 	refreshOutputMedia();
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
-		bool visible = ch < ENGINE->overlayChannelCount();
-		m_ovBtn[ch]->setVisible(visible);
 		Input *in = ENGINE->inputByKey(ENGINE->overlay(ch).inputKey);
 		Input *last = in ? nullptr : ENGINE->inputByKey(ENGINE->overlay(ch).lastInputKey);
 		/* off: show which input a click brings back */
-		m_ovBtn[ch]->setText(in     ? QStringLiteral("%1: %2").arg(ch + 1).arg(in->title)
+		const QString text = in     ? QStringLiteral("%1: %2").arg(ch + 1).arg(in->title)
 				     : last ? QStringLiteral("%1 (%2)").arg(ch + 1).arg(last->title)
-					    : QString::number(ch + 1));
+					    : QString::number(ch + 1);
+		if (m_ovBtn[ch]->text() != text)
+			m_ovBtn[ch]->setText(text);
 		setProp(m_ovBtn[ch], "active", in != nullptr);
 	}
+	applySwitcherButtons(); /* the channel count can change */
 	m_ftb->setChecked(ENGINE->isFadedToBlack());
 }
 
@@ -3160,6 +3266,12 @@ bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 		layoutMixerStrips();
 	else if (obj == m_inputScroll && ev->type() == QEvent::Resize)
 		layoutTiles();
+	else if (ev->type() == QEvent::Wheel && m_switchScroll && qobject_cast<QSpinBox *>(obj) &&
+		 !static_cast<QWidget *>(obj)->hasFocus()) {
+		/* a transition's duration box under the pointer: scroll the panel instead */
+		QCoreApplication::sendEvent(m_switchScroll->verticalScrollBar(), ev);
+		return true;
+	}
 	return QMainWindow::eventFilter(obj, ev);
 }
 

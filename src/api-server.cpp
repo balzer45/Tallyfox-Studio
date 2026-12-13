@@ -1051,6 +1051,41 @@ QByteArray ApiServer::stateJson()
 	for (int ch = 0; ch < e->overlayChannelCount(); ch++)
 		overlays.append(e->indexOf(e->overlay(ch).inputKey) + 1);
 	root["overlays"] = overlays;
+	/* what the switcher's overlay buttons show and their settings: the input a click brings
+	 * back, the effect, its duration and where the channel is placed */
+	QJsonArray overlayInfo;
+	for (int ch = 0; ch < e->overlayChannelCount(); ch++) {
+		const OverlayChannel &o = e->overlay(ch);
+		QString pos = o.pip ? QStringLiteral("Custom") : QStringLiteral("Fullscreen");
+		for (int i = 0; o.pip && i < kOverlayPresetCount; i++) {
+			const OverlayPreset &p = kOverlayPresets[i];
+			if (qFuzzyCompare(o.x + 1, p.x + 1) && qFuzzyCompare(o.y + 1, p.y + 1) &&
+			    qFuzzyCompare(o.w + 1, p.w + 1) && qFuzzyCompare(o.h + 1, p.h + 1)) {
+				pos = QLatin1String(p.id);
+				break;
+			}
+		}
+		overlayInfo.append(QJsonObject{{"last", e->indexOf(o.lastInputKey) + 1},
+					       {"effect", o.type},
+					       {"duration", o.durationMs},
+					       {"pos", pos}});
+	}
+	root["overlayInfo"] = overlayInfo;
+	/* the effects and PIP boxes to choose from (made once: they don't change while OBS runs) */
+	static const QJsonArray effects = []() {
+		QJsonArray a;
+		for (auto &t : OpenMixEngine::availableTransitions())
+			a.append(QJsonArray{t.first, t.second});
+		return a;
+	}();
+	root["effects"] = effects;
+	static const QJsonArray pipBoxes = []() {
+		QJsonArray a;
+		for (int i = 0; i < kOverlayPresetCount; i++)
+			a.append(QJsonArray{QLatin1String(kOverlayPresets[i].id), QString::fromUtf8(kOverlayPresets[i].name)});
+		return a;
+	}();
+	root["pipBoxes"] = pipBoxes;
 
 	QJsonArray trans;
 	for (int i = 0; i < kTransitionButtons; i++) {
