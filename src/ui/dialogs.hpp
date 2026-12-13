@@ -222,6 +222,7 @@ public:
 	OutputEditDialog(const QString &id, QWidget *parent = nullptr);
 	void accept() override;
 	void showRecordingTab(); /* open on the File (recorder) or Recording tab */
+	void hideButtons();      /* embedded where the host window saves it (calls accept()) */
 
 private:
 	void fillDecklinkModes();
@@ -232,6 +233,7 @@ private:
 
 	QString m_id;
 	QString m_kind;
+	class QDialogButtonBox *m_buttons = nullptr;
 	QLineEdit *m_name;
 	QComboBox *m_feed;
 	QCheckBox *m_autoStart;
@@ -305,6 +307,26 @@ private:
 	QWidget *m_holder = nullptr;
 	QPointer<OutputEditDialog> m_editor;
 	class QDialogButtonBox *m_obsButtons = nullptr;
+};
+
+/* MultiCorder (right-click the MultiCorder button): Outputs, Inputs (ISO), Recording settings */
+class MultiCorderDialog : public QDialog {
+	Q_OBJECT
+public:
+	explicit MultiCorderDialog(QWidget *parent = nullptr);
+	void reject() override;
+
+private:
+	void reload();
+	void refreshStatus();
+	void editOutput(const QString &id);
+	void setInput(const QString &key, bool on);
+	void setAllInputs(bool on);
+	class QTabWidget *m_tabs = nullptr;
+	QTableWidget *m_outTable = nullptr;
+	QTableWidget *m_inTable = nullptr;
+	QPushButton *m_removeExtra = nullptr;
+	QPointer<OutputEditDialog> m_isoEditor;
 };
 
 /* ---- Triggers ---- */

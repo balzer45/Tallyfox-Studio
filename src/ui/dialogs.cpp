@@ -30,6 +30,7 @@
 #include <QComboBox>
 #include <QUuid>
 #include <QDialogButtonBox>
+#include <QMenu>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <deque>
@@ -1743,9 +1744,10 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	auto *root = new QVBoxLayout(this);
 	auto *info = new QLabel(
 		"Add as many outputs as you like: SDI / HDMI out of Blackmagic cards, any HDMI / DisplayPort screen or "
-		"projector, NDI, RTMP / SRT / RIST streams and ISO recorders. Each output carries its own feed (Program, "
+		"projector, NDI and RTMP / SRT / RIST streams. Each output carries its own feed (Program, "
 		"clean Program, Preview, Multiview, Overlays-only, any input, or any OBS scene/source) and its own "
-		"choice of overlay channels.",
+		"choice of overlay channels. Recordings live on the Record and MultiCorder buttons (right-click "
+		"them); each output can also record itself on its Recording tab.",
 		this);
 	info->setWordWrap(true);
 	root->addWidget(info);
@@ -1793,8 +1795,6 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 		   ExternalOutputManager::outputTypeExists("ffmpeg_mpegts_muxer");
 	addButton("Stream (RTMP / SRT)", "stream", "Stream", enc,
 		  "RTMP, RTMPS, SRT or RIST with broadcast encoding settings (CBR, GOP, profile...)");
-	addButton("Recorder", "record", "Recorder", ExternalOutputManager::outputTypeExists("ffmpeg_muxer"),
-		  "ISO-record any feed with hardware or x264 encoding");
 	addRow->addStretch(1);
 	root->addLayout(addRow);
 
@@ -2221,6 +2221,27 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	connect(buttons, &QDialogButtonBox::accepted, this, &OutputEditDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	root->addWidget(buttons);
+	m_buttons = buttons;
+
+	/* recorders by their role (see ExternalOutputManager::recorderRole) */
+	const QString role = ExternalOutputManager::recorderRole(o);
+	if (role == "button") {
+		setWindowTitle("Record button");
+		tabs->setTabText(0, "What to record");
+		if (auto *l = qobject_cast<QLabel *>(form->labelForField(m_feed)))
+			l->setText("Picture");
+		if (auto *l = qobject_cast<QLabel *>(form->labelForField(m_name)))
+			l->setText("Name (for file names)");
+	} else if (role == "iso_settings") {
+		/* only how they record: each input recording's picture and sound are its input's */
+		setWindowTitle("Input recordings");
+		tabs->removeTab(tabs->indexOf(general));
+		general->hide();
+		/* "Next file" shows an input's name, as the recordings will have */
+		m_name->setText(ENGINE->inputCount() ? ENGINE->inputAt(0)->title : QStringLiteral("Camera 1"));
+	} else if (role == "extra") {
+		setWindowTitle("Recording");
+	}
 }
 
 void OutputEditDialog::buildStreamTab(QTabWidget *tabs, obs_data_t *s)
@@ -2741,6 +2762,12 @@ void OutputEditDialog::fillDecklinkModes()
 	obs_properties_destroy(props);
 }
 
+void OutputEditDialog::hideButtons()
+{
+	if (m_buttons)
+		m_buttons->hide();
+}
+
 void OutputEditDialog::showRecordingTab()
 {
 	auto *tabs = findChild<QTabWidget *>();
@@ -2756,23 +2783,19 @@ void OutputEditDialog::showRecordingTab()
 
 RecordSettingsDialog::RecordSettingsDialog(QWidget *parent) : QDialog(parent)
 {
-	setWindowTitle("Recording settings (Record button)");
+	setWindowTitle("Record button");
 	resize(680, 720);
 	auto *root = new QVBoxLayout(this);
-	auto *help = new QLabel("The <b>Record</b> button records one output, like MultiCorder but just this one. A "
-				"<b>recorder</b> output records the picture chosen on its General tab (Program, Preview, "
-				"an input, Multiview…); any other output (SDI, HDMI, NDI, a stream) records exactly "
-				"what it sends.",
+	auto *help = new QLabel("The <b>Record</b> button records one picture with its sound to a file: Program, "
+				"Preview, Multiview, one input… Choose what it records and how. To record several "
+				"things at once (outputs, each input on its own), use <b>MultiCorder</b>.",
 				this);
 	help->setWordWrap(true);
 	root->addWidget(help);
 	auto *row = new QHBoxLayout();
-	row->addWidget(new QLabel("Output to record", this));
+	row->addWidget(new QLabel("Record with", this));
 	m_target = new QComboBox(this);
 	row->addWidget(m_target, 1);
-	auto *newRec = new QPushButton("New recorder", this);
-	newRec->setToolTip("Add a recorder output (Program to start with; choose its picture on its General tab)");
-	row->addWidget(newRec);
 	root->addLayout(row);
 	m_note = new QLabel(this);
 	m_note->setWordWrap(true);
@@ -2786,47 +2809,35 @@ RecordSettingsDialog::RecordSettingsDialog(QWidget *parent) : QDialog(parent)
 	connect(m_obsButtons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 	root->addWidget(m_obsButtons);
 
-	connect(newRec, &QPushButton::clicked, this, [this]() {
-		const QString id = OUTPUTS->add("record", QStringLiteral("Recording %1").arg(OUTPUTS->count() + 1));
-		if (id.isEmpty())
-			return;
-		OUTPUTS->setFeed(id, "program");
-		OUTPUTS->setRecordTarget(id);
-		fillTargets();
-	});
 	connect(m_target, &QComboBox::activated, this, [this](int) {
-		OUTPUTS->setRecordTarget(m_target->currentData().toString());
-		showTarget(m_target->currentData().toString());
+		const QString t = m_target->currentData().toString();
+		OUTPUTS->setRecordTarget(t);
+		showTarget(OUTPUTS->resolveRecordTarget(true));
 	});
 	fillTargets();
 }
 
 void RecordSettingsDialog::fillTargets()
 {
-	const QString cur = OUTPUTS->resolveRecordTarget(false);
+	const QString cur = OUTPUTS->resolveRecordTarget(true);
+	ExternalOutput *co = OUTPUTS->byId(cur);
 	m_target->blockSignals(true);
 	m_target->clear();
-	for (int i = 0; i < OUTPUTS->count(); i++) {
-		ExternalOutput *o = OUTPUTS->at(i);
-		if (!o || o->kind == "replay")
-			continue;
-		m_target->addItem(QStringLiteral("%1   (%2, %3)")
-					  .arg(o->name, ExternalOutputManager::kindLabel(o->kind),
-					       ExternalOutputManager::feedLabel(o->feed)),
-				  o->id);
-	}
+	m_target->addItem("Tallyfox (choose the picture, sound, file and encoder below)", QString());
 	m_target->addItem("OBS's own recording (Program, with OBS's recording settings)",
 			  QString::fromLatin1(ExternalOutputManager::kRecordObs));
-	if (cur.isEmpty())
-		m_target->insertItem(0, "Program: a recorder is made the first time you record", QString());
-	m_target->setCurrentIndex(std::max(0, m_target->findData(cur)));
+	if (co && co->kind != "record") /* chosen through the API */
+		m_target->addItem(QStringLiteral("%1's own recording").arg(co->name), co->id);
+	m_target->setCurrentIndex(cur == ExternalOutputManager::kRecordObs ? 1
+				  : co && co->kind != "record"             ? 2
+									   : 0);
 	m_target->blockSignals(false);
-	/* changing the output while it records would leave that recording running unseen */
+	/* changing it while it records would leave that recording running unseen */
 	const bool busy = OUTPUTS->recordButtonActive();
 	m_target->setEnabled(!busy);
 	showTarget(cur);
 	if (busy)
-		m_note->setText("Recording now: stop it to record a different output. " + m_note->text());
+		m_note->setText("Recording now: stop it to switch to the other way of recording. " + m_note->text());
 }
 
 void RecordSettingsDialog::showTarget(const QString &target)
@@ -2835,30 +2846,296 @@ void RecordSettingsDialog::showTarget(const QString &target)
 		m_editor->disconnect(this);
 		m_editor->deleteLater();
 	}
-	ExternalOutput *o = target.isEmpty() || target == ExternalOutputManager::kRecordObs ? nullptr
-											      : OUTPUTS->byId(target);
+	ExternalOutput *o = target == ExternalOutputManager::kRecordObs ? nullptr : OUTPUTS->byId(target);
 	m_obsButtons->setVisible(!o);
 	if (target == ExternalOutputManager::kRecordObs)
 		m_note->setText("OBS records Program to the folder, format and encoder set in OBS's own Settings → "
 				"Output → Recording. Tallyfox's file naming and numbering don't apply there.");
-	else if (!o)
-		m_note->setText("Press Record and Tallyfox adds a recorder output for Program, or choose \"New "
-				"recorder\" to set it up first.");
+	else if (o && o->kind != "record")
+		m_note->setText("This output's own recording: its Recording tab (file name, numbering, format, "
+				"encoder, audio tracks). OK saves them.");
 	else
-		m_note->setText(o->kind == "record"
-					? QStringLiteral("File name, numbering, format and encoder: the File tab. The "
-							 "picture: the General tab. OK saves them.")
-					: QStringLiteral("This output's own recording: the Recording tab (file name, "
-							 "numbering, format, encoder, audio tracks). OK saves them."));
+		m_note->setText("What to record: the picture, its overlays and the audio tracks. File: the name, "
+				"numbering and format. Encoding: the encoder and quality. OK saves them.");
 	if (!o)
 		return;
 	m_editor = new OutputEditDialog(o->id, m_holder);
 	m_editor->setWindowFlags(Qt::Widget);
 	m_holder->layout()->addWidget(m_editor);
-	m_editor->showRecordingTab();
+	if (o->kind != "record")
+		m_editor->showRecordingTab();
 	m_editor->show();
 	/* the editor's OK / Cancel close this window */
 	connect(m_editor, &QDialog::finished, this, [this](int r) { done(r); });
+}
+
+/* ------------------------------------------------------------------ */
+/* MultiCorder                                                        */
+
+MultiCorderDialog::MultiCorderDialog(QWidget *parent) : QDialog(parent)
+{
+	setWindowTitle("MultiCorder");
+	resize(820, 640);
+	auto *root = new QVBoxLayout(this);
+	auto *help = new QLabel("<b>MultiCorder</b> records everything ticked here at once, each to its own file: "
+				"outputs (exactly what each sends), inputs on their own (with their isolated audio) and "
+				"any extra pictures such as Clean or Multiview.",
+				this);
+	help->setWordWrap(true);
+	root->addWidget(help);
+	m_tabs = new QTabWidget(this);
+	root->addWidget(m_tabs, 1);
+
+	auto makeTable = [this](const QStringList &headers) {
+		auto *t = new QTableWidget(0, (int)headers.size(), this);
+		t->setHorizontalHeaderLabels(headers);
+		t->setSelectionBehavior(QAbstractItemView::SelectRows);
+		t->setSelectionMode(QAbstractItemView::SingleSelection);
+		t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+		t->verticalHeader()->hide();
+		for (int c = 0; c < (int)headers.size() - 1; c++)
+			t->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+		t->horizontalHeader()->setSectionResizeMode((int)headers.size() - 1, QHeaderView::Stretch);
+		return t;
+	};
+
+	/* ---- Outputs ---- */
+	{
+		auto *page = new QWidget(m_tabs);
+		auto *v = new QVBoxLayout(page);
+		auto *h = new QLabel("Tick the outputs to record. Each records exactly what it sends, with the file and "
+				     "encoder set on its Recording tab (Recording settings…). Extra recordings record "
+				     "any picture without an output for it.",
+				     page);
+		h->setWordWrap(true);
+		v->addWidget(h);
+		m_outTable = makeTable({"Record", "Output", "Type", "Picture", "Now"});
+		v->addWidget(m_outTable, 1);
+		connect(m_outTable, &QTableWidget::cellDoubleClicked, this, [this](int row) {
+			if (QTableWidgetItem *it = m_outTable->item(row, 1))
+				editOutput(it->data(Qt::UserRole).toString());
+		});
+		auto *row = new QHBoxLayout();
+		auto *edit = new QPushButton("Recording settings…", page);
+		connect(edit, &QPushButton::clicked, this, [this]() {
+			QTableWidgetItem *it = m_outTable->item(m_outTable->currentRow(), 1);
+			if (it)
+				editOutput(it->data(Qt::UserRole).toString());
+		});
+		auto *addExtra = new QPushButton("Add an extra recording ▾", page);
+		auto *menu = new QMenu(addExtra);
+		for (const char *f : {"program", "clean", "preview", "multiview", "overlays"})
+			menu->addAction(ExternalOutputManager::feedLabel(QLatin1String(f)), this, [this, f]() {
+				const QString feed = QLatin1String(f);
+				OUTPUTS->addExtraRecording(feed, ExternalOutputManager::feedLabel(feed));
+				reload();
+			});
+		addExtra->setMenu(menu);
+		m_removeExtra = new QPushButton("Remove", page);
+		m_removeExtra->setToolTip("Remove the selected extra recording");
+		connect(m_removeExtra, &QPushButton::clicked, this, [this]() {
+			QTableWidgetItem *it = m_outTable->item(m_outTable->currentRow(), 1);
+			ExternalOutput *o = it ? OUTPUTS->byId(it->data(Qt::UserRole).toString()) : nullptr;
+			if (!o || ExternalOutputManager::recorderRole(o) != "extra")
+				return;
+			if (OUTPUTS->isRecording(o->id))
+				OUTPUTS->stopRecording(o->id);
+			OUTPUTS->remove(o->id);
+			reload();
+		});
+		connect(m_outTable, &QTableWidget::currentCellChanged, this, [this](int r) {
+			QTableWidgetItem *it = m_outTable->item(r, 1);
+			ExternalOutput *o = it ? OUTPUTS->byId(it->data(Qt::UserRole).toString()) : nullptr;
+			m_removeExtra->setEnabled(o && ExternalOutputManager::recorderRole(o) == "extra");
+		});
+		m_removeExtra->setEnabled(false);
+		row->addWidget(edit);
+		row->addWidget(addExtra);
+		row->addWidget(m_removeExtra);
+		row->addStretch(1);
+		v->addLayout(row);
+		m_tabs->addTab(page, "Outputs");
+	}
+
+	/* ---- Inputs ---- */
+	{
+		auto *page = new QWidget(m_tabs);
+		auto *v = new QVBoxLayout(page);
+		auto *h = new QLabel("Tick the inputs to record on their own (ISO): each gets its own file with its "
+				     "clean picture (no overlays) and its own audio, isolated, taken before its fader so "
+				     "it is always there. File and encoder: the Recording settings tab. Every input "
+				     "recorded is one more encoder: keep an eye on the CPU / GPU.",
+				     page);
+		h->setWordWrap(true);
+		v->addWidget(h);
+		m_inTable = makeTable({"Record", "#", "Input", "Audio", "Now"});
+		v->addWidget(m_inTable, 1);
+		auto *row = new QHBoxLayout();
+		auto *all = new QPushButton("All", page);
+		auto *none = new QPushButton("None", page);
+		connect(all, &QPushButton::clicked, this, [this]() { setAllInputs(true); });
+		connect(none, &QPushButton::clicked, this, [this]() { setAllInputs(false); });
+		row->addWidget(all);
+		row->addWidget(none);
+		row->addStretch(1);
+		v->addLayout(row);
+		m_tabs->addTab(page, "Inputs");
+	}
+
+	/* ---- Recording settings (the input recordings) ---- */
+	{
+		auto *page = new QWidget(m_tabs);
+		auto *v = new QVBoxLayout(page);
+		auto *h = new QLabel("How the input recordings are made: the file name, numbering, format and "
+				     "encoder, the same for every input. {name} is the input's name, so the default "
+				     "makes \"Camera 1 - date - time.mkv\". An output's own recording has its settings "
+				     "on the Outputs tab (Recording settings…).",
+				     page);
+		h->setWordWrap(true);
+		v->addWidget(h);
+		m_isoEditor = new OutputEditDialog(OUTPUTS->isoSettingsId(), page);
+		m_isoEditor->setWindowFlags(Qt::Widget);
+		m_isoEditor->hideButtons();
+		v->addWidget(m_isoEditor, 1);
+		m_isoEditor->show();
+		m_tabs->addTab(page, "Recording settings");
+	}
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+	connect(buttons, &QDialogButtonBox::rejected, this, &MultiCorderDialog::reject);
+	root->addWidget(buttons);
+
+	connect(OUTPUTS, &ExternalOutputManager::outputsChanged, this, &MultiCorderDialog::reload);
+	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &MultiCorderDialog::reload);
+	/* the "Now" column, while this window is open */
+	auto *timer = new QTimer(this);
+	timer->setInterval(1000);
+	connect(timer, &QTimer::timeout, this, &MultiCorderDialog::refreshStatus);
+	timer->start();
+	reload();
+}
+
+void MultiCorderDialog::reject()
+{
+	/* Close keeps the input recordings' settings, like OK */
+	if (m_isoEditor)
+		m_isoEditor->accept();
+	QDialog::reject();
+}
+
+void MultiCorderDialog::editOutput(const QString &id)
+{
+	ExternalOutput *o = OUTPUTS->byId(id);
+	if (!o)
+		return;
+	OutputEditDialog dlg(id, this);
+	if (o->kind != "record")
+		dlg.showRecordingTab();
+	dlg.exec();
+	reload();
+}
+
+void MultiCorderDialog::setAllInputs(bool on)
+{
+	QStringList keys;
+	for (int i = 0; i < ENGINE->inputCount(); i++)
+		keys << ENGINE->inputAt(i)->key;
+	for (const QString &k : keys)
+		setInput(k, on);
+	reload();
+}
+
+void MultiCorderDialog::setInput(const QString &key, bool on)
+{
+	const bool had = OUTPUTS->isoRecorderFor(key) != nullptr;
+	if (had == on)
+		return;
+	OUTPUTS->setInputIso(key, on); /* with MultiCorder running, it starts / stops now */
+}
+
+static QString nowText(const QString &id)
+{
+	if (!OUTPUTS->isRecording(id)) {
+		ExternalOutput *o = OUTPUTS->byId(id);
+		const QString err = o ? (o->kind == "record" ? o->lastError : o->recError) : QString();
+		return err.isEmpty() ? QString() : "⚠ " + err;
+	}
+	ExternalOutput *o = OUTPUTS->byId(id);
+	const qint64 ms = o ? QDateTime::currentMSecsSinceEpoch() - o->recStartMs : 0;
+	return QStringLiteral("● REC %1  %2")
+		.arg(QTime(0, 0).addMSecs((int)std::clamp<qint64>(ms, 0, 86399000)).toString("HH:mm:ss"))
+		.arg(o ? QFileInfo(o->recPath).fileName() : QString());
+}
+
+void MultiCorderDialog::reload()
+{
+	/* outputs: the external ones, then the extra recordings */
+	std::vector<ExternalOutput *> outs;
+	for (int i = 0; i < OUTPUTS->count(); i++)
+		if (ExternalOutput *o = OUTPUTS->at(i); o && o->kind != "replay")
+			outs.push_back(o);
+	for (ExternalOutput *o : OUTPUTS->recorders("extra"))
+		outs.push_back(o);
+	const int keepRow = m_outTable->currentRow();
+	m_outTable->setRowCount((int)outs.size());
+	for (int r = 0; r < (int)outs.size(); r++) {
+		ExternalOutput *o = outs[r];
+		const bool extra = o->kind == "record";
+		auto *cb = new QCheckBox(m_outTable);
+		cb->setChecked(OUTPUTS->inMultiCorder(o));
+		cb->setStyleSheet("margin-left: 12px;");
+		const QString id = o->id;
+		connect(cb, &QCheckBox::toggled, this, [this, id](bool on) {
+			QTimer::singleShot(0, this, [id, on]() { OUTPUTS->setInMultiCorder(id, on); });
+		});
+		m_outTable->setCellWidget(r, 0, cb);
+		auto *name = new QTableWidgetItem(o->name);
+		name->setData(Qt::UserRole, o->id);
+		m_outTable->setItem(r, 1, name);
+		m_outTable->setItem(r, 2, new QTableWidgetItem(extra ? QStringLiteral("Extra recording")
+								     : ExternalOutputManager::kindLabel(o->kind)));
+		m_outTable->setItem(r, 3, new QTableWidgetItem(ExternalOutputManager::feedLabel(o->feed)));
+		m_outTable->setItem(r, 4, new QTableWidgetItem(nowText(o->id)));
+	}
+	if (keepRow >= 0 && keepRow < m_outTable->rowCount())
+		m_outTable->selectRow(keepRow);
+
+	m_inTable->setRowCount(ENGINE->inputCount());
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		ExternalOutput *iso = OUTPUTS->isoRecorderFor(in->key);
+		auto *cb = new QCheckBox(m_inTable);
+		cb->setChecked(iso != nullptr);
+		cb->setStyleSheet("margin-left: 12px;");
+		const QString key = in->key;
+		connect(cb, &QCheckBox::toggled, this, [this, key](bool on) {
+			/* after this slot: setting it up changes the outputs, which rebuilds this table */
+			QTimer::singleShot(0, this, [this, key, on]() { setInput(key, on); });
+		});
+		m_inTable->setCellWidget(i, 0, cb);
+		m_inTable->setItem(i, 1, new QTableWidgetItem(QString::number(i + 1)));
+		auto *name = new QTableWidgetItem(in->title);
+		name->setData(Qt::UserRole, in->key);
+		m_inTable->setItem(i, 2, name);
+		const bool audio = in->source && (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO);
+		m_inTable->setItem(i, 3, new QTableWidgetItem(audio ? QStringLiteral("Its own (isolated)")
+								    : QStringLiteral("None (silent track)")));
+		m_inTable->setItem(i, 4, new QTableWidgetItem(iso ? nowText(iso->id) : QString()));
+	}
+}
+
+void MultiCorderDialog::refreshStatus()
+{
+	for (int r = 0; r < m_outTable->rowCount(); r++)
+		if (QTableWidgetItem *it = m_outTable->item(r, 1))
+			if (QTableWidgetItem *now = m_outTable->item(r, 4))
+				now->setText(nowText(it->data(Qt::UserRole).toString()));
+	for (int r = 0; r < m_inTable->rowCount(); r++)
+		if (QTableWidgetItem *it = m_inTable->item(r, 2)) {
+			ExternalOutput *iso = OUTPUTS->isoRecorderFor(it->data(Qt::UserRole).toString());
+			if (QTableWidgetItem *now = m_inTable->item(r, 4))
+				now->setText(iso ? nowText(iso->id) : QString());
+		}
 }
 
 void OutputEditDialog::accept()

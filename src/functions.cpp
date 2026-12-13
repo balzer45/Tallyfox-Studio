@@ -1947,19 +1947,36 @@ void FunctionRegistry::registerAll()
 		    return OUTPUTS->startRecordButton(&err) ? FunctionResult::success() : FunctionResult::fail(err);
 	    });
 	add("SetRecordOutput", X,
-	    "Choose what the Record button records: Value = output #/name, or OBS for OBS's own recording", false,
-	    "output #/name", [](const FunctionCall &c) {
+	    "Choose what the Record button records: Value = Program, Clean, Preview, Multiview, Overlays, "
+	    "an input (number or name, or Input), or OBS for OBS's own recording",
+	    true, "what to record", [](const FunctionCall &c) {
 		    const QString v = c.value.trimmed();
 		    if (v.compare("obs", Qt::CaseInsensitive) == 0) {
 			    OUTPUTS->setRecordTarget(ExternalOutputManager::kRecordObs);
 			    return FunctionResult::success();
 		    }
-		    ExternalOutput *o = OUTPUTS->resolve(v);
-		    if (!o)
-			    return FunctionResult::fail("Output not found");
-		    if (o->kind == "replay")
-			    return FunctionResult::fail("A replay buffer can't be the Record button's output");
-		    OUTPUTS->setRecordTarget(o->id);
+		    QString feed;
+		    for (const char *f : {"program", "clean", "preview", "multiview", "overlays"})
+			    if (v.compare(QLatin1String(f), Qt::CaseInsensitive) == 0)
+				    feed = QLatin1String(f);
+		    if (feed.isEmpty()) {
+			    Input *in = ENGINE->resolveInput(c.input.isEmpty() ? v : c.input);
+			    if (in) {
+				    feed = "input:" + in->key;
+			    } else if (ExternalOutput *o = OUTPUTS->resolve(v);
+				       o && o->kind != "record" && o->kind != "replay") {
+				    /* an external output's own recording */
+				    OUTPUTS->setRecordTarget(o->id);
+				    return FunctionResult::success();
+			    } else {
+				    return FunctionResult::fail("Nothing called \"" + v + "\" to record");
+			    }
+		    }
+		    const QString id = OUTPUTS->recordButtonRecorder(true);
+		    if (OUTPUTS->isRecording(id) && OUTPUTS->byId(id) && OUTPUTS->byId(id)->feed != feed)
+			    return FunctionResult::fail("Stop the recording first");
+		    OUTPUTS->setFeed(id, feed);
+		    OUTPUTS->setRecordTarget(QString());
 		    return FunctionResult::success();
 	    });
 	add("PauseRecording", X, "Pause/resume recording", false, "", [](const FunctionCall &) {
@@ -2257,7 +2274,10 @@ void FunctionRegistry::registerAll()
 		    }
 		    return OUTPUTS->startRecording(o->id) ? FunctionResult::success() : FunctionResult::fail(o->recError);
 	    });
-	add("StartMultiCorder", X, "Start recording every output ticked 'Include in MultiCorder'", false, "",
+	add("StartMultiCorder", X,
+	    "Start the MultiCorder: every output ticked in it, every input ticked (its own picture and "
+	    "isolated audio) and the extra recordings ticked",
+	    false, "",
 	    [](const FunctionCall &) {
 		    OUTPUTS->startMultiCorder();
 		    return FunctionResult::success();
@@ -2271,6 +2291,46 @@ void FunctionRegistry::registerAll()
 		OUTPUTS->multiCorderActive() ? OUTPUTS->stopMultiCorder() : OUTPUTS->startMultiCorder();
 		return FunctionResult::success();
 	});
+	/* on / off / toggle (empty = toggle) */
+	auto onOffToggle = [](const QString &v, bool cur, bool &out) {
+		const QString t = v.trimmed().toLower();
+		if (t.isEmpty() || t == "toggle")
+			out = !cur;
+		else if (t == "on" || t == "1" || t == "true")
+			out = true;
+		else if (t == "off" || t == "0" || t == "false")
+			out = false;
+		else
+			return false;
+		return true;
+	};
+	add("SetMultiCorderInput", X,
+	    "Record an input in the MultiCorder (its own picture and isolated audio). Value = on, off or toggle",
+	    true, "on/off/toggle", [onOffToggle](const FunctionCall &c) {
+		    Input *in = ENGINE->resolveInput(c.input);
+		    if (!in)
+			    return noInput(c);
+		    bool on = false;
+		    if (!onOffToggle(c.value, OUTPUTS->isoRecorderFor(in->key) != nullptr, on))
+			    return FunctionResult::fail("Value = on, off or toggle");
+		    OUTPUTS->setInputIso(in->key, on);
+		    return FunctionResult::success();
+	    });
+	add("SetMultiCorderOutput", X,
+	    "Include an output's recording in the MultiCorder. Value = output #/name,on|off|toggle", false,
+	    "output,on/off", [onOffToggle](const FunctionCall &c) {
+		    const qsizetype comma = c.value.lastIndexOf(',');
+		    const QString name = comma < 0 ? c.value : c.value.left(comma);
+		    ExternalOutput *o = OUTPUTS->resolve(name);
+		    if (!o || o->kind == "replay" ||
+			(o->kind == "record" && ExternalOutputManager::recorderRole(o) != "extra"))
+			    return FunctionResult::fail("Output not found");
+		    bool on = false;
+		    if (!onOffToggle(comma < 0 ? QString() : c.value.mid(comma + 1), OUTPUTS->inMultiCorder(o), on))
+			    return FunctionResult::fail("Value = output,on / off / toggle");
+		    OUTPUTS->setInMultiCorder(o->id, on);
+		    return FunctionResult::success();
+	    });
 	add("RemoveOutput", X, "Delete an external output (stopping it first). Value = output #/name", false,
 	    "output #/name", [](const FunctionCall &c) {
 		    ExternalOutput *o = OUTPUTS->resolve(c.value);

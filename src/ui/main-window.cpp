@@ -2759,11 +2759,16 @@ QWidget *OpenMixWindow::buildBottomBar()
 	connect(m_extBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopExternal"); });
 	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
 	m_multiBtn = mk("MultiCorder");
-	m_multiBtn->setToolTip("Record every output ticked 'Include in MultiCorder', each to its own file. "
-			       "Right-click to configure.");
+	m_multiBtn->setToolTip("Record everything ticked in MultiCorder at once, each to its own file: outputs, "
+			       "inputs on their own (isolated audio) and extra pictures. Right-click to choose "
+			       "what it records and how.");
 	m_multiBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(m_multiBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopMultiCorder"); });
-	connect(m_multiBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
+	connect(m_multiBtn, &QPushButton::customContextMenuRequested, this, [this]() {
+		MultiCorderDialog dlg(this);
+		dlg.exec();
+		refreshStatus();
+	});
 	m_streamBtn = mk("Stream");
 	connect(m_streamBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopStreaming"); });
 	m_vcamBtn = mk("Virtual Cam");

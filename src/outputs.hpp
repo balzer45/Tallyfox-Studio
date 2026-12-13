@@ -112,8 +112,10 @@ public:
 	static ExternalOutputManager *instance();
 	static void destroyInstance();
 
-	int count() const { return (int)m_outputs.size(); }
-	ExternalOutput *at(int i) { return (i >= 0 && i < count()) ? m_outputs[i].get() : nullptr; }
+	/* the external outputs (SDI, display, NDI, stream...): recorders are not among them
+	 * (see recorders()), so numbers are the ones shown in the External Outputs list */
+	int count() const;
+	ExternalOutput *at(int i);
 	ExternalOutput *byId(const QString &id);
 	ExternalOutput *resolve(const QString &ref); /* number (1-based), id or name */
 
@@ -133,7 +135,9 @@ public:
 	void stopRecording(const QString &id);
 	bool isRecording(const QString &id);
 	QString recordingStatusText(const QString &id);
-	void startMultiCorder(); /* every output ticked "Include in MultiCorder" */
+	/* every output ticked "Include in MultiCorder", the input recordings and the extra
+	 * recordings ticked */
+	void startMultiCorder();
 	void stopMultiCorder();
 	bool multiCorderActive();
 
@@ -151,6 +155,21 @@ public:
 	void stopRecordButton();
 	QString recordButtonFile(); /* the file the Record button is writing now */
 	QString recordTargetLabel(); /* "Program recording", "OBS recording"...*/
+	/* Recorders ("record" kind) are not external outputs: each has a role.
+	 *   "button"  the Record button's recorder (its feed is what Record records)
+	 *   "iso"     an input's own recording in MultiCorder (its picture and isolated audio)
+	 *   "iso_settings"  never runs: holds the settings every input recording uses
+	 *   "extra"   another recording in MultiCorder (Clean, Multiview...) */
+	static QString recorderRole(const ExternalOutput *o);
+	std::vector<ExternalOutput *> recorders(const QString &role);
+	QString recordButtonRecorder(bool create); /* its id ("" when none and !create) */
+	ExternalOutput *isoRecorderFor(const QString &inputKey);
+	void setInputIso(const QString &inputKey, bool on);
+	QString isoSettingsId(); /* created when first needed */
+	QString addExtraRecording(const QString &feed, const QString &name);
+	/* MultiCorder: an output's own recording, an extra recording (input recordings always are) */
+	bool inMultiCorder(const ExternalOutput *o) const;
+	void setInMultiCorder(const QString &id, bool on);
 	static bool supportsAudio(const QString &kind);
 	uint32_t busesInUse() const; /* buses whose audio an output carries (bit 0 = Master) */
 	/* the input whose audio an output carries alone, or "" for a bus */
@@ -217,6 +236,8 @@ signals:
 
 private:
 	QString m_recordTarget;
+	void syncIsoRecorder(ExternalOutput *o); /* name and settings from the input and iso_settings */
+	void migrateRecorders();
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
 	bool startDisplay(ExternalOutput *o);

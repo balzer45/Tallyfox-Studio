@@ -3,6 +3,33 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.24.0
+
+- **Record is its own setting now, not an output.** Right-click Record to choose the picture
+  it records (Program, Clean, Preview, Multiview, any input, an OBS scene…), its overlays
+  and audio tracks, and its file name, numbering, format and encoder, all in one window.
+  You can also switch it to OBS's own recording. Recorder outputs no longer appear in
+  External Outputs; the External button and its count are only your real outputs now.
+- **MultiCorder has its own window with three tabs** (right-click MultiCorder):
+  - **Outputs:** tick the outputs to record. Each records exactly what it sends, with its
+    own recording settings (Recording settings…). **Extra recordings** record a picture
+    you have no output for, such as Clean or Multiview.
+  - **Inputs:** tick the inputs to record each on its own (ISO). You get its clean picture
+    and **its own isolated audio**, taken before its fader, so it's there even when the
+    input is muted or off air. An input without sound gets a silent track.
+  - **Recording settings:** the file name, numbering, format and encoder used for the input
+    recordings. `{name}` is the input's name, so files come out as
+    "Camera 1 - date - time.mkv".
+  Anything you tick while MultiCorder is recording starts straight away, and anything you
+  untick stops. Removing an input removes its ISO recording.
+- **Your existing setup carries over.** The recorder the Record button was set to becomes
+  the Record button's recording. Other recorder outputs become MultiCorder extra
+  recordings (not ticked, so nothing extra starts recording).
+- New functions: `SetMultiCorderInput` (Input, Value = on / off / toggle) and
+  `SetMultiCorderOutput` (Value = `output,on|off|toggle`). `SetRecordOutput` now takes the
+  picture to record (`Program`, `Clean`, `Preview`, `Multiview`, `Overlays`, an input, or
+  `OBS`). The web state lists the inputs MultiCorder records (`multiCorderInputs`).
+
 ## 0.23.0
 
 - **Find your recording straight from the Record button.** When a recording ends, a small

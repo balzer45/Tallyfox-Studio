@@ -1134,6 +1134,16 @@ QByteArray ApiServer::stateJson()
 	root["outputs"] = outs;
 	root["recording"] = OUTPUTS->recordButtonActive();
 	root["recordOutput"] = OUTPUTS->recordTargetLabel();
+	{
+		/* the inputs MultiCorder records on their own */
+		QJsonArray iso;
+		for (ExternalOutput *o : OUTPUTS->recorders("iso")) {
+			const int n = e->indexOf(QString::fromUtf8(obs_data_get_string(o->settings, "iso_input"))) + 1;
+			if (n > 0)
+				iso.append(n);
+		}
+		root["multiCorderInputs"] = iso;
+	}
 	root["streaming"] = streaming;
 	root["obsStreaming"] = obs_frontend_streaming_active();
 	root["external"] = OUTPUTS->anyActive();

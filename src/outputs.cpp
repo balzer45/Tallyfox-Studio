@@ -83,6 +83,11 @@ ExternalOutputManager::ExternalOutputManager()
 	});
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, gateTaps);
 	connect(ENGINE, &OpenMixEngine::inputUpdated, this, gateTaps);
+	/* an input's own recording goes with it (not when only its source is replaced) */
+	connect(ENGINE, &OpenMixEngine::inputAboutToBeRemoved, this, [this](const QString &key, bool keepSource) {
+		if (!keepSource)
+			setInputIso(key, false);
+	});
 	m_statsTimer.setInterval(500);
 	connect(&m_statsTimer, &QTimer::timeout, this, &ExternalOutputManager::pollStats);
 	m_statsTimer.start();
@@ -226,6 +231,198 @@ ExternalOutput *ExternalOutputManager::byId(const QString &id)
 		if (o->id == id)
 			return o.get();
 	return nullptr;
+}
+
+int ExternalOutputManager::count() const
+{
+	int n = 0;
+	for (auto &o : m_outputs)
+		if (o->kind != "record")
+			n++;
+	return n;
+}
+
+ExternalOutput *ExternalOutputManager::at(int i)
+{
+	if (i < 0)
+		return nullptr;
+	for (auto &o : m_outputs)
+		if (o->kind != "record" && i-- == 0)
+			return o.get();
+	return nullptr;
+}
+
+QString ExternalOutputManager::recorderRole(const ExternalOutput *o)
+{
+	if (!o || o->kind != "record")
+		return QString();
+	const QString r = QString::fromUtf8(obs_data_get_string(o->settings, "role"));
+	return r.isEmpty() ? QStringLiteral("extra") : r;
+}
+
+std::vector<ExternalOutput *> ExternalOutputManager::recorders(const QString &role)
+{
+	std::vector<ExternalOutput *> v;
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && (role.isEmpty() || recorderRole(o.get()) == role))
+			v.push_back(o.get());
+	return v;
+}
+
+static void setRole(ExternalOutput *o, const char *role)
+{
+	obs_data_set_string(o->settings, "role", role);
+}
+
+QString ExternalOutputManager::recordButtonRecorder(bool create)
+{
+	const auto v = recorders("button");
+	if (!v.empty())
+		return v.front()->id;
+	if (!create)
+		return QString();
+	const QString id = add("record", "Record");
+	if (ExternalOutput *o = byId(id)) {
+		setRole(o, "button");
+		setFeed(id, "program");
+	}
+	emit outputsChanged();
+	return id;
+}
+
+ExternalOutput *ExternalOutputManager::isoRecorderFor(const QString &inputKey)
+{
+	for (ExternalOutput *o : recorders("iso"))
+		if (QString::fromUtf8(obs_data_get_string(o->settings, "iso_input")) == inputKey)
+			return o;
+	return nullptr;
+}
+
+QString ExternalOutputManager::isoSettingsId()
+{
+	const auto v = recorders("iso_settings");
+	if (!v.empty())
+		return v.front()->id;
+	const QString id = add("record", "Input recordings");
+	if (ExternalOutput *o = byId(id)) {
+		setRole(o, "iso_settings");
+		/* the input's name in the file name: "Camera 1 - 2026-01-31 - 20.15.00.mkv" */
+		obs_data_set_bool(o->settings, "multicorder", false);
+	}
+	return id;
+}
+
+void ExternalOutputManager::syncIsoRecorder(ExternalOutput *o)
+{
+	if (!o || isRecording(o->id))
+		return;
+	const QString key = QString::fromUtf8(obs_data_get_string(o->settings, "iso_input"));
+	if (Input *in = ENGINE->inputByKey(key))
+		o->name = in->title;
+	ExternalOutput *t = byId(isoSettingsId());
+	if (!t)
+		return;
+	/* every input recording uses the shared settings: file, format, encoder */
+	OBSDataAutoRelease copy = obs_data_create();
+	obs_data_apply(copy, t->settings);
+	setRole(o, "iso");
+	obs_data_set_string(copy, "role", "iso");
+	obs_data_set_string(copy, "iso_input", key.toUtf8().constData());
+	obs_data_set_string(copy, "audio_input", key.toUtf8().constData());
+	obs_data_set_bool(copy, "audio_input_follow", false); /* isolated: before its fader, always on */
+	obs_data_set_string(copy, "last_path", obs_data_get_string(o->settings, "last_path"));
+	o->settings = copy.Get();
+	o->feed = "input:" + key;
+	o->overlayMask = -1;
+	o->autoStart = false;
+}
+
+void ExternalOutputManager::setInputIso(const QString &inputKey, bool on)
+{
+	ExternalOutput *o = isoRecorderFor(inputKey);
+	if (on && !o) {
+		Input *in = ENGINE->inputByKey(inputKey);
+		if (!in)
+			return;
+		const bool running = multiCorderActive();
+		const QString id = add("record", in->title);
+		if ((o = byId(id))) {
+			obs_data_set_string(o->settings, "iso_input", inputKey.toUtf8().constData());
+			syncIsoRecorder(o);
+		}
+		emit outputsChanged();
+		if (running) /* MultiCorder is recording: so is this input, from now */
+			startRecording(id);
+	} else if (!on && o) {
+		const QString id = o->id;
+		if (isRecording(id))
+			stopRecording(id);
+		remove(id);
+	}
+}
+
+QString ExternalOutputManager::addExtraRecording(const QString &feed, const QString &name)
+{
+	const QString id = add("record", name);
+	if (ExternalOutput *o = byId(id)) {
+		setRole(o, "extra");
+		obs_data_set_bool(o->settings, "multicorder", true);
+		setFeed(id, feed);
+	}
+	emit outputsChanged();
+	return id;
+}
+
+bool ExternalOutputManager::inMultiCorder(const ExternalOutput *o) const
+{
+	if (!o || o->kind == "replay")
+		return false;
+	if (o->kind == "record") {
+		const QString r = recorderRole(o);
+		return r == "iso" || (r == "extra" && obs_data_get_bool(o->settings, "multicorder"));
+	}
+	return obs_data_get_bool(o->rec(), "multicorder");
+}
+
+void ExternalOutputManager::setInMultiCorder(const QString &id, bool on)
+{
+	ExternalOutput *o = byId(id);
+	if (!o)
+		return;
+	ensureRecDefaults(o);
+	const bool running = multiCorderActive();
+	obs_data_set_bool(o->kind == "record" ? o->settings.Get() : o->rec(), "multicorder", on);
+	emit outputsChanged();
+	/* MultiCorder is recording: this one starts or stops with it now */
+	if (running && on && !isRecording(id))
+		startRecording(id);
+	else if (running && !on && isRecording(id))
+		stopRecording(id);
+}
+
+/* Before 0.24 recorders were outputs in the External Outputs list. The Record button's one
+ * (chosen in its settings) becomes its recorder; the others become MultiCorder recordings. */
+void ExternalOutputManager::migrateRecorders()
+{
+	bool haveButton = false;
+	for (auto &o : m_outputs) {
+		if (o->kind != "record")
+			continue;
+		const QString r = QString::fromUtf8(obs_data_get_string(o->settings, "role"));
+		if (r == "button" && !haveButton) {
+			haveButton = true;
+		} else if (r.isEmpty() && o->id == m_recordTarget && !haveButton) {
+			setRole(o.get(), "button");
+			haveButton = true;
+		} else if (r.isEmpty() || r == "button") {
+			setRole(o.get(), "extra");
+			if (!obs_data_has_user_value(o->settings, "multicorder"))
+				obs_data_set_bool(o->settings, "multicorder", false);
+		}
+	}
+	ExternalOutput *t = byId(m_recordTarget);
+	if (t && t->kind == "record")
+		m_recordTarget.clear(); /* its recorder: the default target */
 }
 
 ExternalOutput *ExternalOutputManager::resolve(const QString &ref)
@@ -580,7 +777,7 @@ bool ExternalOutputManager::supportsAudio(const QString &kind)
 
 QString ExternalOutputManager::audioInputKey(const ExternalOutput *o)
 {
-	if (!o || !supportsAudio(o->kind) || o->kind == "record")
+	if (!o || !supportsAudio(o->kind) || (o->kind == "record" && recorderRole(o) != "iso"))
 		return QString();
 	return QString::fromUtf8(obs_data_get_string(o->settings, "audio_input"));
 }
@@ -635,8 +832,11 @@ uint32_t ExternalOutputManager::busesInUse() const
 	for (const auto &o : m_outputs) {
 		if (!o || !supportsAudio(o->kind))
 			continue;
-		if (o->kind == "record")
-			mask |= (uint32_t)obs_data_get_int(o->settings, "audio_buses");
+		if (o->kind == "record") {
+			const QString r = recorderRole(o.get());
+			if (r == "button" || r == "extra")
+				mask |= (uint32_t)obs_data_get_int(o->settings, "audio_buses");
+		}
 		else if (audioInputKey(o.get()).isEmpty())
 			mask |= 1u << std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
 	}
@@ -647,6 +847,8 @@ QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 {
 	if (!o || !supportsAudio(o->kind))
 		return QStringLiteral("-");
+	if (o->kind == "record" && recorderRole(o) == "iso")
+		return QStringLiteral("The input's own audio (isolated)");
 	if (o->kind == "record")
 		return OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"));
 	const QString key = audioInputKey(o);
@@ -1768,8 +1970,12 @@ bool ExternalOutputManager::start(const QString &id)
 			fail(o, "The input chosen for this output's audio no longer exists");
 			return false;
 		}
-		o->audioTap = InputAudioTap::create(ain->source, obs_data_get_bool(o->settings, "audio_input_follow"),
-						    o->name + " / " + ain->title, err);
+		if (o->kind == "record" && !(obs_source_get_output_flags(ain->source) & OBS_SOURCE_AUDIO))
+			o->audioTap = InputAudioTap::createMix(o->name, err); /* no sound: a silent track */
+		else
+			o->audioTap = InputAudioTap::create(ain->source,
+							    obs_data_get_bool(o->settings, "audio_input_follow"),
+							    o->name + " / " + ain->title, err);
 		if (!o->audioTap) {
 			fail(o, err);
 			return false;
@@ -2035,24 +2241,48 @@ QString ExternalOutputManager::recordingStatusText(const QString &id)
 
 void ExternalOutputManager::startMultiCorder()
 {
+	QStringList ids;
 	for (auto &o : m_outputs) {
 		ensureRecDefaults(o.get());
-		if (o->kind != "record" && obs_data_get_bool(o->rec(), "multicorder"))
-			startRecording(o->id);
+		if (inMultiCorder(o.get()) && !isRecording(o->id))
+			ids << o->id;
 	}
+	QString firstIso;
+	for (const QString &id : ids) {
+		ExternalOutput *o = byId(id);
+		if (!o)
+			continue;
+		if (recorderRole(o) == "iso") {
+			if (!ENGINE->inputByKey(QString::fromUtf8(obs_data_get_string(o->settings, "iso_input"))))
+				continue;
+			syncIsoRecorder(o);
+			if (startRecording(id) && firstIso.isEmpty())
+				firstIso = id;
+		} else {
+			startRecording(id);
+		}
+	}
+	/* numbered files: the shared settings move on to the next number too */
+	ExternalOutput *first = byId(firstIso), *t = recorders("iso_settings").empty() ? nullptr
+										   : recorders("iso_settings").front();
+	if (first && t && obs_data_get_bool(t->settings, "number"))
+		obs_data_set_string(t->settings, "target", obs_data_get_string(first->settings, "target"));
 }
 
 void ExternalOutputManager::stopMultiCorder()
 {
+	QStringList ids;
 	for (auto &o : m_outputs)
-		if (o->kind != "record" && (o->recOutput || o->recRecoverPending))
-			stopRecording(o->id);
+		if (inMultiCorder(o.get()) && isRecording(o->id))
+			ids << o->id;
+	for (const QString &id : ids)
+		stopRecording(id);
 }
 
 bool ExternalOutputManager::multiCorderActive()
 {
 	for (auto &o : m_outputs)
-		if (o->kind != "record" && o->recOutput)
+		if (inMultiCorder(o.get()) && (o->kind == "record" ? isActive(o->id) : o->recOutput != nullptr))
 			return true;
 	return false;
 }
@@ -2070,23 +2300,15 @@ void ExternalOutputManager::setRecordTarget(const QString &target)
 
 QString ExternalOutputManager::resolveRecordTarget(bool create)
 {
-	if (m_recordTarget == kRecordObs || (!m_recordTarget.isEmpty() && byId(m_recordTarget)))
+	if (m_recordTarget == kRecordObs)
 		return m_recordTarget;
-	/* none yet (or its output was deleted): a recorder of Program, else a new one */
-	for (auto &o : m_outputs)
-		if (o->kind == "record" && o->feed == "program") {
-			m_recordTarget = o->id;
-			emit outputsChanged();
+	/* an output's own recording (chosen through the API) */
+	if (!m_recordTarget.isEmpty()) {
+		ExternalOutput *o = byId(m_recordTarget);
+		if (o && o->kind != "record" && o->kind != "replay")
 			return m_recordTarget;
-		}
-	if (!create)
-		return QString();
-	const QString id = add("record", "Program recording");
-	if (byId(id))
-		setFeed(id, "program");
-	m_recordTarget = id;
-	emit outputsChanged();
-	return id;
+	}
+	return recordButtonRecorder(create);
 }
 
 bool ExternalOutputManager::recordButtonActive()
@@ -2146,7 +2368,11 @@ QString ExternalOutputManager::recordTargetLabel()
 	if (t == kRecordObs)
 		return QStringLiteral("OBS's own recording");
 	ExternalOutput *o = byId(t);
-	return o ? o->name : QStringLiteral("Program (a recorder is made on first use)");
+	if (!o)
+		return QStringLiteral("Program");
+	if (o->kind != "record")
+		return QStringLiteral("%1's own recording").arg(o->name);
+	return feedLabel(o->feed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2431,22 +2657,31 @@ bool ExternalOutputManager::isReconnecting(const QString &id)
 	return o && o->output && obs_output_reconnecting(o->output);
 }
 
+/* the External button: the external outputs, not the recorders (Record, MultiCorder) */
 void ExternalOutputManager::startAll()
 {
+	QStringList ids;
 	for (auto &o : m_outputs)
-		start(o->id);
+		if (o->kind != "record")
+			ids << o->id;
+	for (const QString &id : ids)
+		start(id);
 }
 
 void ExternalOutputManager::stopAll()
 {
+	QStringList ids;
 	for (auto &o : m_outputs)
-		stop(o->id);
+		if (o->kind != "record")
+			ids << o->id;
+	for (const QString &id : ids)
+		stop(id);
 }
 
 bool ExternalOutputManager::anyActive()
 {
 	for (auto &o : m_outputs)
-		if (isActive(o->id))
+		if (o->kind != "record" && isActive(o->id))
 			return true;
 	return false;
 }
@@ -2527,6 +2762,7 @@ void ExternalOutputManager::load(obs_data_t *data)
 		m_outputs.push_back(std::move(o));
 	}
 	m_recordTarget = QString::fromUtf8(obs_data_get_string(data, "record_button_output"));
+	migrateRecorders();
 	emit outputsChanged();
 	for (auto &o : m_outputs)
 		if (o->autoStart)
