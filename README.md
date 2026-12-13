@@ -293,8 +293,10 @@ sudo pacman -U release/tallyfox-studio-*.pkg.tar.zst
 ```
 http://localhost:8088/                              web controller
 http://localhost:8088/tally.html?input=2             full-screen tally light for input 2
-http://localhost:8088/api/state                     JSON state (inputs, audio, overlays, titles, lists, calls, outputs, triggers)
+http://localhost:8088/api/state                     JSON state (inputs, audio, overlays, titles, lists, calls, outputs, triggers;
+                                                    each input's "air": 1 Program input, 2 overlay, 4 layer)
 http://localhost:8088/events                        live stream (Server-Sent Events): state on change, meters and times 20×/s
+http://localhost:8088/events?lite=1                 the same, state only (for control apps like Companion: no meters or times)
 http://localhost:8088/thumb?feed=program&w=480      JPEG picture of program, preview or an input (number, name or key)
 http://localhost:8088/api                           XML state (vMix schema)
 http://localhost:8088/api/?Function=Cut&Input=2
@@ -324,7 +326,33 @@ http://localhost:8088/functions                     list of every function
 TCP (port 8099): `FUNCTION Cut Input=2`, `XML`, `TALLY`, `SUBSCRIBE TALLY`,
 `SUBSCRIBE ACTS`, `ACTS <name> [input]` (current value), `QUIT`.
 
-In Bitfocus Companion, add the **vMix** module and point it at this computer.
+### Bitfocus Companion: the Tallyfox Studio module
+
+Tallyfox has its own Companion module (in [`companion-module/`](companion-module/README.md)).
+It's built on the vMix module, so everything below still works, and it adds what
+Tallyfox does beyond vMix:
+
+* **Actions:** run, enable or disable a trigger (picked from a list); run any of
+  Tallyfox's functions from a grouped, searchable list; MultiCorder per-input
+  recording; what the Record button records; jingle pads; scoreboards; PTZ cameras;
+  overlay channel position and effect; instant replay; headphones; layers; list clips.
+* **Feedbacks:** an input on air **as the Program input, on an overlay or as a layer**
+  (told apart); trigger enabled; MultiCorder input; record target; jingle playing;
+  overlay channel in use; replay ready; headphones on an input; external output
+  running or recording; call connected.
+* **Variables** (`tf_…`): how each input is on air, trigger names and states, scores
+  and team names, jingle pad names, overlay positions, replay and call status.
+* **Presets** made from your project: an on-air tally button per input (red Program,
+  orange overlay, amber layer, green preview), a button per trigger, per-input ISO
+  recording, and ready pads for each scoreboard, jingle pad, PTZ camera and replay.
+
+Install: download `tallyfox-studio-<version>.tgz` from the release, then in Companion
+(4.0 or later) go to **Modules > Import module package**, and add a **Tallyfox Studio**
+connection pointed at this computer. It uses the TCP API (8099) like the vMix module,
+plus the Web API (8088) for Tallyfox's own state. Tallyfox sends that state only
+when something changes, so the connection costs next to nothing.
+
+The plain **vMix** module also still works with Tallyfox.
 
 ### Companion feedbacks (tally on every button)
 

@@ -1,0 +1,51 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "type": "connection",
+  "id": "tallyfox-studio",
+  "name": "tallyfox-studio",
+  "shortname": "tallyfox",
+  "description": "Control Tallyfox Studio (the live production switcher for OBS). Built on the vMix module, plus Tallyfox's own features.",
+  "version": "0.0.0",
+  "license": "MIT",
+  "repository": "git+https://github.com/balzer45/Tallyfox-Studio.git",
+  "bugs": "https://github.com/balzer45/Tallyfox-Studio/issues",
+  "maintainers": [
+    {
+      "name": "Tallyfox Studio"
+    },
+    {
+      "name": "Jeff Martin (vMix module)",
+      "email": "dist@dist.dev",
+      "url": "https://dist.dev"
+    },
+    {
+      "name": "Per R\u00f8ine (vMix module)",
+      "email": "per.roine@gmail.com"
+    },
+    {
+      "name": "Andreas H. Thomsen (vMix module)",
+      "email": "mc-hauge@hotmail.com"
+    },
+    {
+      "name": "Keith Rocheck (vMix module)",
+      "email": "keith.rocheck@gmail.com"
+    }
+  ],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "0.0.0",
+    "entrypoint": "..\\dist\\index.js"
+  },
+  "manufacturer": "Tallyfox",
+  "products": [
+    "Tallyfox Studio"
+  ],
+  "keywords": [
+    "Software",
+    "Vision Mixer",
+    "OBS",
+    "Switcher"
+  ]
+}

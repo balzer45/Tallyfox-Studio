@@ -3,6 +3,36 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.27.0
+
+- **A Tallyfox Studio module for Bitfocus Companion.** It's built on the vMix module, so
+  all your vMix-style buttons, tally and variables work as before, and it adds what
+  Tallyfox does beyond vMix:
+  - **Actions:** run, enable or disable a trigger, picked from your project's triggers;
+    **run any Tallyfox function** from a grouped, searchable list; MultiCorder recording
+    per input; what the Record button records; jingle pads; scoreboards; PTZ cameras;
+    overlay channel position (fullscreen, PIP boxes) and effect; instant replay;
+    headphones; layers; list clips.
+  - **Feedbacks:** an input on air **as the Program input, on an overlay channel, or as
+    a layer**, each told apart; trigger enabled; MultiCorder input; record target;
+    jingle playing; overlay channel in use; replay ready; headphones on an input;
+    external output running or recording; call connected.
+  - **Variables** (`tf_…`): how each input is on air, trigger names and states,
+    scores, team names and periods, jingle pad names, overlay positions, replay and
+    call status.
+  - **Presets built from your project:** an on-air tally button for each input (red
+    Program, orange overlay, amber layer, green preview), a button for each trigger,
+    ISO recording per input, and ready-made pads for each scoreboard, jingle pad, PTZ
+    camera and replay.
+- **Install:** download `tallyfox-studio-0.27.0.tgz` from this release. In Companion 4,
+  go to **Modules > Import module package**, then add a **Tallyfox Studio**
+  connection. Each Tallyfox release now includes the module.
+- The Web API has a lighter live stream for control apps, `/events?lite=1`. It sends the
+  state only when something changes, and Tallyfox skips the meters and clocks while
+  only such apps are listening. The JSON state now says how each input is on air
+  (`air`), whether it has a PTZ camera (`ptz`), and what the Record button records as
+  an id (`recordFeed`).
+
 ## 0.26.0
 
 - **Triggers tell apart the three ways an input can be on air:** as the Program input,

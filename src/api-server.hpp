@@ -86,6 +86,7 @@ private:
 		bool acts = false;
 		bool closeAfterWrite = false;
 		bool web = false; /* an open /events stream */
+		bool lite = false; /* /events?lite=1: state only, no meters or clocks (Companion) */
 		std::string out;  /* web: what's still to send */
 	};
 
@@ -98,6 +99,7 @@ private:
 	void pushTally();
 	void pushAct(const QString &act);
 	void pushWeb(const std::string &event);
+	void pushFast(const std::string &event); /* to full /events streams only */
 	void webTick();
 	static QMap<QString, QString> actsSnapshot();
 	std::string runOnMain(const std::function<std::string()> &fn);
@@ -114,7 +116,7 @@ private:
 	std::mutex m_pushMutex;
 	struct Push {
 		std::string text;
-		int to; /* 0: ACTS subscribers, 1: TALLY subscribers, 2: /events streams */
+		int to; /* 0: ACTS subscribers, 1: TALLY subscribers, 2: /events streams, 3: full ones only */
 	};
 	std::vector<Push> m_pushes;
 	QString m_lastTally;
@@ -124,6 +126,7 @@ private:
 	QTimer m_stateTimer; /* polls for state that has no signal (volumes, outputs...) */
 	/* web controller streams: only while one is open */
 	std::atomic<int> m_webClients{0};
+	std::atomic<int> m_fastClients{0}; /* /events streams that want meters and clocks */
 	QTimer m_webTimer;
 	int m_webTicks = 0;
 	QByteArray m_lastWebState, m_lastWebFast;

@@ -17,6 +17,7 @@
 !README.md
 !CHANGELOG.md
 !/packaging
+!/companion-module
 
 # Exclude lock files
 *.lock.json

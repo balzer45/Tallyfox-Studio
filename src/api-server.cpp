@@ -9,6 +9,7 @@
 #include <QDir>
 #include "playlist.hpp"
 #include "triggers.hpp"
+#include "ptz.hpp"
 #include "functions.hpp"
 #include "outputs.hpp"
 #include "plugin-support.h"
@@ -266,8 +267,8 @@ void ApiServer::loop()
 			}
 			for (auto &p : pushes)
 				for (auto &c : m_clients) {
-					if (p.to == 2) {
-						if (c.web)
+					if (p.to == 2 || p.to == 3) {
+						if (c.web && (p.to == 2 || !c.lite))
 							c.out += p.text;
 					} else if (c.kind == Kind::Tcp && ((p.to == 1 && c.tally) || (p.to == 0 && c.acts))) {
 						sendAll(c.fd, p.text);
@@ -289,6 +290,8 @@ void ApiServer::loop()
 			if (drop) {
 				closeSock(c.fd);
 				m_webClients--;
+				if (!c.lite)
+					m_fastClients--;
 				m_clients.erase(m_clients.begin() + i);
 			} else {
 				i++;
@@ -356,8 +359,13 @@ void ApiServer::loop()
 								return ApiServer::stateJson().toStdString();
 							});
 							c.web = true;
+							/* Companion and the like: the state when it changes, nothing more */
+							c.lite = c.buffer.compare(0, 12, "GET /events?") == 0 &&
+								 c.buffer.find("lite=1", 12) < c.buffer.find(" HTTP/");
 							c.buffer.clear();
 							m_webClients++;
+							if (!c.lite)
+								m_fastClients++;
 							c.out = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
 								"Cache-Control: no-cache\r\nConnection: keep-alive\r\n"
 								"Access-Control-Allow-Origin: *\r\nX-Accel-Buffering: no\r\n\r\n"
@@ -395,8 +403,11 @@ void ApiServer::loop()
 			}
 			if (drop) {
 				closeSock(c.fd);
-				if (c.web)
+				if (c.web) {
 					m_webClients--;
+					if (!c.lite)
+						m_fastClients--;
+				}
 				m_clients.erase(m_clients.begin() + i);
 			} else {
 				i++;
@@ -930,6 +941,10 @@ QByteArray ApiServer::stateJson()
 		o["title"] = in->title;
 		o["type"] = Calls::isCall(in) ? QStringLiteral("Call") : inputTypeName(in);
 		o["tally"] = (int)e->tallyOf(in->key);
+		/* how it's on air: 1 the Program input, 2 on an overlay channel, 4 a layer on air */
+		o["air"] = TRIGGERS->airState(in->key);
+		if (PTZ->has(in->key))
+			o["ptz"] = true;
 		const uint32_t flags = obs_source_get_output_flags(in->source);
 		if (flags & OBS_SOURCE_AUDIO) {
 			QJsonObject a;
@@ -1134,6 +1149,7 @@ QByteArray ApiServer::stateJson()
 	root["outputs"] = outs;
 	root["recording"] = OUTPUTS->recordButtonActive();
 	root["recordOutput"] = OUTPUTS->recordTargetLabel();
+	root["recordFeed"] = OUTPUTS->recordTargetFeed();
 	{
 		/* the inputs MultiCorder records on their own */
 		QJsonArray iso;
@@ -1317,6 +1333,13 @@ void ApiServer::pushAct(const QString &act)
 	m_pushes.push_back({("ACTS OK " + act + "\r\n").toStdString(), 0});
 }
 
+void ApiServer::pushFast(const std::string &event)
+{
+	std::lock_guard<std::mutex> lock(m_pushMutex);
+	m_pushes.push_back({event, 3});
+	m_lastWebSend = QDateTime::currentMSecsSinceEpoch();
+}
+
 void ApiServer::pushWeb(const std::string &event)
 {
 	std::lock_guard<std::mutex> lock(m_pushMutex);
@@ -1334,12 +1357,19 @@ void ApiServer::webTick()
 		m_lastWebFast.clear();
 		return;
 	}
-	const QByteArray fast = fastJson();
-	if (fast != m_lastWebFast) {
-		m_lastWebFast = fast;
-		pushWeb("event: fast\ndata: " + fast.toStdString() + "\n\n");
+	/* meters and clocks only while a full stream (a browser) is open */
+	const bool fast = m_fastClients.load() > 0;
+	if (fast) {
+		const QByteArray f = fastJson();
+		if (f != m_lastWebFast) {
+			m_lastWebFast = f;
+			pushFast("event: fast\ndata: " + f.toStdString() + "\n\n");
+		}
+	} else {
+		m_lastWebFast.clear();
 	}
-	if (++m_webTicks % 2 == 0) {
+	/* the state: every 100 ms for a browser, every 200 ms when only lite streams listen */
+	if (++m_webTicks % (fast ? 2 : 4) == 0) {
 		const QByteArray st = stateJson();
 		if (st != m_lastWebState) {
 			m_lastWebState = st;

@@ -155,6 +155,8 @@ public:
 	void stopRecordButton();
 	QString recordButtonFile(); /* the file the Record button is writing now */
 	QString recordTargetLabel(); /* "Program recording", "OBS recording"...*/
+	/* the same as an id for remote controls: "program", "clean", "input:<key>", "obs", "output:<id>"… */
+	QString recordTargetFeed();
 	/* Recorders ("record" kind) are not external outputs: each has a role.
 	 *   "button"  the Record button's recorder (its feed is what Record records)
 	 *   "iso"     an input's own recording in MultiCorder (its picture and isolated audio)

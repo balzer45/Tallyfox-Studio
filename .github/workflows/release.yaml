@@ -46,10 +46,36 @@ jobs:
     permissions:
       contents: read
 
+  companion-module:
+    name: Companion Module 🎛️
+    needs: check-version
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: companion-module
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the Companion module package
+        run: |
+          corepack enable
+          # the module carries Tallyfox's version, so Companion sees each release as an update
+          jq --arg v "${{ needs.check-version.outputs.version }}" '.version = $v' package.json > package.tmp && mv package.tmp package.json
+          yarn install --immutable
+          yarn build
+          yarn companion-module-build
+          ls -l *.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-module
+          path: companion-module/*.tgz
+
   publish:
     name: Publish Release 🛫
     runs-on: ubuntu-24.04
-    needs: [check-version, build-project]
+    needs: [check-version, build-project, companion-module]
     steps:
       - name: Get the Changelog 📝
         uses: actions/checkout@v4
@@ -67,7 +93,7 @@ jobs:
         run: |
           shopt -s globstar nullglob extglob
           mkdir -p upload
-          for f in artifacts/**/*.@(zip|exe|pkg|deb|tar.xz|pkg.tar.zst); do
+          for f in artifacts/**/*.@(zip|exe|pkg|deb|tar.xz|pkg.tar.zst|tgz); do
             case "$f" in *dSYMs*|*dbgsym*) continue ;; esac
             cp "$f" upload/
           done
@@ -116,6 +142,7 @@ jobs:
                 *macos*) os="macOS (plugin bundle)" ;;
                 *.deb) os="Ubuntu 24.04 / Debian-based (sudo apt install ./file.deb)" ;;
                 *.pkg.tar.zst) os="Arch / CachyOS (sudo pacman -U file)" ;;
+                *.tgz) os="Bitfocus Companion module (Companion > Modules > Import module package)" ;;
                 *arch*.tar.xz) os="Arch / CachyOS (per-user: extract, run install.sh)" ;;
                 *source*) os="Source code" ;;
                 *) os="Ubuntu (plain archive)" ;;

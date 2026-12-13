@@ -2375,6 +2375,19 @@ QString ExternalOutputManager::recordTargetLabel()
 	return feedLabel(o->feed);
 }
 
+QString ExternalOutputManager::recordTargetFeed()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs)
+		return QStringLiteral("obs");
+	ExternalOutput *o = byId(t);
+	if (!o)
+		return QStringLiteral("program");
+	if (o->kind != "record")
+		return "output:" + o->id;
+	return o->feed;
+}
+
 /* ------------------------------------------------------------------ */
 /* teardown                                                           */
 
