@@ -3,6 +3,7 @@
  * SDI/HDMI (DeckLink), HDMI/DisplayPort screens, NDI, RTMP/SRT/RIST streams and ISO recorders.
  */
 #include "outputs.hpp"
+#include <obs-frontend-api.h>
 #include "ui/screen-cover.hpp"
 #include "engine.hpp"
 #include "input-audio-tap.hpp"
@@ -2057,6 +2058,98 @@ bool ExternalOutputManager::multiCorderActive()
 }
 
 /* ------------------------------------------------------------------ */
+/* the Record button                                                  */
+
+void ExternalOutputManager::setRecordTarget(const QString &target)
+{
+	if (m_recordTarget == target)
+		return;
+	m_recordTarget = target;
+	emit outputsChanged();
+}
+
+QString ExternalOutputManager::resolveRecordTarget(bool create)
+{
+	if (m_recordTarget == kRecordObs || (!m_recordTarget.isEmpty() && byId(m_recordTarget)))
+		return m_recordTarget;
+	/* none yet (or its output was deleted): a recorder of Program, else a new one */
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && o->feed == "program") {
+			m_recordTarget = o->id;
+			emit outputsChanged();
+			return m_recordTarget;
+		}
+	if (!create)
+		return QString();
+	const QString id = add("record", "Program recording");
+	if (byId(id))
+		setFeed(id, "program");
+	m_recordTarget = id;
+	emit outputsChanged();
+	return id;
+}
+
+bool ExternalOutputManager::recordButtonActive()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs)
+		return obs_frontend_recording_active();
+	return !t.isEmpty() && isRecording(t);
+}
+
+bool ExternalOutputManager::startRecordButton(QString *error)
+{
+	const QString t = resolveRecordTarget(true);
+	if (t == kRecordObs) {
+		if (!obs_frontend_recording_active())
+			obs_frontend_recording_start();
+		return true;
+	}
+	ExternalOutput *o = byId(t);
+	if (!o)
+		return false;
+	if (startRecording(t))
+		return true;
+	if (error)
+		*error = !o->recError.isEmpty() ? o->recError : o->lastError;
+	return false;
+}
+
+void ExternalOutputManager::stopRecordButton()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs) {
+		if (obs_frontend_recording_active())
+			obs_frontend_recording_stop();
+	} else if (!t.isEmpty()) {
+		stopRecording(t);
+	}
+}
+
+QString ExternalOutputManager::recordButtonFile()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs) {
+		if (!obs_frontend_recording_active())
+			return QString();
+		OBSOutputAutoRelease ro = obs_frontend_get_recording_output();
+		OBSDataAutoRelease rs = ro ? obs_output_get_settings(ro) : nullptr;
+		return rs ? QString::fromUtf8(obs_data_get_string(rs, "path")) : QString();
+	}
+	ExternalOutput *o = byId(t);
+	return o && isRecording(t) ? o->recPath : QString();
+}
+
+QString ExternalOutputManager::recordTargetLabel()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs)
+		return QStringLiteral("OBS's own recording");
+	ExternalOutput *o = byId(t);
+	return o ? o->name : QStringLiteral("Program (a recorder is made on first use)");
+}
+
+/* ------------------------------------------------------------------ */
 /* teardown                                                           */
 
 void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
@@ -2408,6 +2501,7 @@ void ExternalOutputManager::save(obs_data_t *data) const
 		obs_data_array_push_back(arr, d);
 	}
 	obs_data_set_array(data, "external_outputs", arr);
+	obs_data_set_string(data, "record_button_output", m_recordTarget.toUtf8().constData());
 }
 
 void ExternalOutputManager::load(obs_data_t *data)
@@ -2432,6 +2526,7 @@ void ExternalOutputManager::load(obs_data_t *data)
 		ensureRecDefaults(o.get());
 		m_outputs.push_back(std::move(o));
 	}
+	m_recordTarget = QString::fromUtf8(obs_data_get_string(data, "record_button_output"));
 	emit outputsChanged();
 	for (auto &o : m_outputs)
 		if (o->autoStart)

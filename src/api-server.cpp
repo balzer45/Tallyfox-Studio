@@ -487,7 +487,7 @@ static qint64 s_recStartMs = 0;
 
 static void updateRecordingClock()
 {
-	bool rec = obs_frontend_recording_active();
+	bool rec = OUTPUTS->recordButtonActive();
 	if (rec && !s_recStartMs)
 		s_recStartMs = QDateTime::currentMSecsSinceEpoch();
 	else if (!rec)
@@ -554,7 +554,7 @@ static QList<QPair<QString, QString>> statusFields()
 	f << qMakePair(QStringLiteral("preview"), title(e->previewKey()));
 	f << qMakePair(QStringLiteral("ftb"), QString(e->isFadedToBlack() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("transitioning"), QString(e->isTransitioning() ? "ON" : "OFF"));
-	f << qMakePair(QStringLiteral("rec"), QString(obs_frontend_recording_active() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("rec"), QString(OUTPUTS->recordButtonActive() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("rectime"), QString::number(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0));
 	f << qMakePair(QStringLiteral("stream"), QString(obs_frontend_streaming_active() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("vcam"), QString(obs_frontend_virtualcam_active() ? "ON" : "OFF"));
@@ -785,15 +785,11 @@ QString ApiServer::stateXml()
 			ch << QStringLiteral(" channel%1=\"%2\"").arg(c++).arg(boolStr(on));
 		}
 		QString recFile;
-		if (obs_frontend_recording_active()) {
-			OBSOutputAutoRelease ro = obs_frontend_get_recording_output();
-			OBSDataAutoRelease rs = ro ? obs_output_get_settings(ro) : nullptr;
-			if (rs)
-				recFile = QDir::toNativeSeparators(QString::fromUtf8(obs_data_get_string(rs, "path")));
-		}
+		if (const QString f = OUTPUTS->recordButtonFile(); !f.isEmpty())
+			recFile = QDir::toNativeSeparators(f);
 		x += QStringLiteral("<recording duration=\"%1\"%6>%2</recording><external>%3</external><streaming%4>%5</streaming>")
 			     .arg(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0)
-			     .arg(boolStr(obs_frontend_recording_active()))
+			     .arg(boolStr(OUTPUTS->recordButtonActive()))
 			     .arg(boolStr(OUTPUTS->anyActive()))
 			     .arg(ch.join(QString()))
 			     .arg(boolStr(anyStream))
@@ -1101,7 +1097,8 @@ QByteArray ApiServer::stateJson()
 									     : o->lastError}});
 	}
 	root["outputs"] = outs;
-	root["recording"] = obs_frontend_recording_active();
+	root["recording"] = OUTPUTS->recordButtonActive();
+	root["recordOutput"] = OUTPUTS->recordTargetLabel();
 	root["streaming"] = streaming;
 	root["obsStreaming"] = obs_frontend_streaming_active();
 	root["external"] = OUTPUTS->anyActive();
@@ -1255,7 +1252,7 @@ QMap<QString, QString> ApiServer::actsSnapshot()
 		streaming = streaming || (o->kind == "stream" && on);
 	}
 	a["FadeToBlack"] = b(e->isFadedToBlack());
-	a["Recording"] = b(obs_frontend_recording_active());
+	a["Recording"] = b(OUTPUTS->recordButtonActive());
 	a["Streaming"] = b(streaming);
 	a["External"] = b(OUTPUTS->anyActive());
 	a["MultiCorder"] = b(OUTPUTS->multiCorderActive());

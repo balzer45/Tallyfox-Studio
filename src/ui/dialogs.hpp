@@ -2,6 +2,7 @@
  * Tallyfox Studio - dialogs
  */
 #pragma once
+#include <QPointer>
 
 #include <QDialog>
 #include <QString>
@@ -220,6 +221,7 @@ class OutputEditDialog : public QDialog {
 public:
 	OutputEditDialog(const QString &id, QWidget *parent = nullptr);
 	void accept() override;
+	void showRecordingTab(); /* open on the File (recorder) or Recording tab */
 
 private:
 	void fillDecklinkModes();
@@ -286,6 +288,23 @@ private:
 	QCheckBox *m_recNumber = nullptr;
 	std::vector<QCheckBox *> m_recBusChecks;
 	EncodingPanel *m_recEnc = nullptr;
+};
+
+/* ---- the Record button's settings (right-click it): which output it records, and that
+ * output's recording settings ---- */
+class RecordSettingsDialog : public QDialog {
+	Q_OBJECT
+public:
+	explicit RecordSettingsDialog(QWidget *parent = nullptr);
+
+private:
+	void fillTargets();
+	void showTarget(const QString &target);
+	QComboBox *m_target = nullptr;
+	QLabel *m_note = nullptr;
+	QWidget *m_holder = nullptr;
+	QPointer<OutputEditDialog> m_editor;
+	class QDialogButtonBox *m_obsButtons = nullptr;
 };
 
 /* ---- Triggers ---- */

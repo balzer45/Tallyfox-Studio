@@ -4,6 +4,7 @@
 #include "triggers.hpp"
 #include "playlist.hpp"
 #include "engine.hpp"
+#include "outputs.hpp"
 #include "functions.hpp"
 #include "plugin-support.h"
 
@@ -373,9 +374,9 @@ bool TriggerManager::conditionsMet(const Trigger &t) const
 		else if (c.type == "NotStreaming")
 			ok = !obs_frontend_streaming_active();
 		else if (c.type == "Recording")
-			ok = obs_frontend_recording_active();
+			ok = OUTPUTS->recordButtonActive();
 		else if (c.type == "NotRecording")
-			ok = !obs_frontend_recording_active();
+			ok = !OUTPUTS->recordButtonActive();
 		else if (c.type == "VariableEquals")
 			ok = ENGINE->variable(c.arg1) == c.arg2;
 		else if (c.type == "VariableNotEquals")

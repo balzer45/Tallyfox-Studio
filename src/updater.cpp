@@ -22,6 +22,7 @@
 
 #include "plugin-support.h"
 #include "settings.hpp"
+#include "outputs.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -1053,7 +1054,8 @@ bool UpdateManager::install(bool restart)
 
 bool UpdateManager::outputsActive()
 {
-	return obs_frontend_streaming_active() || obs_frontend_recording_active() || obs_frontend_virtualcam_active();
+	return obs_frontend_streaming_active() || obs_frontend_recording_active() || obs_frontend_virtualcam_active() ||
+	       OUTPUTS->recordButtonActive();
 }
 
 bool UpdateManager::bootLoaded() const

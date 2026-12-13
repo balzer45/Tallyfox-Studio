@@ -507,7 +507,7 @@ V.outputs={
  sig(){return JSON.stringify(S.outputs.map(o=>[o.n,o.name,o.kind]))},
  build(m){
   m.append(el('section',{cls:'card'},el('h2',{},'OBS'),el('div',{cls:'row'},
-   el('button',{id:'oRec',cls:'red',onclick:()=>confirmStop(S.recording,'recording')&&fn('StartStopRecording')},'Record'),
+   el('button',{id:'oRec',cls:'red',onclick:()=>confirmStop(S.recording,'recording')&&fn('StartStopRecording')},'Record ',el('small',{id:'oRecWhat',style:'font-weight:400;opacity:.8'})),
    el('button',{id:'oStr',cls:'red',onclick:()=>confirmStop(S.obsStreaming,'streaming')&&fn('StartStopStreaming')},'Stream'),
    el('button',{id:'oVc',onclick:()=>confirmStop(S.virtualCam,'the virtual camera')&&fn(S.virtualCam?'StopVirtualCam':'StartVirtualCam')},'Virtual camera'),
    el('button',{id:'oMc',onclick:()=>confirmStop(S.multiCorder,'the MultiCorder')&&fn('StartStopMultiCorder')},'MultiCorder'),
@@ -521,7 +521,7 @@ V.outputs={
   m.append(el('section',{cls:'card'},el('h2',{},'External outputs'),t));
  },
  update(){
-  const tg=(id,on)=>{const b=$(id);if(b)b.classList.toggle('on',!!on)};tg('#oRec',S.recording);tg('#oStr',S.obsStreaming);tg('#oVc',S.virtualCam);tg('#oMc',S.multiCorder);
+  const tg=(id,on)=>{const b=$(id);if(b)b.classList.toggle('on',!!on)};tg('#oRec',S.recording);{const r=$('#oRec');if(r)r.title='Records: '+(S.recordOutput||'');const rs=$('#oRecWhat');if(rs)rs.textContent=S.recordOutput||''}tg('#oStr',S.obsStreaming);tg('#oVc',S.virtualCam);tg('#oMc',S.multiCorder);
   for(const o of S.outputs){const r=$('#or'+o.n);if(!r)continue;r.querySelector('.fd').textContent=o.feed;const b=r.querySelector('.run');b.classList.toggle('on',o.active);b.textContent=o.active?'On':'Off';const rc=r.querySelector('.rec');if(rc)rc.classList.toggle('on',o.recording);r.querySelector('.fi').textContent=[o.file?'● '+o.file:'',o.note||''].filter(Boolean).join('  ·  ')}}
 };
 /* ---- triggers ---- */

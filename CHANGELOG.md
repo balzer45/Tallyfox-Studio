@@ -3,6 +3,22 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.21.0
+
+- **The Record button now works like MultiCorder, for one output you choose.**
+  Right-click Record to open the recording settings: pick the output it records
+  (Program, any output or recorder, or OBS's own recording) and set that output's file
+  name, numbering, format and encoder in the same window. With nothing picked it records
+  Program, using a Program recorder you already have or making one called
+  "Program recording" the first time. The choice is saved with the project, and hovering
+  over the button shows what it records. **Change:** before, Record always started OBS's
+  own recording; pick "OBS's own recording" in the settings to keep that.
+- `StartRecording`, `StopRecording` and `StartStopRecording` (and the Recording trigger
+  condition, Companion feedback and the XML / web state) follow the Record button's
+  output. New functions: `SetRecordOutput` (Value = output number or name, or `OBS`),
+  `StartOBSRecording` and `StopOBSRecording`.
+- The web controller's Outputs tab shows which output Record records.
+
 ## 0.20.0
 
 - **Wayland on Linux (Ubuntu and Arch / CachyOS).** Every picture in Tallyfox (Preview,

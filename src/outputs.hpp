@@ -136,6 +136,21 @@ public:
 	void startMultiCorder(); /* every output ticked "Include in MultiCorder" */
 	void stopMultiCorder();
 	bool multiCorderActive();
+
+	/* The Record button: like MultiCorder, but for one output - the one chosen in its
+	 * settings (right-click), recorded through that output's own recording. "obs" = OBS's
+	 * own recording (Program, OBS's settings). Saved with the project. */
+	static constexpr const char *kRecordObs = "obs";
+	QString recordTarget() const { return m_recordTarget; }
+	void setRecordTarget(const QString &target);
+	/* the target, choosing one when none is set (or its output was deleted): a Program
+	 * recorder output if there is one, otherwise a new one */
+	QString resolveRecordTarget(bool create);
+	bool recordButtonActive();
+	bool startRecordButton(QString *error = nullptr);
+	void stopRecordButton();
+	QString recordButtonFile(); /* the file the Record button is writing now */
+	QString recordTargetLabel(); /* "Program recording", "OBS recording"...*/
 	static bool supportsAudio(const QString &kind);
 	uint32_t busesInUse() const; /* buses whose audio an output carries (bit 0 = Master) */
 	/* the input whose audio an output carries alone, or "" for a bus */
@@ -201,6 +216,7 @@ signals:
 	void outputStateChanged(const QString &id);
 
 private:
+	QString m_recordTarget;
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
 	bool startDisplay(ExternalOutput *o);

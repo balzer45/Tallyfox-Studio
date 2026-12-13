@@ -1920,18 +1920,48 @@ void FunctionRegistry::registerAll()
 		obs_frontend_streaming_active() ? obs_frontend_streaming_stop() : obs_frontend_streaming_start();
 		return FunctionResult::success();
 	});
-	add("StartRecording", X, "Start recording", false, "", [](const FunctionCall &) {
+	add("StartRecording", X, "Start the Record button's recording (the output chosen in its settings)", false, "",
+	    [](const FunctionCall &) {
+		    QString err;
+		    return OUTPUTS->startRecordButton(&err) ? FunctionResult::success() : FunctionResult::fail(err);
+	    });
+	add("StartOBSRecording", X, "Start OBS's own recording", false, "", [](const FunctionCall &) {
 		obs_frontend_recording_start();
 		return FunctionResult::success();
 	});
-	add("StopRecording", X, "Stop recording", false, "", [](const FunctionCall &) {
+	add("StopRecording", X, "Stop the Record button's recording", false, "", [](const FunctionCall &) {
+		OUTPUTS->stopRecordButton();
+		return FunctionResult::success();
+	});
+	add("StopOBSRecording", X, "Stop OBS's own recording", false, "", [](const FunctionCall &) {
 		obs_frontend_recording_stop();
 		return FunctionResult::success();
 	});
-	add("StartStopRecording", X, "Toggle recording", false, "", [](const FunctionCall &) {
-		obs_frontend_recording_active() ? obs_frontend_recording_stop() : obs_frontend_recording_start();
-		return FunctionResult::success();
-	});
+	add("StartStopRecording", X, "Toggle the Record button's recording (the output chosen in its settings)", false,
+	    "", [](const FunctionCall &) {
+		    if (OUTPUTS->recordButtonActive()) {
+			    OUTPUTS->stopRecordButton();
+			    return FunctionResult::success();
+		    }
+		    QString err;
+		    return OUTPUTS->startRecordButton(&err) ? FunctionResult::success() : FunctionResult::fail(err);
+	    });
+	add("SetRecordOutput", X,
+	    "Choose what the Record button records: Value = output #/name, or OBS for OBS's own recording", false,
+	    "output #/name", [](const FunctionCall &c) {
+		    const QString v = c.value.trimmed();
+		    if (v.compare("obs", Qt::CaseInsensitive) == 0) {
+			    OUTPUTS->setRecordTarget(ExternalOutputManager::kRecordObs);
+			    return FunctionResult::success();
+		    }
+		    ExternalOutput *o = OUTPUTS->resolve(v);
+		    if (!o)
+			    return FunctionResult::fail("Output not found");
+		    if (o->kind == "replay")
+			    return FunctionResult::fail("A replay buffer can't be the Record button's output");
+		    OUTPUTS->setRecordTarget(o->id);
+		    return FunctionResult::success();
+	    });
 	add("PauseRecording", X, "Pause/resume recording", false, "", [](const FunctionCall &) {
 		obs_frontend_recording_pause(!obs_frontend_recording_paused());
 		return FunctionResult::success();

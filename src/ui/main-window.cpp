@@ -2596,7 +2596,18 @@ QWidget *OpenMixWindow::buildBottomBar()
 	QPushButton *add = mk("Add Input");
 	connect(add, &QPushButton::clicked, this, &OpenMixWindow::showAddInput);
 	m_recBtn = mk("Record");
-	connect(m_recBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopRecording"); });
+	m_recBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_recBtn, &QPushButton::clicked, this, [this]() {
+		const FunctionResult r = FUNCTIONS.execute("StartStopRecording");
+		if (!r.ok && !r.message.isEmpty())
+			QMessageBox::warning(this, "Record", "Could not start the recording:\n" + r.message);
+		refreshStatus();
+	});
+	connect(m_recBtn, &QPushButton::customContextMenuRequested, this, [this]() {
+		RecordSettingsDialog dlg(this);
+		dlg.exec();
+		refreshStatus();
+	});
 	m_extBtn = mk("External");
 	m_extBtn->setToolTip("Start/stop all external outputs. Right-click to configure.");
 	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -2751,7 +2762,14 @@ void OpenMixWindow::refreshTransitions()
 
 void OpenMixWindow::refreshStatus()
 {
-	setProp(m_recBtn, "active", obs_frontend_recording_active());
+	setProp(m_recBtn, "active", OUTPUTS->recordButtonActive());
+	{
+		const QString tip = QStringLiteral("Record: %1\nRight-click for the recording settings and to choose "
+						   "the output it records")
+					    .arg(OUTPUTS->recordTargetLabel());
+		if (m_recBtn->toolTip() != tip)
+			m_recBtn->setToolTip(tip);
+	}
 	setProp(m_streamBtn, "active", obs_frontend_streaming_active());
 	setProp(m_vcamBtn, "active", obs_frontend_virtualcam_active());
 	setProp(m_extBtn, "active", OUTPUTS->anyActive());
