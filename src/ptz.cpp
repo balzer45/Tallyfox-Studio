@@ -36,6 +36,7 @@ static bool ptzInProgress()
 #else
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netdb.h>
 #include <unistd.h>
@@ -59,6 +60,24 @@ static bool ptzInProgress()
 #define PTZ_SEND_FLAGS 0
 #endif
 #endif
+
+/* connect() finished (or failed)? select() on POSIX can't take a socket numbered 1024 or
+   higher, which a busy OBS can hand out, so poll() is used there */
+static bool socketWritableNow(intptr_t s)
+{
+#ifdef _WIN32
+	fd_set w;
+	FD_ZERO(&w);
+	FD_SET((SOCKET)s, &w);
+	timeval tv = {0, 0};
+	return select(0, nullptr, &w, nullptr, &tv) > 0;
+#else
+	pollfd p = {};
+	p.fd = (int)s;
+	p.events = POLLOUT;
+	return poll(&p, 1, 0) > 0;
+#endif
+}
 
 using sock_t = decltype(socket(0, 0, 0));
 
@@ -347,11 +366,7 @@ void Ptz::flush(const QString &key, PtzCamera &c)
 		c.status = QStringLiteral("Sent to %1:%2").arg(c.host).arg(c.port);
 	} else {
 		if (c.connecting) {
-			fd_set w;
-			FD_ZERO(&w);
-			FD_SET((sock_t)c.sock, &w);
-			timeval tv = {0, 0};
-			if (select((int)c.sock + 1, nullptr, &w, nullptr, &tv) <= 0) {
+			if (!socketWritableNow((intptr_t)c.sock)) {
 				if (QDateTime::currentMSecsSinceEpoch() - c.connectStarted > 3000) {
 					closeSock(c);
 					c.queue.clear();

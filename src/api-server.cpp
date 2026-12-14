@@ -36,6 +36,7 @@
 #include <future>
 #include <chrono>
 #include <cstring>
+#include <cctype>
 #include <cmath>
 
 #ifdef _WIN32
@@ -57,6 +58,7 @@ static void setNonBlocking(intptr_t fd)
 #else
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -238,25 +240,39 @@ std::string ApiServer::runOnMain(const std::function<std::string()> &fn)
 	return fut.get();
 }
 
+static std::string httpResponse(int code, const char *status, const std::string &type, const std::string &body);
+
 void ApiServer::loop()
 {
 	while (m_running) {
-		fd_set rfds;
-		FD_ZERO(&rfds);
-		intptr_t maxfd = -1;
+		/* poll(), not select(): select() can't take a socket numbered 1024 or higher (a busy
+		 * OBS can hand those out) and on Windows watches at most 64 */
+		std::vector<pollfd> pfds;
+		pfds.reserve(m_clients.size() + 2);
 		auto addFd = [&](intptr_t fd) {
 			if (fd < 0)
 				return;
-			FD_SET((decltype(socket(0, 0, 0)))fd, &rfds);
-			maxfd = std::max(maxfd, fd);
+			pollfd p = {};
+			p.fd = (decltype(p.fd))fd;
+			p.events = POLLIN;
+			pfds.push_back(p);
 		};
 		addFd(m_httpFd);
 		addFd(m_tcpFd);
 		for (auto &c : m_clients)
 			addFd(c.fd);
+		auto readable = [&](intptr_t fd) {
+			for (const pollfd &p : pfds)
+				if ((intptr_t)p.fd == fd)
+					return (p.revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+			return false;
+		};
 
-		timeval tv = {0, m_webClients.load() > 0 ? 20000 : 50000};
-		int r = select((int)(maxfd + 1), &rfds, nullptr, nullptr, &tv);
+#ifdef _WIN32
+		int r = WSAPoll(pfds.data(), (ULONG)pfds.size(), m_webClients.load() > 0 ? 20 : 50);
+#else
+		int r = poll(pfds.data(), (nfds_t)pfds.size(), m_webClients.load() > 0 ? 20 : 50);
+#endif
 
 		/* broadcast queued pushes (tally / activators) */
 		{
@@ -301,7 +317,7 @@ void ApiServer::loop()
 			continue;
 
 		auto acceptOn = [&](intptr_t lfd, Kind kind) {
-			if (lfd < 0 || !FD_ISSET((decltype(socket(0, 0, 0)))lfd, &rfds))
+			if (lfd < 0 || !readable(lfd))
 				return;
 			sockaddr_in addr;
 			socklen_t len = sizeof(addr);
@@ -327,7 +343,7 @@ void ApiServer::loop()
 		for (size_t i = 0; i < m_clients.size();) {
 			Client &c = m_clients[i];
 			bool drop = false;
-			if (FD_ISSET((decltype(socket(0, 0, 0)))c.fd, &rfds)) {
+			if (readable(c.fd)) {
 				char buf[4096];
 				auto n = recv((decltype(socket(0, 0, 0)))c.fd, buf, sizeof(buf), 0);
 				if (n <= 0) {
@@ -347,9 +363,22 @@ void ApiServer::loop()
 					for (auto &ch : lower)
 						ch = (char)tolower((unsigned char)ch);
 					size_t cl = lower.find("content-length:");
-					if (cl != std::string::npos)
-						bodyLen = (size_t)strtoul(lower.c_str() + cl + 15, nullptr, 10);
-					if (c.buffer.size() >= hdrEnd + 4 + bodyLen && !c.web) {
+					bool badLength = false;
+					if (cl != std::string::npos) {
+						/* digits only, and no more than the 1 MB a request may hold (a
+						 * negative or huge length would wrap the sum below) */
+						const char *p = lower.c_str() + cl + 15;
+						while (*p == ' ' || *p == '\t')
+							p++;
+						char *end = nullptr;
+						const unsigned long long n = isdigit((unsigned char)*p) ? strtoull(p, &end, 10) : 0;
+						badLength = !end || n > (1u << 20);
+						bodyLen = badLength ? 0 : (size_t)n;
+					}
+					if (badLength && !c.web) {
+						sendAll(c.fd, httpResponse(400, "Bad Request", "text/plain", "Bad Content-Length"));
+						drop = true;
+					} else if (c.buffer.size() >= hdrEnd + 4 + bodyLen && !c.web) {
 						if (c.buffer.compare(0, 12, "GET /events ") == 0 ||
 						    c.buffer.compare(0, 12, "GET /events?") == 0) {
 							/* Server-Sent Events: stays open, gets the state now */
@@ -1501,11 +1530,15 @@ std::string ApiServer::handleHttp(const std::string &request)
 			const char *col = t == Tally::Program ? "#ff0000" : t == Tally::Preview ? "#00ff00" : "#000000";
 			return std::string("tallyChange(\"") + col + "\");";
 		});
+		if (out.empty()) /* OBS busy for 3 s: say so rather than send nothing */
+			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
 		return httpResponse(200, "OK", "text/javascript", out);
 	}
 	if (path == "/tally" || path == "/tally/") {
-		std::string out = runOnMain([]() { return ApiServer::tallyString().toStdString(); });
-		return httpResponse(200, "OK", "text/plain", out);
+		std::string out = runOnMain([]() { return "T" + ApiServer::tallyString().toStdString(); });
+		if (out.empty())
+			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
+		return httpResponse(200, "OK", "text/plain", out.substr(1));
 	}
 	if (path == "/functions" || path == "/functions/") {
 		std::string out = runOnMain([]() {
@@ -1528,6 +1561,8 @@ std::string ApiServer::handleHttp(const std::string &request)
 			}
 			return s.toStdString();
 		});
+		if (out.empty())
+			return httpResponse(503, "Service Unavailable", "text/plain", "Busy");
 		return httpResponse(200, "OK", "text/plain; charset=utf-8", out);
 	}
 	return httpResponse(404, "Not Found", "text/plain", "Not found");
@@ -1547,11 +1582,16 @@ std::string ApiServer::handleTcpLine(Client &client, const std::string &lineIn, 
 		return "VERSION OK 27.0.0.0\r\n";
 	if (cmd == "XML") {
 		std::string xml = runOnMain([]() { return ApiServer::stateXml().toStdString(); });
+		if (xml.empty())
+			return "XML ER Busy\r\n";
 		return "XML " + std::to_string(xml.size()) + "\r\n" + xml;
 	}
 	if (cmd == "TALLY") {
-		std::string t = runOnMain([]() { return ApiServer::tallyString().toStdString(); });
-		return "TALLY OK " + t + "\r\n";
+		/* "T" marks an answer, so no inputs ("T") differs from OBS being busy ("") */
+		std::string t = runOnMain([]() { return "T" + ApiServer::tallyString().toStdString(); });
+		if (t.empty())
+			return "TALLY ER Busy\r\n";
+		return "TALLY OK " + t.substr(1) + "\r\n";
 	}
 	if (cmd == "SUBSCRIBE" || cmd == "UNSUBSCRIBE") {
 		bool on = cmd == "SUBSCRIBE";

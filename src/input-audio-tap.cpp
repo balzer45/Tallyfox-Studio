@@ -29,9 +29,9 @@ bool InputAudioTap::open(const QString &name, uint64_t startLatencyNs, QString &
 	m_buf.resize(m_channels);
 	m_latencyNs = startLatencyNs;
 
-	QByteArray n = ("Tallyfox input audio: " + name).toUtf8();
+	m_audioName = ("Tallyfox input audio: " + name).toUtf8();
 	audio_output_info info = {};
-	info.name = n.constData();
+	info.name = m_audioName.constData();
 	info.samples_per_sec = oai.samples_per_sec;
 	info.format = AUDIO_FORMAT_FLOAT_PLANAR;
 	info.speakers = oai.speakers;

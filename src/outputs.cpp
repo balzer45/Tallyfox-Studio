@@ -85,8 +85,20 @@ ExternalOutputManager::ExternalOutputManager()
 	connect(ENGINE, &OpenMixEngine::inputUpdated, this, gateTaps);
 	/* an input's own recording goes with it (not when only its source is replaced) */
 	connect(ENGINE, &OpenMixEngine::inputAboutToBeRemoved, this, [this](const QString &key, bool keepSource) {
-		if (!keepSource)
-			setInputIso(key, false);
+		if (keepSource)
+			return;
+		setInputIso(key, false);
+		/* the Record button recording that input: that recording ends with it (as an input's
+		 * own recording does), and the button goes back to Program instead of pointing at an
+		 * input that is gone */
+		const QString rec = recordButtonRecorder(false);
+		ExternalOutput *o = rec.isEmpty() ? nullptr : byId(rec);
+		if (o && o->feed == "input:" + key) {
+			if (isRecording(rec))
+				stopRecording(rec);
+			setFeed(rec, QStringLiteral("program"));
+			obs_log(LOG_INFO, "The Record button recorded an input that was removed; it records Program now");
+		}
 	});
 	m_statsTimer.setInterval(500);
 	connect(&m_statsTimer, &QTimer::timeout, this, &ExternalOutputManager::pollStats);

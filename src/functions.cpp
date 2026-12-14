@@ -2052,16 +2052,29 @@ void FunctionRegistry::registerAll()
 	    });
 
 	/* ---- outputs ---- */
-	add("StartStreaming", X, "Start streaming", false, "", [](const FunctionCall &) {
+	/* one start at a time: OBS takes a few seconds to connect, and each start that fails opens
+	 * its own "Failed to start streaming" box, so a Stream button pressed again meanwhile (or a
+	 * trigger firing repeatedly) stacked them up */
+	static qint64 s_streamStartAt = 0;
+	static auto startStream = []() -> FunctionResult {
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		if (obs_frontend_streaming_active())
+			return FunctionResult::success();
+		if (now - s_streamStartAt < 5000)
+			return FunctionResult::fail("The stream is already starting");
+		s_streamStartAt = now;
 		obs_frontend_streaming_start();
 		return FunctionResult::success();
-	});
+	};
+	add("StartStreaming", X, "Start streaming", false, "", [](const FunctionCall &) { return startStream(); });
 	add("StopStreaming", X, "Stop streaming", false, "", [](const FunctionCall &) {
 		obs_frontend_streaming_stop();
 		return FunctionResult::success();
 	});
 	add("StartStopStreaming", X, "Toggle streaming", false, "", [](const FunctionCall &) {
-		obs_frontend_streaming_active() ? obs_frontend_streaming_stop() : obs_frontend_streaming_start();
+		if (!obs_frontend_streaming_active())
+			return startStream();
+		obs_frontend_streaming_stop();
 		return FunctionResult::success();
 	});
 	add("StartRecording", X, "Start the Record button's recording (the output chosen in its settings)", false, "",

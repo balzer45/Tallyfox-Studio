@@ -189,6 +189,15 @@ static QString containerCss(double k)
 	return *it;
 }
 
+/* Input tiles and mixer strips are rebuilt whenever the inputs change (one added, removed or
+ * moved, also from Companion or a trigger while a menu is open). A menu that stayed open
+ * through that would act on a removed input, or be deleted with its tile mid-exec: close it
+ * instead. */
+static void closeOnInputsChange(QMenu &menu)
+{
+	QObject::connect(ENGINE, &OpenMixEngine::inputsChanged, &menu, &QMenu::close);
+}
+
 void attachHeadphoneMenu(QAbstractButton *button)
 {
 	button->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -244,6 +253,7 @@ void attachHeadphoneMenu(QAbstractButton *button)
 		QAction *off = menu.addAction(QStringLiteral("Stop listening to everything"));
 		off->setEnabled(AUDIOMON->any());
 		QObject::connect(off, &QAction::triggered, &menu, []() { AUDIOMON->off(); });
+		closeOnInputsChange(menu);
 		menu.exec(button->mapToGlobal(pos));
 	});
 }
@@ -651,6 +661,8 @@ void MediaTransport::tick()
 
 InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
 {
+	if (Input *in = ENGINE->inputByKey(key))
+		m_builtFor = OBSGetWeakRef(in->source);
 	setObjectName("tile");
 	setFixedWidth(220);
 	/* its text follows the tile's size, not the window's */
@@ -677,6 +689,7 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 		QAction *a = menu.addAction(m_display->isVisible() ? "Minimize (hide thumbnail)"
 								    : "Expand (show thumbnail)");
 		QAction *all = menu.addAction(m_display->isVisible() ? "Minimize all tiles" : "Expand all tiles");
+		closeOnInputsChange(menu);
 		QAction *chosen = menu.exec(headW->mapToGlobal(p));
 		if (chosen == a) {
 			setCollapsed(m_display->isVisible());
@@ -717,9 +730,12 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 		Input *in = ENGINE->inputByKey(m_key);
 		if (!in)
 			return;
-		if (QMessageBox::question(this, "Remove input", "Remove input \"" + in->title + "\"?") ==
-		    QMessageBox::Yes)
-			ENGINE->removeInput(m_key);
+		/* the window owns the question: this tile is rebuilt if the inputs change meanwhile */
+		const QString key = m_key;
+		if (QMessageBox::question(window(), "Remove input", "Remove input \"" + in->title + "\"?") ==
+			    QMessageBox::Yes &&
+		    ENGINE->inputByKey(key))
+			ENGINE->removeInput(key);
 	});
 	QPushButton *qp = mk(row, "Quick Play", "Preview this input and run transition 1");
 	connect(qp, &QPushButton::clicked, this, [this]() { ENGINE->quickPlay(m_key); });
@@ -946,18 +962,18 @@ void InputTile::contextMenu(const QPoint &pos)
 					      [this, team, pts]() { Scoreboard::addScore(ENGINE->inputByKey(m_key), team, pts); });
 			sm->addSeparator();
 		}
-		sm->addAction("Rename the teams…", [this]() {
-			Input *i = ENGINE->inputByKey(m_key);
-			const Scoreboard::State s0 = Scoreboard::state(i);
+		sm->addAction("Rename the teams…", [key = m_key, win = window()]() {
+			/* only the key after the dialogs: the tile may be rebuilt while they are open */
+			const Scoreboard::State s0 = Scoreboard::state(ENGINE->inputByKey(key));
 			bool ok = false;
-			const QString a = QInputDialog::getText(window(), "Scoreboard", "Home team", QLineEdit::Normal, s0.team1, &ok);
+			const QString a = QInputDialog::getText(win, "Scoreboard", "Home team", QLineEdit::Normal, s0.team1, &ok);
 			if (!ok)
 				return;
-			const QString b = QInputDialog::getText(window(), "Scoreboard", "Away team", QLineEdit::Normal, s0.team2, &ok);
+			const QString b = QInputDialog::getText(win, "Scoreboard", "Away team", QLineEdit::Normal, s0.team2, &ok);
 			if (!ok)
 				return;
-			Scoreboard::setTeam(ENGINE->inputByKey(m_key), 1, a);
-			Scoreboard::setTeam(ENGINE->inputByKey(m_key), 2, b);
+			Scoreboard::setTeam(ENGINE->inputByKey(key), 1, a);
+			Scoreboard::setTeam(ENGINE->inputByKey(key), 2, b);
 		});
 		if (st.hasPeriod) {
 			m.addAction(QStringLiteral("Next period (now %1)").arg(st.period),
@@ -1077,10 +1093,12 @@ void InputTile::contextMenu(const QPoint &pos)
 	if (!Playlists::isList(in)) {
 		/* swap what the input shows; its number, name, layers, triggers, shortcuts and audio stay */
 		QMenu *rep = m.addMenu("Replace with");
-		rep->addAction("New source…", [this]() {
-			Input *cur = ENGINE->inputByKey(m_key);
+		rep->addAction("New source…", [key = m_key, parent = window()]() {
+			/* only the key and the window after the dialog: the tile may be rebuilt meanwhile */
+			Input *cur = ENGINE->inputByKey(key);
 			if (!cur)
 				return;
+			const QString curTitle = cur->title;
 			QStringList names;
 			QStringList ids;
 			const char *id;
@@ -1098,18 +1116,16 @@ void InputTile::contextMenu(const QPoint &pos)
 			const QString curName = QString::fromUtf8(obs_source_get_display_name(cur->typeId().toUtf8().constData()));
 			bool ok = false;
 			QString pick = QInputDialog::getItem(
-				this, "Replace input",
+				parent, "Replace input",
 				QStringLiteral("Replace what \"%1\" shows with a new source.\nIts number, name, layers, "
 					       "triggers, shortcuts, audio routing and filters stay.\n\nSource type:")
-					.arg(cur->title),
+					.arg(curTitle),
 				sorted, std::max<int>(0, (int)sorted.indexOf(curName)), false, &ok);
-			if (!ok || pick.isEmpty())
+			if (!ok || pick.isEmpty() || !ENGINE->inputByKey(key))
 				return;
 			QByteArray typeId = ids[names.indexOf(pick)].toUtf8();
 			OBSSourceAutoRelease src =
-				obs_source_create_private(typeId.constData(), cur->title.toUtf8().constData(), nullptr);
-			const QString key = m_key;
-			QWidget *parent = window();
+				obs_source_create_private(typeId.constData(), curTitle.toUtf8().constData(), nullptr);
 			if (!src || !ENGINE->replaceInputSource(key, src, true)) {
 				QMessageBox::warning(parent, "Replace input", "Could not create the new source.");
 				return;
@@ -1143,11 +1159,13 @@ void InputTile::contextMenu(const QPoint &pos)
 		}
 		take->setEnabled(!take->isEmpty());
 	}
-	m.addAction("Rename…", [this, in]() {
+	m.addAction("Rename…", [key = m_key, title = in->title, win = window()]() {
+		/* the main window, not this tile, owns the dialog: the tiles are rebuilt if the inputs
+		 * change while it is open, and the input may be gone by the time it closes */
 		bool ok = false;
-		QString t = QInputDialog::getText(this, "Rename input", "Title:", QLineEdit::Normal, in->title, &ok);
-		if (ok && !t.isEmpty())
-			ENGINE->renameInput(m_key, t);
+		QString t = QInputDialog::getText(win, "Rename input", "Title:", QLineEdit::Normal, title, &ok);
+		if (ok && !t.isEmpty() && ENGINE->inputByKey(key))
+			ENGINE->renameInput(key, t);
 	});
 	m.addSeparator();
 	m.addAction("Send to Preview", [this]() { ENGINE->setPreview(m_key); });
@@ -1192,6 +1210,7 @@ void InputTile::contextMenu(const QPoint &pos)
 	m.addAction("Snapshot", [in]() { obs_frontend_take_source_screenshot(in->sceneSource()); });
 	m.addSeparator();
 	m.addAction("Remove", [this]() { ENGINE->removeInput(m_key); });
+	closeOnInputsChange(m);
 	m.exec(pos);
 }
 
@@ -1223,6 +1242,8 @@ static void showPeak(QLabel *l, const LevelMeter *m, int decimals = 1)
 
 MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
 {
+	if (Input *in = ENGINE->inputByKey(key))
+		m_builtFor = OBSGetWeakRef(in->source);
 	setObjectName("strip");
 	setFixedWidth(74);
 	TextScale::setContainerScale(this, 1.0, containerCss(1.0) + TextScale::faderCss(22));
@@ -1300,6 +1321,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 			const QString bus = OpenMixEngine::busLongName(b);
 			if (!ENGINE->hasSendLevels(m_key)) {
 				menu.addAction("This input can't have its own level per bus")->setEnabled(false);
+				closeOnInputsChange(menu);
 				menu.exec(m_bus[b]->mapToGlobal(pos));
 				return;
 			}
@@ -1327,6 +1349,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 			menu.addAction(wa);
 			menu.addAction("Reset to 0 dB (same as the input fader)", this,
 				       [this, b]() { ENGINE->setSendLevel(m_key, b, 100); });
+			closeOnInputsChange(menu);
 			menu.exec(m_bus[b]->mapToGlobal(pos));
 		});
 	}
@@ -2851,8 +2874,6 @@ QWidget *OpenMixWindow::buildBottomBar()
 
 void OpenMixWindow::rebuildInputs()
 {
-	/* out of the layouts and hidden now; deleted later (a tile may be mid-drag, or a dialog's
-	 * event loop may be running, which holds the deletion back) */
 	auto *flow = static_cast<FlowLayout *>(m_inputContainer->layout());
 	/* keep the input bar where it was scrolled to (moving or adding inputs rebuilds it) */
 	QScrollBar *sb = m_inputScroll->verticalScrollBar();
@@ -2871,31 +2892,62 @@ void OpenMixWindow::rebuildInputs()
 				sb->setValue(scrollPos);
 		});
 	}
+	/* keep the tiles and strips of inputs that are still there (building them all again took
+	 * seconds with many inputs, and froze the window each time one was added, removed or
+	 * moved); only an input that is new, or shows another source now, gets a new one */
+	QHash<QString, InputTile *> oldTiles;
 	for (auto *t : m_tiles) {
 		flow->removeWidget(t);
-		t->hide();
-		t->deleteLater();
+		oldTiles.insert(t->key(), t);
 	}
 	m_tiles.clear();
-	for (auto *s : m_strips) {
-		m_mixerLayout->removeWidget(s);
-		s->hide();
-		s->deleteLater();
+	QHash<QString, MixerStrip *> oldStrips;
+	for (auto *st : m_strips) {
+		m_mixerLayout->removeWidget(st);
+		oldStrips.insert(st->key(), st);
 	}
 	m_strips.clear();
+	auto retire = [](QWidget *w) {
+		/* hidden now, deleted later (a tile may be mid-drag, or a dialog's event loop may be
+		 * running, which holds the deletion back) */
+		w->hide();
+		w->deleteLater();
+	};
 
 	for (int i = 0; i < ENGINE->inputCount(); i++) {
 		Input *in = ENGINE->inputAt(i);
-		auto *tile = new InputTile(in->key, m_inputContainer);
-		connect(tile, &InputTile::settingsRequested, this, &OpenMixWindow::showInputSettings);
+		InputTile *tile = oldTiles.take(in->key);
+		if (tile && !tile->builtFor(in->source)) {
+			retire(tile);
+			tile = nullptr;
+		}
+		if (tile) {
+			tile->refresh(); /* its number may have changed */
+		} else {
+			tile = new InputTile(in->key, m_inputContainer);
+			connect(tile, &InputTile::settingsRequested, this, &OpenMixWindow::showInputSettings);
+		}
 		flow->addWidget(tile);
 		m_tiles.append(tile);
-		if (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO) {
-			auto *strip = new MixerStrip(in->key, m_mixerContainer);
+		MixerStrip *strip = oldStrips.take(in->key);
+		const bool hasAudio = obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO;
+		if (strip && (!hasAudio || !strip->builtFor(in->source))) {
+			retire(strip);
+			strip = nullptr;
+		}
+		if (hasAudio) {
+			if (strip)
+				strip->refresh();
+			else
+				strip = new MixerStrip(in->key, m_mixerContainer);
 			m_mixerLayout->insertWidget(m_mixerLayout->count() - 1, strip);
 			m_strips.append(strip);
 		}
 	}
+	for (auto *t : std::as_const(oldTiles))
+		retire(t);
+	for (auto *st : std::as_const(oldStrips))
+		retire(st);
 	layoutMixerStrips();
 	layoutTiles();
 	refreshTally();

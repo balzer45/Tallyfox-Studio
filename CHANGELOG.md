@@ -3,6 +3,35 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.30.0
+
+A bug-fix release. Every one of the 374 API functions was run with empty, bogus, huge and
+out-of-range values under memory and undefined-behaviour checkers, the HTTP/TCP API was fed
+malformed and stalled traffic, and inputs were removed while they were in use everywhere.
+
+- **Crash fix: Start External with input audio.** The per-input audio feed handed OBS a name
+  that was freed straight away, so OBS could read freed memory. It now lives as long as the feed.
+- **Adding, removing and moving inputs is far faster.** The tiles and mixer strips were all
+  rebuilt on every change; now only the ones that changed are. Adding an input with 80 in the
+  project went from about 2 seconds to about 40 ms (slow adds could even make the API answer
+  "Busy").
+- **Menus and dialogs are safe when inputs change.** A tile's right-click menu, header menu,
+  headphone menu or mixer level menu now closes if inputs change while it is open, and
+  Rename…, Remove, Rename the teams… and Replace with → New source… check the input still
+  exists before acting. Before, removing an input (e.g. from Companion) while one was open
+  could crash OBS.
+- **Removing the input the Record button records** stops that recording and switches the
+  Record button back to Program, and removing an input clears its MultiCorder ISO.
+- **Start Streaming pressed repeatedly** (button or API) no longer starts several attempts
+  and several error boxes; presses within 5 seconds of a start are ignored.
+- **API: no more wrong empty answers when busy.** `/tally`, `/tallyupdate` and `/functions`
+  answer 503 Busy, and TCP `XML` / `TALLY` answer `ER Busy`, instead of an empty reply that
+  looked like "no inputs".
+- **API: bad Content-Length** (not a number, or over 1 MB) gets 400 and the connection is
+  closed, instead of waiting forever.
+- **API, TSL tally and PTZ use poll() instead of select()**, so they keep working with many
+  open connections or when OBS has over 1024 files open, and on Windows past 64 sockets.
+
 ## 0.29.0
 
 - **Auto First and Auto Next on the List tile.** A List input's tile now has a row of its own

@@ -104,6 +104,8 @@ class InputTile : public QFrame {
 public:
 	InputTile(const QString &key, QWidget *parent = nullptr);
 	QString key() const { return m_key; }
+	/* still showing this source? (an input whose source was replaced gets a new tile) */
+	bool builtFor(obs_source_t *source) const { return obs_weak_source_references_source(m_builtFor, source); }
 	void refresh();
 	void refreshTally();
 	void refreshMedia();
@@ -123,6 +125,7 @@ private:
 	QPoint m_pressPos;
 	bool m_dragArmed = false;
 	QString m_key;
+	OBSWeakSource m_builtFor;
 	QLabel *m_title;
 	QLabel *m_media;
 	OMDisplay *m_display;
@@ -141,11 +144,14 @@ class MixerStrip : public QFrame {
 public:
 	MixerStrip(const QString &key, QWidget *parent = nullptr);
 	QString key() const { return m_key; }
+	/* still showing this source? (an input whose source was replaced gets a new tile) */
+	bool builtFor(obs_source_t *source) const { return obs_weak_source_references_source(m_builtFor, source); }
 	void refresh();
 	void tick();
 
 private:
 	QString m_key;
+	OBSWeakSource m_builtFor;
 	QLabel *m_name;
 	LevelMeter *m_meter;
 	QSlider *m_fader;

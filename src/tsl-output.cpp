@@ -37,6 +37,7 @@ static bool inProgress()
 #else
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netdb.h>
 #include <unistd.h>
@@ -60,6 +61,24 @@ static bool inProgress()
 #define TSL_SEND_FLAGS 0
 #endif
 #endif
+
+/* connect() finished (or failed)? select() on POSIX can't take a socket numbered 1024 or
+   higher, which a busy OBS can hand out, so poll() is used there */
+static bool socketWritableNow(intptr_t s)
+{
+#ifdef _WIN32
+	fd_set w;
+	FD_ZERO(&w);
+	FD_SET((SOCKET)s, &w);
+	timeval tv = {0, 0};
+	return select(0, nullptr, &w, nullptr, &tv) > 0;
+#else
+	pollfd p = {};
+	p.fd = (int)s;
+	p.events = POLLOUT;
+	return poll(&p, 1, 0) > 0;
+#endif
+}
 
 static TslOutput *g_tsl = nullptr;
 
@@ -310,11 +329,7 @@ void TslOutput::send(TslDestination *d, const std::vector<QByteArray> &packets)
 		}
 	}
 	if (d->connecting) {
-		fd_set w;
-		FD_ZERO(&w);
-		FD_SET((decltype(socket(0, 0, 0)))d->sock, &w);
-		timeval tv = {0, 0};
-		if (select((int)d->sock + 1, nullptr, &w, nullptr, &tv) <= 0) {
+		if (!socketWritableNow((intptr_t)d->sock)) {
 			if (now > d->retryAt + 3000) { /* gave up waiting */
 				closeSock(d);
 				d->status = QStringLiteral("No answer from %1:%2").arg(d->host).arg(d->port);

@@ -16,6 +16,7 @@
 #include <media-io/audio-io.h>
 
 #include <QString>
+#include <QByteArray>
 
 #include <atomic>
 #include <memory>
@@ -74,6 +75,9 @@ private:
 	uint32_t m_rate = 48000;
 	size_t m_channels = 2;
 	QString m_name;
+	/* libobs keeps the pointer to the stream's name and its audio thread reads it: it must
+	 * live as long as m_audio */
+	QByteArray m_audioName;
 
 	std::mutex m_mutex;
 	/* m_buf[ch][0] is the sample at m_outTs, the start of the next block handed out */
