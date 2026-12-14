@@ -740,9 +740,9 @@ void MidiManager::applyFader(MidiMapping &m, double v)
 	if (!m.engaged) {
 		/* pickup: a fader that isn't where Tallyfox's is takes over once it gets there,
 		 * so touching it doesn't make the level jump */
-		const bool near = std::fabs(v - cur) <= 0.03;
+		const bool atLevel = std::fabs(v - cur) <= 0.03;
 		const bool crossed = m.lastIn >= 0 && (m.lastIn - cur) * (v - cur) <= 0;
-		if (!OpenMixSettings::get().midiPickup || near || crossed)
+		if (!OpenMixSettings::get().midiPickup || atLevel || crossed)
 			m.engaged = true;
 	}
 	m.lastIn = v;
