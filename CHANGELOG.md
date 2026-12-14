@@ -3,6 +3,28 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.31.0
+
+- **Music ducking.** Each mixer strip has a **Duck** button: choose **Music** for a music bed,
+  playlist or game, and **Voice** for a mic or a guest call. While a Voice input is heard and
+  talking, every Music input glides down (15 dB by default) and comes back up after the
+  talking stops. The button shows it live: amber **Music −15** while the music is down, green
+  **Voice** while a voice talks. A muted, closed or faded-down mic never ducks. How far, the
+  threshold and the timing are in **Settings → Audio → Ducking** (that tab now scrolls).
+  Functions `SetDucking` (Music / Voice / Off), `DuckingOn`, `DuckingOff`, `DuckingToggle`
+  and `SetDuckingAmount`; the XML and JSON state show each input's role and how far it is
+  turned down. Copy / Paste Properties, Duplicate and Replace keep an input's role.
+- **MIDI controllers.** **Automation → MIDI Controllers…**: tick your controller, press **Add**
+  and move a fader or press a pad to learn it. Faders and knobs drive an **input's fader**,
+  **Master or a bus fader**, or the **T-bar** (the next take runs the other way, like a real
+  T-bar). Buttons and pads run **any function**. **Motorised faders follow** Tallyfox (mouse,
+  API, fades), and faders without motors **pick up**: they take over only once they reach
+  Tallyfox's level, so the sound never jumps. CC, notes and 14-bit pitch-bend faders
+  (Mackie Control) work, and a controller unplugged during a show is reconnected when it
+  comes back. No extra software is needed on Linux, macOS or Windows.
+- Settings → Audio: the mouse wheel scrolls the page instead of changing the number under the
+  pointer.
+
 ## 0.30.0
 
 A bug-fix release. Every one of the 374 API functions was run with empty, bogus, huge and

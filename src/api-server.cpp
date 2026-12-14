@@ -663,7 +663,7 @@ QString ApiServer::stateXml()
 				    "state=\"%5\" position=\"%6\" duration=\"%7\" loop=\"%8\" muted=\"%9\" "
 				    "volume=\"%10\" balance=\"%17\" solo=\"%14\" audiobusses=\"%13\" "
 				    "meterF1=\"%11\" meterF2=\"%12\" gainDb=\"%15\" autoGain=\"%16\" frameDelay=\"%18\" "
-				    "videoDelay=\"%19\" audioDelay=\"%20\" overlayAudio=\"%21\">")
+				    "videoDelay=\"%19\" audioDelay=\"%20\" overlayAudio=\"%21\" duck=\"%22\" duckDb=\"%23\">")
 			     .arg(in->key)
 			     .arg(i + 1)
 			     .arg(Calls::isCall(in) ? QStringLiteral("VideoCall") : inputTypeName(in))
@@ -684,7 +684,9 @@ QString ApiServer::stateXml()
 			     .arg(InputDelay::msToFrames(InputDelay::videoMs(in->source)))
 			     .arg(InputDelay::videoMs(in->source))
 			     .arg(InputDelay::audioMs(in->source))
-			     .arg(boolStr(in->overlayAudio));
+			     .arg(boolStr(in->overlayAudio))
+			     .arg(Ducking::roleName(in->duckRole))
+			     .arg(e->duckDb(in->key), 0, 'f', 1);
 		if (Calls::isCall(in)) {
 			/* vMix call attributes go before the closing '>' */
 			Calls::Info ci = Calls::info(in);
@@ -802,6 +804,8 @@ QString ApiServer::stateXml()
 		     .arg(e->indexOf(e->previewKey()) + 1)
 		     .arg(e->indexOf(e->programKey()) + 1);
 	x += QStringLiteral("<fadeToBlack>%1</fadeToBlack>").arg(boolStr(e->isFadedToBlack()));
+	x += QStringLiteral("<ducking talking=\"%2\">%1</ducking>")
+		     .arg(boolStr(e->duckingEnabled()), boolStr(e->voiceTalking()));
 	x += "<transitions>";
 	for (int i = 0; i < kTransitionButtons; i++) {
 		TransitionSlot &t = e->transitionSlot(i);
@@ -959,6 +963,8 @@ QByteArray ApiServer::stateJson()
 	root["preview"] = e->indexOf(e->previewKey()) + 1;
 	root["program"] = e->indexOf(e->programKey()) + 1;
 	root["ftb"] = e->isFadedToBlack();
+	root["ducking"] = e->duckingEnabled();
+	root["voiceTalking"] = e->voiceTalking();
 	root["tbar"] = (int)std::lround(e->tBar() * 255.0);
 
 	QJsonArray inputs;
@@ -983,6 +989,9 @@ QByteArray ApiServer::stateJson()
 			a["buses"] = (int)in->audioBuses;
 			a["solo"] = AUDIOMON->isListening("input:" + in->key);
 			a["autoGain"] = in->autoGain;
+			a["duck"] = Ducking::roleName(in->duckRole);
+			if (in->duckRole == DuckRole::Music)
+				a["duckDb"] = std::round(e->duckDb(in->key) * 10.0) / 10.0;
 			a["fx"] = AudioTools::anyOn(in->source);
 			a["audible"] = e->isAudible(in->key);
 			if (e->hasSendLevels(in->key)) {

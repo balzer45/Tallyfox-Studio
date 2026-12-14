@@ -167,6 +167,12 @@ QCheckBox#autoGain:checked { color: #8fd6a8; font-weight: 600; }
 QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
 QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
+QPushButton#duckBtn { padding: 1px 0px; font-size: 10px; }
+QPushButton#duckBtn[role="music"] { color: #f2c46d; border-color: #8a6a2a; }
+QPushButton#duckBtn[role="voice"] { color: #8fd6a8; border-color: #2e8b4a; }
+QPushButton#duckBtn[active="true"][role="music"] { background: #6b4a12; color: white; }
+QPushButton#duckBtn[active="true"][role="voice"] { background: #1f5e33; color: white; }
+QPushButton#duckBtn[off="true"] { color: #8a8f98; }
 QPushButton#busBtn { padding: 1px 0px; min-width: 18px; font-size: 10px; }
 QPushButton#busBtn:checked { background: #1d4f91; border-color: #3b82f6; color: white; }
 QPushButton#busBtn[trim="true"] { text-decoration: underline; font-style: italic; }
@@ -1293,6 +1299,35 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	connect(m_autoGain, &QCheckBox::clicked, this, [this](bool on) { ENGINE->setAutoGain(m_key, on); });
 	v->addWidget(m_autoGain);
 
+	m_duck = new QPushButton("Duck", this);
+	m_duck->setObjectName("duckBtn");
+	m_duck->setFocusPolicy(Qt::NoFocus);
+	m_duck->setToolTip("Ducking. Music: this input is turned down while a Voice input talks. Voice: when it "
+			   "talks, the Music inputs go down. How far and how fast: Settings → Audio.");
+	connect(m_duck, &QPushButton::clicked, this, [this]() {
+		Input *in = ENGINE->inputByKey(m_key);
+		if (!in)
+			return;
+		QMenu menu(this);
+		auto role = [&](const QString &text, DuckRole r) {
+			QAction *a = menu.addAction(text, [key = m_key, r]() { ENGINE->setDuckRole(key, r); });
+			a->setCheckable(true);
+			a->setChecked(in->duckRole == r);
+		};
+		role("Off", DuckRole::Off);
+		role("Music: turned down while a Voice talks", DuckRole::Music);
+		role("Voice: turns the Music down when it talks", DuckRole::Voice);
+		menu.addSeparator();
+		QAction *on = menu.addAction("Ducking on (every input)",
+					     [](bool checked) { ENGINE->setDuckingEnabled(checked); });
+		on->setCheckable(true);
+		on->setChecked(ENGINE->duckingEnabled());
+		closeOnInputsChange(menu);
+		menu.exec(m_duck->mapToGlobal(QPoint(0, m_duck->height())));
+	});
+	v->addWidget(m_duck);
+	connect(ENGINE, &OpenMixEngine::duckingChanged, this, &MixerStrip::refreshDuck);
+
 	m_mute = new QPushButton("M", this);
 	m_mute->setObjectName("muteBtn");
 	m_mute->setCheckable(true);
@@ -1457,6 +1492,7 @@ void MixerStrip::refresh()
 	m_mute->setChecked(ENGINE->isMuted(m_key));
 	m_afv->setChecked(!in->audioAlwaysOn);
 	m_autoGain->setChecked(in->autoGain);
+	refreshDuck();
 	m_faderDb->setText(dbText(faderDb(m_fader->value())));
 	for (int b = 0; b < kAudioBuses; b++) {
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
@@ -1517,6 +1553,40 @@ void MixerStrip::tick()
 				   : (m_compact ? QStringLiteral("Auto") : QStringLiteral("Auto gain"));
 	if (m_autoGain->text() != ag)
 		m_autoGain->setText(ag);
+	if (m_duck->property("role").toString() == "music")
+		refreshDuck(); /* the dB it is turned down glides */
+}
+
+void MixerStrip::refreshDuck()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	const bool enabled = ENGINE->duckingEnabled();
+	QString text, role;
+	bool active = false;
+	switch (in->duckRole) {
+	case DuckRole::Music: {
+		role = "music";
+		const float db = ENGINE->duckDb(m_key);
+		active = enabled && db < -0.5f;
+		text = active ? QStringLiteral("Music %1").arg(dbText(db, 0)) : QStringLiteral("Music");
+		break;
+	}
+	case DuckRole::Voice:
+		role = "voice";
+		active = enabled && ENGINE->voiceTalking();
+		text = QStringLiteral("Voice");
+		break;
+	default:
+		text = QStringLiteral("Duck");
+		break;
+	}
+	if (m_duck->text() != text)
+		m_duck->setText(text);
+	setProp(m_duck, "role", role);
+	setProp(m_duck, "active", active);
+	setProp(m_duck, "off", in->duckRole != DuckRole::Off && !enabled);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2114,6 +2184,10 @@ void OpenMixWindow::buildMenus()
 	QMenu *tools = menuBar()->addMenu("&Automation");
 	tools->addAction("Triggers…", QKeySequence("Ctrl+T"), this, &OpenMixWindow::showTriggers);
 	tools->addAction("Shortcuts…", QKeySequence("Ctrl+K"), this, &OpenMixWindow::showShortcuts);
+	tools->addAction("MIDI Controllers…", this, [this]() {
+		MidiDialog dlg(this);
+		dlg.exec();
+	});
 	tools->addAction("Data Sources…", QKeySequence("Ctrl+Shift+S"), this, [this]() { DataSourcesDialog::open(this); });
 	tools->addAction("Function Reference…", this, &OpenMixWindow::showFunctionReference);
 

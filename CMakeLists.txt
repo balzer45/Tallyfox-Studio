@@ -29,7 +29,8 @@ target_compile_options(
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 
 if(WIN32)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
+  # winmm: MIDI controllers (midi.cpp)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winmm)
   # keep <windows.h> from defining min/max macros (they break std::min / std::max)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX)
 endif()
@@ -60,8 +61,13 @@ endif()
 
 if(APPLE)
   # CGWindowList: see another program's fullscreen window (pause covered previews)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics>"
-                                                      "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>")
+  # CoreMIDI: MIDI controllers (midi.cpp)
+  target_link_libraries(
+    ${CMAKE_PROJECT_NAME}
+    PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics>"
+            "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>"
+            "$<LINK_LIBRARY:FRAMEWORK,CoreMIDI>"
+  )
 endif()
 
 target_sources(
@@ -93,6 +99,8 @@ target_sources(
     src/media-files.cpp
     src/media-files.hpp
     src/auto-gain.cpp
+    src/ducking.cpp
+    src/midi.cpp
     src/auto-gain.hpp
     src/input-props.cpp
     src/playlist.cpp

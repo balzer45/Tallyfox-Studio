@@ -28,6 +28,7 @@ struct Clip {
 	std::vector<Trigger> triggers;
 	double volume = 100;
 	bool muted = false, audioAlwaysOn = false, autoGain = false;
+	DuckRole duckRole = DuckRole::Off;
 	uint32_t buses = 1u;
 	double zoom = 1, panX = 0, panY = 0;
 	bool loop = false;
@@ -57,7 +58,7 @@ OBSData copyData(obs_data_t *from)
 bool isAutoGainFilter(obs_source_t *f)
 {
 	const char *n = obs_source_get_name(f);
-	return n && QString::fromUtf8(n) == QString::fromUtf8(AutoGain::kFilterName);
+	return (n && QString::fromUtf8(n) == QString::fromUtf8(AutoGain::kFilterName)) || Ducking::isDuckingFilter(f);
 }
 
 QString uniqueFilterName(obs_source_t *parent, const QString &want)
@@ -118,6 +119,7 @@ bool copy(const QString &key)
 	c.audioAlwaysOn = in->audioAlwaysOn;
 	c.buses = in->audioBuses;
 	c.autoGain = in->autoGain;
+	c.duckRole = in->duckRole;
 	c.zoom = in->zoom;
 	c.panX = in->panX;
 	c.panY = in->panY;
@@ -299,6 +301,7 @@ QString paste(const QString &key, unsigned want, bool replace)
 		ENGINE->setAudioAlwaysOn(key, g_clip.audioAlwaysOn);
 		ENGINE->setAudioBuses(key, g_clip.buses);
 		ENGINE->setAutoGain(key, g_clip.autoGain);
+		ENGINE->setDuckRole(key, g_clip.duckRole);
 		done << "audio";
 	}
 

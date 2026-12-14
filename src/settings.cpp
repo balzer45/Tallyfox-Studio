@@ -61,6 +61,23 @@ void OpenMixSettings::load()
 		autoGainMaxBoost = std::clamp((int)obs_data_get_int(d, "auto_gain_max_boost"), 0, 30);
 	if (obs_data_has_user_value(d, "auto_gain_max_cut"))
 		autoGainMaxCut = std::clamp((int)obs_data_get_int(d, "auto_gain_max_cut"), 0, 30);
+	auto num = [&](const char *name, int &v, int lo, int hi) {
+		if (obs_data_has_user_value(d, name))
+			v = std::clamp((int)obs_data_get_int(d, name), lo, hi);
+	};
+	num("duck_amount", duckAmount, 1, 40);
+	num("duck_threshold", duckThreshold, -60, -10);
+	num("duck_attack_ms", duckAttackMs, 10, 2000);
+	num("duck_hold_ms", duckHoldMs, 0, 5000);
+	num("duck_release_ms", duckReleaseMs, 50, 5000);
+	{
+		const QString devs = QString::fromUtf8(obs_data_get_string(d, "midi_devices"));
+		midiDevices = devs.isEmpty() ? QStringList() : devs.split('\n');
+	}
+	obs_data_set_default_bool(d, "midi_feedback", true);
+	obs_data_set_default_bool(d, "midi_pickup", true);
+	midiFeedback = obs_data_get_bool(d, "midi_feedback");
+	midiPickup = obs_data_get_bool(d, "midi_pickup");
 }
 
 void OpenMixSettings::save() const
@@ -106,6 +123,14 @@ void OpenMixSettings::save() const
 	obs_data_set_int(d, "auto_gain_target", autoGainTarget);
 	obs_data_set_int(d, "auto_gain_max_boost", autoGainMaxBoost);
 	obs_data_set_int(d, "auto_gain_max_cut", autoGainMaxCut);
+	obs_data_set_int(d, "duck_amount", duckAmount);
+	obs_data_set_int(d, "duck_threshold", duckThreshold);
+	obs_data_set_int(d, "duck_attack_ms", duckAttackMs);
+	obs_data_set_int(d, "duck_hold_ms", duckHoldMs);
+	obs_data_set_int(d, "duck_release_ms", duckReleaseMs);
+	obs_data_set_string(d, "midi_devices", midiDevices.join('\n').toUtf8().constData());
+	obs_data_set_bool(d, "midi_feedback", midiFeedback);
+	obs_data_set_bool(d, "midi_pickup", midiPickup);
 	obs_data_save_json_safe(d, path, "tmp", "bak");
 	bfree(path);
 }

@@ -45,6 +45,8 @@
 #include "program-source.hpp"
 #include "mix-source.hpp"
 #include "input-delay.hpp"
+#include "ducking.hpp"
+#include "midi.hpp"
 #include "title-source.hpp"
 #include "data-sources.hpp"
 #include "tsl-output.hpp"
@@ -111,6 +113,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 		PTZ->save(d);
 		SHORTCUTS->save(d);
 		SHORTCUTS->saveObsHotkeys(d);
+		MIDI->save(d);
 		API_SERVER->save(d);
 		obs_data_set_obj(save_data, "openmix", d);
 		return;
@@ -131,6 +134,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 	SHORTCUTS->load(d);
 	if (d)
 		SHORTCUTS->loadObsHotkeys(d);
+	MIDI->load(d); /* also opens the MIDI controllers picked in Settings */
 	OBSDataAutoRelease empty = obs_data_create();
 	API_SERVER->load(d ? d.Get() : empty.Get());
 	g_loadedFromCollection = true;
@@ -245,6 +249,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		TSL->clear();
 		PTZ->clear();
 		SHORTCUTS->unregisterObsHotkeys();
+		MIDI->shutdown();
 		ENGINE->shutdown();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
@@ -328,6 +333,7 @@ bool obs_module_load(void)
 	BusSends::registerSource();
 	TitleSource::registerSource();
 	InputDelay::registerType();
+	Ducking::registerType();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();
 
@@ -402,6 +408,7 @@ void obs_module_unload(void)
 	Mixes::destroyInstance();
 	ExternalOutputManager::destroyInstance();
 	ShortcutManager::destroyInstance();
+	MidiManager::destroyInstance();
 	OpenMixEngine::destroyInstance();
 	obs_log(LOG_INFO, "Tallyfox Studio unloaded");
 }

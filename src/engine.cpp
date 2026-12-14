@@ -15,6 +15,7 @@
  */
 #include "engine.hpp"
 #include "input-delay.hpp"
+#include "settings.hpp"
 #include "program-source.hpp"
 #include "input-props.hpp"
 #include "playlist.hpp"
@@ -110,6 +111,11 @@ OpenMixEngine::OpenMixEngine()
 		if (!any)
 			m_autoGainTimer.stop();
 	});
+
+	/* ducking: 20 looks a second, only while there is a Music input and a Voice input */
+	m_duckTimer.setInterval(50);
+	connect(&m_duckTimer, &QTimer::timeout, this, &OpenMixEngine::duckStep);
+	connect(this, &OpenMixEngine::inputsChanged, this, &OpenMixEngine::updateDuckTimer);
 }
 
 OpenMixEngine::~OpenMixEngine() = default;
@@ -880,9 +886,12 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 	const int videoDelay = InputDelay::videoMs(old);
 	const obs_monitoring_type monitoring = obs_source_get_monitoring_type(old);
 	const bool autoGainWasOn = in->autoGain;
+	const DuckRole duckRoleWas = in->duckRole;
 
 	if (autoGainWasOn)
 		AutoGain::setEnabled(in, false); /* takes its filter off the old source */
+	if (duckRoleWas != DuckRole::Off)
+		Ducking::setRole(in, DuckRole::Off); /* and the ducking filter */
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
 	in->deactivateSignal.Disconnect();
@@ -916,6 +925,8 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 	obs_source_set_monitoring_type(source, monitoring);
 	if (autoGainWasOn)
 		setAutoGain(key, true);
+	if (duckRoleWas != DuckRole::Off)
+		setDuckRole(key, duckRoleWas);
 
 	/* layers of other inputs show this input's own source: point them at the new one */
 	for (auto &other : m_inputs)
@@ -986,6 +997,8 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	dup->overlayAudio = in->overlayAudio;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
+	/* the copied filters include the ducking filter: this takes it over (or off) */
+	setDuckRole(dup->key, in->duckRole);
 	for (int b = 0; b < kAudioBuses; b++)
 		dup->sendPct[b] = in->sendPct[b];
 	setAudioBuses(dup->key, in->audioBuses);
@@ -1867,6 +1880,100 @@ void OpenMixEngine::setAutoGain(const QString &key, bool on)
 	emit inputUpdated(key);
 }
 
+void OpenMixEngine::setDuckRole(const QString &key, DuckRole role)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	const bool had = in->duckRole != DuckRole::Off || in->duckFilter;
+	if (in->duckRole == role && (role != DuckRole::Music || in->duckFilter))
+		return;
+	Ducking::setRole(in, role);
+	if (in->duckRole == DuckRole::Music)
+		Ducking::setDucked(in, m_ducked && m_duckingEnabled);
+	if (had || in->duckRole != DuckRole::Off)
+		obs_log(LOG_INFO, "Input '%s': ducking %s", in->title.toUtf8().constData(),
+			Ducking::roleName(in->duckRole).toUtf8().constData());
+	updateDuckTimer();
+	emit inputUpdated(key);
+	emit duckingChanged();
+}
+
+DuckRole OpenMixEngine::duckRole(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in ? in->duckRole : DuckRole::Off;
+}
+
+float OpenMixEngine::duckDb(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	return in && in->duckRole == DuckRole::Music ? Ducking::currentDb(in) : 0.0f;
+}
+
+void OpenMixEngine::setDuckingEnabled(bool on)
+{
+	if (m_duckingEnabled == on)
+		return;
+	m_duckingEnabled = on;
+	obs_log(LOG_INFO, "Ducking %s", on ? "on" : "off");
+	updateDuckTimer();
+	duckStep(); /* lets the music back up at once when turned off */
+	emit duckingChanged();
+}
+
+void OpenMixEngine::updateDuckTimer()
+{
+	bool music = false, voice = false;
+	for (auto &in : m_inputs) {
+		music |= in->duckRole == DuckRole::Music;
+		voice |= in->duckRole == DuckRole::Voice;
+	}
+	if (music && voice && m_duckingEnabled) {
+		if (!m_duckTimer.isActive())
+			m_duckTimer.start();
+	} else if (m_duckTimer.isActive()) {
+		m_duckTimer.stop();
+		duckStep(); /* one last look: lets the music back up */
+	}
+}
+
+void OpenMixEngine::duckStep()
+{
+	const OpenMixSettings &st = OpenMixSettings::get();
+	const uint64_t now = os_gettime_ns();
+	bool talking = false;
+	if (m_duckingEnabled && m_duckTimer.isActive()) {
+		for (auto &in : m_inputs) {
+			if (in->duckRole != DuckRole::Voice)
+				continue;
+			const AudioLevels &lv = *in->levels;
+			/* the meter (after the fader) has to be current: a source that stopped
+			 * sending audio keeps its last numbers */
+			if (now - lv.lastNs.load() > 300000000ULL)
+				continue;
+			const float db = std::max(lv.magL.load(), lv.magR.load());
+			if (db > (float)st.duckThreshold && isAudible(in->key)) {
+				talking = true;
+				break;
+			}
+		}
+	}
+	if (talking)
+		m_lastTalkNs = now;
+	const bool ducked = m_duckingEnabled && m_duckTimer.isActive() &&
+			    (talking || (m_lastTalkNs && now - m_lastTalkNs < (uint64_t)st.duckHoldMs * 1000000ULL));
+	const bool changed = ducked != m_ducked || talking != m_voiceTalking;
+	m_voiceTalking = talking;
+	m_ducked = ducked;
+	/* every step: the amount and times may have changed in Settings */
+	for (auto &in : m_inputs)
+		if (in->duckRole == DuckRole::Music)
+			Ducking::setDucked(in.get(), ducked);
+	if (changed)
+		emit duckingChanged();
+}
+
 bool OpenMixEngine::autoGain(const QString &key) const
 {
 	Input *in = inputByKey(key);
@@ -2201,6 +2308,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
 		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
+		obs_data_set_int(o, "duck_role", (int)in->duckRole);
 		obs_data_set_int(o, "audio_buses", in->audioBuses);
 		OBSDataArrayAutoRelease sends = obs_data_array_create();
 		for (int b = 0; b < kAudioBuses; b++) {
@@ -2273,6 +2381,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 	obs_data_set_int(data, "overlay_count", m_overlayCount);
 	obs_data_set_int(data, "overlay_count_version", 2);
 	obs_data_set_int(data, "ftb_duration", m_ftbDurationMs);
+	obs_data_set_bool(data, "ducking_enabled", m_duckingEnabled);
 	obs_data_set_string(data, "preview", m_previewKey.toUtf8().constData());
 	obs_data_set_string(data, "program", m_programKey.toUtf8().constData());
 
@@ -2335,6 +2444,11 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 		in->loop = obs_data_get_bool(o, "loop");
 		if (obs_data_get_bool(o, "auto_gain"))
 			setAutoGain(key, true);
+		{
+			/* also takes a leftover ducking filter off an input that isn't Music */
+			const int role = (int)obs_data_get_int(o, "duck_role");
+			setDuckRole(key, role >= 0 && role <= 2 ? (DuckRole)role : DuckRole::Off);
+		}
 		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
 		in->panX = obs_data_get_double(o, "pan_x");
 		in->panY = obs_data_get_double(o, "pan_y");
@@ -2430,6 +2544,8 @@ void OpenMixEngine::load(obs_data_t *data)
 		setOverlayChannelCount(kDefaultOverlayChannels);
 	if (obs_data_has_user_value(data, "ftb_duration"))
 		m_ftbDurationMs = (int)obs_data_get_int(data, "ftb_duration");
+	m_duckingEnabled = !obs_data_has_user_value(data, "ducking_enabled") || obs_data_get_bool(data, "ducking_enabled");
+	updateDuckTimer();
 
 	{
 		OBSDataArrayAutoRelease buses = obs_data_get_array(data, "bus_levels");

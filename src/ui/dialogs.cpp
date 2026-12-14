@@ -36,6 +36,7 @@
 #include <deque>
 #include <util/platform.h>
 #include "qr-code.hpp"
+#include "../midi.hpp"
 #include "../replay.hpp"
 #include "../scoreboard.hpp"
 #include "../jingles.hpp"
@@ -4040,8 +4041,9 @@ ShortcutsDialog::ShortcutsDialog(QWidget *parent) : QDialog(parent)
 	setWindowTitle("Shortcuts");
 	resize(900, 520);
 	auto *root = new QVBoxLayout(this);
-	root->addWidget(new QLabel("Keys work while the Tallyfox window is focused. For system-wide keys and "
-				   "MIDI/Stream Deck use OBS Settings > Hotkeys (\"Tallyfox: …\") or the Web API.",
+	root->addWidget(new QLabel("Keys work while the Tallyfox window is focused. For system-wide keys use OBS Settings > "
+				   "Hotkeys (\"Tallyfox: …\"); for MIDI controllers, Automation > MIDI Controllers; "
+				   "for Stream Deck, Companion or the Web API.",
 				   this));
 	m_table = new QTableWidget(0, 5, this);
 	m_table->setHorizontalHeaderLabels({"Key", "Function", "Input", "Value", "Duration"});
@@ -4103,6 +4105,316 @@ void ShortcutsDialog::accept()
 			list.append(s);
 	}
 	SHORTCUTS->setList(list);
+	QDialog::accept();
+}
+
+/* ------------------------------------------------------------------ */
+/* MidiDialog                                                         */
+
+namespace {
+enum MidiCol { MCControl = 0, MCLearn, MCAction, MCInput, MCFunction, MCValue, MCCount };
+/* the Action combo's data: target * 10 + bus */
+int midiActionData(const MidiMapping &m)
+{
+	return (int)m.target * 10 + (m.target == MidiTarget::BusFader ? m.bus : 0);
+}
+} // namespace
+
+MidiDialog::MidiDialog(QWidget *parent) : QDialog(parent)
+{
+	setWindowTitle("MIDI Controllers");
+	resize(980, 600);
+	auto *root = new QVBoxLayout(this);
+
+	auto *devBox = new QGroupBox("Controllers", this);
+	auto *dv = new QVBoxLayout(devBox);
+	auto *devRow = new QHBoxLayout();
+	m_devices = new QListWidget(devBox);
+	m_devices->setMaximumHeight(96);
+	m_devices->setToolTip("Tick the controllers Tallyfox listens to. They are used straight away.");
+	devRow->addWidget(m_devices, 1);
+	auto *devButtons = new QVBoxLayout();
+	auto *refresh = new QPushButton("Refresh", devBox);
+	refresh->setToolTip("Look again for controllers (one plugged in while this window was open)");
+	devButtons->addWidget(refresh);
+	devButtons->addStretch(1);
+	devRow->addLayout(devButtons);
+	dv->addLayout(devRow);
+	const OpenMixSettings &st = OpenMixSettings::get();
+	m_feedback = new QCheckBox("Send fader positions back to the controller (motorised faders, LED rings)", devBox);
+	m_feedback->setChecked(st.midiFeedback);
+	m_feedback->setToolTip("When a level changes in Tallyfox (mouse, API, a fade, a trigger), a motorised "
+			       "fader moves to it and an LED ring shows it.");
+	m_pickup = new QCheckBox("Pick up: a fader takes over only once it reaches Tallyfox's level", devBox);
+	m_pickup->setChecked(st.midiPickup);
+	m_pickup->setToolTip("For faders and knobs without motors: when Tallyfox's fader was moved with the mouse, "
+			     "the hardware fader does nothing until it passes that level, so the sound never jumps.");
+	dv->addWidget(m_feedback);
+	dv->addWidget(m_pickup);
+	root->addWidget(devBox);
+
+	m_last = new QLabel("Move a fader or press a button on the controller: it shows here.", this);
+	m_last->setStyleSheet("color:#9aa1ab;");
+	root->addWidget(m_last);
+
+	m_table = new QTableWidget(0, MCCount, this);
+	m_table->setHorizontalHeaderLabels({"Control", "", "Action", "Input", "Function", "Value"});
+	m_table->horizontalHeader()->setSectionResizeMode(MCAction, QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(MCInput, QHeaderView::Stretch);
+	m_table->horizontalHeader()->setSectionResizeMode(MCFunction, QHeaderView::Stretch);
+	m_table->setColumnWidth(MCControl, 150);
+	m_table->setColumnWidth(MCLearn, 110);
+	m_table->setColumnWidth(MCValue, 110);
+	m_table->verticalHeader()->setDefaultSectionSize(30);
+	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+	root->addWidget(m_table, 1);
+	for (const MidiMapping &m : MIDI->mappings())
+		addRow(m);
+
+	auto *row = new QHBoxLayout();
+	auto *add = new QPushButton("Add", this);
+	add->setToolTip("A new row, learning: move the control it is for");
+	auto *del = new QPushButton("Remove", this);
+	row->addWidget(add);
+	row->addWidget(del);
+	auto *help = new QLabel("Faders and knobs: Input fader, Master / Bus fader or T-bar. Buttons and pads: "
+				"Function (any function, like a shortcut).",
+				this);
+	help->setStyleSheet("color:#9aa1ab;");
+	help->setWordWrap(true);
+	row->addWidget(help, 1);
+	root->addLayout(row);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+	connect(buttons, &QDialogButtonBox::accepted, this, &MidiDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	root->addWidget(buttons);
+
+	fillDevices();
+	connect(refresh, &QPushButton::clicked, this, &MidiDialog::fillDevices);
+	connect(m_devices, &QListWidget::itemChanged, this, [this]() {
+		QStringList on;
+		for (int i = 0; i < m_devices->count(); i++)
+			if (m_devices->item(i)->checkState() == Qt::Checked)
+				on << m_devices->item(i)->data(Qt::UserRole).toString();
+		OpenMixSettings::get().midiDevices = on;
+		OpenMixSettings::get().save();
+		MIDI->applyDeviceSettings();
+	});
+	auto applyFlags = [this]() {
+		OpenMixSettings::get().midiFeedback = m_feedback->isChecked();
+		OpenMixSettings::get().midiPickup = m_pickup->isChecked();
+		OpenMixSettings::get().save();
+		MIDI->applyDeviceSettings();
+	};
+	connect(m_feedback, &QCheckBox::toggled, this, applyFlags);
+	connect(m_pickup, &QCheckBox::toggled, this, applyFlags);
+	connect(MIDI, &MidiManager::devicesChanged, this, [this]() {
+		/* plugged in / out while open: the ticks stay, the "not connected" notes follow */
+		const QStringList known = MIDI->devices();
+		for (int i = 0; i < m_devices->count(); i++) {
+			QListWidgetItem *it = m_devices->item(i);
+			const QString name = it->data(Qt::UserRole).toString();
+			const QString text = known.contains(name) ? name : name + "  (not connected)";
+			if (it->text() != text) {
+				QSignalBlocker b(m_devices);
+				it->setText(text);
+			}
+		}
+	});
+	connect(MIDI, &MidiManager::received, this, [this](const MidiControl &c, double v, const QString &device) {
+		const QString val = c.kind == MidiKind::PitchBend ? QString::number(std::lround(v * 16383))
+								 : QString::number(std::lround(v * 127));
+		m_last->setText(QStringLiteral("Last: %1 = %2   (%3)").arg(c.text(), val, device));
+		for (int r = 0; r < m_table->rowCount(); r++) {
+			QTableWidgetItem *it = m_table->item(r, MCControl);
+			if (it && it->data(Qt::UserRole).toInt() == c.key() && !MIDI->learning()) {
+				m_table->selectRow(r);
+				break;
+			}
+		}
+	});
+	connect(add, &QPushButton::clicked, this, [this]() {
+		MidiMapping m;
+		m.target = MidiTarget::InputFader;
+		/* the next input after the ones already on a fader */
+		QSet<QString> used;
+		for (int r = 0; r < m_table->rowCount(); r++)
+			used << comboValue(static_cast<QComboBox *>(m_table->cellWidget(r, MCInput)));
+		for (int i = 0; i < ENGINE->inputCount(); i++) {
+			Input *in = ENGINE->inputAt(i);
+			if ((obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO) && !used.contains(in->key)) {
+				m.input = in->key;
+				break;
+			}
+		}
+		addRow(m);
+		m_table->selectRow(m_table->rowCount() - 1);
+		startLearn(static_cast<QPushButton *>(m_table->cellWidget(m_table->rowCount() - 1, MCLearn)));
+	});
+	connect(del, &QPushButton::clicked, this, [this]() {
+		const int r = m_table->currentRow();
+		if (r < 0)
+			return;
+		if (m_learning && m_table->cellWidget(r, MCLearn) == m_learning) {
+			MIDI->learn(nullptr);
+			m_learning = nullptr;
+		}
+		m_table->removeRow(r);
+	});
+}
+
+MidiDialog::~MidiDialog()
+{
+	if (m_learning)
+		MIDI->learn(nullptr);
+}
+
+void MidiDialog::fillDevices()
+{
+	const QStringList known = MIDI->devices();
+	const QStringList on = OpenMixSettings::get().midiDevices;
+	QSignalBlocker b(m_devices);
+	m_devices->clear();
+	QStringList all = known;
+	for (const QString &n : on)
+		if (!all.contains(n))
+			all << n; /* ticked but unplugged: stays ticked for when it comes back */
+	for (const QString &n : all) {
+		auto *it = new QListWidgetItem(known.contains(n) ? n : n + "  (not connected)", m_devices);
+		it->setData(Qt::UserRole, n);
+		it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+		it->setCheckState(on.contains(n) ? Qt::Checked : Qt::Unchecked);
+	}
+	if (all.isEmpty()) {
+		auto *it = new QListWidgetItem("No MIDI controller found. Plug one in and press Refresh.", m_devices);
+		it->setFlags(Qt::NoItemFlags);
+	}
+}
+
+void MidiDialog::addRow(const MidiMapping &m)
+{
+	const int row = m_table->rowCount();
+	m_table->insertRow(row);
+	auto *ctl = new QTableWidgetItem(m.control.text());
+	ctl->setFlags(ctl->flags() & ~Qt::ItemIsEditable);
+	ctl->setData(Qt::UserRole, m.control.key());
+	ctl->setData(Qt::UserRole + 1, (int)m.control.kind);
+	ctl->setData(Qt::UserRole + 2, m.control.channel);
+	ctl->setData(Qt::UserRole + 3, m.control.number);
+	m_table->setItem(row, MCControl, ctl);
+
+	auto *learn = new QPushButton("Learn", m_table);
+	learn->setCheckable(true);
+	learn->setToolTip("Press, then move the fader or press the button on the controller");
+	connect(learn, &QPushButton::clicked, this, [this, learn]() { startLearn(learn); });
+	m_table->setCellWidget(row, MCLearn, learn);
+
+	auto *action = new QComboBox(m_table);
+	action->addItem("Input fader", (int)MidiTarget::InputFader * 10);
+	for (int b = 0; b < kAudioBuses; b++)
+		action->addItem(OpenMixEngine::busLongName(b) + " fader", (int)MidiTarget::BusFader * 10 + b);
+	action->addItem("T-bar", (int)MidiTarget::TBar * 10);
+	action->addItem("Function (button / pad)", (int)MidiTarget::Function * 10);
+	action->setCurrentIndex(std::max(0, action->findData(midiActionData(m))));
+	m_table->setCellWidget(row, MCAction, action);
+	m_table->setCellWidget(row, MCInput, makeActionInputCombo(m_table, m.input));
+	m_table->setCellWidget(row, MCFunction, makeFunctionCombo(m_table, m.function.isEmpty() ? "Cut" : m.function));
+	m_table->setItem(row, MCValue, new QTableWidgetItem(m.value));
+	connect(action, &QComboBox::currentIndexChanged, this, [this, action]() {
+		for (int r = 0; r < m_table->rowCount(); r++)
+			if (m_table->cellWidget(r, MCAction) == action)
+				updateRow(r);
+	});
+	updateRow(row);
+}
+
+/* only the columns that the action uses can be changed */
+void MidiDialog::updateRow(int row)
+{
+	auto *action = static_cast<QComboBox *>(m_table->cellWidget(row, MCAction));
+	const auto target = (MidiTarget)(action->currentData().toInt() / 10);
+	m_table->cellWidget(row, MCInput)->setEnabled(target == MidiTarget::InputFader || target == MidiTarget::Function);
+	m_table->cellWidget(row, MCFunction)->setEnabled(target == MidiTarget::Function);
+	if (QTableWidgetItem *v = m_table->item(row, MCValue)) {
+		const bool on = target == MidiTarget::Function;
+		v->setFlags(on ? (v->flags() | Qt::ItemIsEditable | Qt::ItemIsEnabled)
+			       : (v->flags() & ~(Qt::ItemIsEditable | Qt::ItemIsEnabled)));
+	}
+}
+
+void MidiDialog::startLearn(QPushButton *btn)
+{
+	if (m_learning && m_learning != btn) {
+		m_learning->setChecked(false);
+		m_learning->setText("Learn");
+	}
+	if (m_learning == btn) { /* pressed again: stop */
+		MIDI->learn(nullptr);
+		btn->setChecked(false);
+		btn->setText("Learn");
+		m_learning = nullptr;
+		return;
+	}
+	m_learning = btn;
+	btn->setChecked(true);
+	btn->setText("Move it…");
+	if (MIDI->openDevices().isEmpty())
+		m_last->setText("Tick a controller above first: none is being listened to.");
+	QPointer<MidiDialog> self(this);
+	MIDI->learn([self, btn](const MidiControl &c) {
+		if (!self || self->m_learning != btn)
+			return;
+		self->m_learning = nullptr;
+		btn->setChecked(false);
+		btn->setText("Learn");
+		for (int r = 0; r < self->m_table->rowCount(); r++) {
+			if (self->m_table->cellWidget(r, MCLearn) != btn)
+				continue;
+			QTableWidgetItem *it = self->m_table->item(r, MCControl);
+			it->setText(c.text());
+			it->setData(Qt::UserRole, c.key());
+			it->setData(Qt::UserRole + 1, (int)c.kind);
+			it->setData(Qt::UserRole + 2, c.channel);
+			it->setData(Qt::UserRole + 3, c.number);
+			/* a pad or key is a button: it runs a function */
+			auto *action = static_cast<QComboBox *>(self->m_table->cellWidget(r, MCAction));
+			if (c.kind == MidiKind::Note)
+				action->setCurrentIndex(action->findData((int)MidiTarget::Function * 10));
+			/* the same control twice: say so */
+			for (int o = 0; o < self->m_table->rowCount(); o++)
+				if (o != r && self->m_table->item(o, MCControl)->data(Qt::UserRole).toInt() == c.key())
+					self->m_last->setText(QStringLiteral("Note: %1 is also on row %2; both run.")
+								      .arg(c.text())
+								      .arg(o + 1));
+		}
+	});
+}
+
+void MidiDialog::accept()
+{
+	QVector<MidiMapping> maps;
+	for (int r = 0; r < m_table->rowCount(); r++) {
+		MidiMapping m;
+		QTableWidgetItem *it = m_table->item(r, MCControl);
+		m.control.valid = it->data(Qt::UserRole).toInt() >= 0;
+		m.control.kind = (MidiKind)it->data(Qt::UserRole + 1).toInt();
+		m.control.channel = it->data(Qt::UserRole + 2).toInt();
+		m.control.number = it->data(Qt::UserRole + 3).toInt();
+		const int a = static_cast<QComboBox *>(m_table->cellWidget(r, MCAction))->currentData().toInt();
+		m.target = (MidiTarget)(a / 10);
+		m.bus = m.target == MidiTarget::BusFader ? a % 10 : 0;
+		if (m.target == MidiTarget::InputFader || m.target == MidiTarget::Function)
+			m.input = comboValue(static_cast<QComboBox *>(m_table->cellWidget(r, MCInput)));
+		if (m.target == MidiTarget::Function) {
+			m.function = static_cast<QComboBox *>(m_table->cellWidget(r, MCFunction))->currentText().trimmed();
+			if (QTableWidgetItem *v = m_table->item(r, MCValue))
+				m.value = v->text();
+		}
+		if (m.control.valid)
+			maps.push_back(m);
+	}
+	MIDI->setMappings(maps);
+	obs_frontend_save(); /* the mappings live in the project */
 	QDialog::accept();
 }
 
@@ -4211,7 +4523,64 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	agcNote->setStyleSheet("color:#9aa1ab;");
 	agcf->addRow(agcNote);
 	audf->addRow(agcBox);
-	tabs->addTab(aud, "Audio");
+
+	/* ducking (the Duck button on each mixer strip) */
+	auto *duckBox = new QGroupBox("Ducking", aud);
+	auto *duckf = new QFormLayout(duckBox);
+	m_duckAmount = spin(1, 40, st.duckAmount, " dB");
+	m_duckAmount->setToolTip("How far the Music inputs go down while a Voice input talks");
+	m_duckThreshold = spin(-60, -10, st.duckThreshold, " dBFS");
+	m_duckThreshold->setToolTip("A Voice input counts as talking when its level (after its fader, the strip's "
+				    "meter) is above this and it is heard. Raise it if background noise sets it off.");
+	m_duckAttack = spin(10, 2000, st.duckAttackMs, " ms");
+	m_duckAttack->setToolTip("How long the music takes to go down");
+	m_duckHold = spin(0, 5000, st.duckHoldMs, " ms");
+	m_duckHold->setToolTip("How long the music stays down after the talking stops, so it doesn't pump "
+			       "up between words");
+	m_duckRelease = spin(50, 5000, st.duckReleaseMs, " ms");
+	m_duckRelease->setToolTip("How long the music takes to come back up");
+	for (QSpinBox *sp : {m_duckAttack, m_duckHold, m_duckRelease})
+		sp->setSingleStep(50);
+	duckf->addRow("Turn the music down by", m_duckAmount);
+	duckf->addRow("Voice is talking above", m_duckThreshold);
+	duckf->addRow("Go down in", m_duckAttack);
+	duckf->addRow("Stay down for", m_duckHold);
+	duckf->addRow("Come back up in", m_duckRelease);
+	auto *duckNote = new QLabel(
+		"Click the Duck button on a mixer strip and choose Music (a music bed, a playlist, a game) or "
+		"Voice (a mic, a guest call). While a Voice input is heard and talking, every Music input "
+		"glides down; it comes back up after the talking stops. The fader still sets how loud each "
+		"input is.",
+		duckBox);
+	duckNote->setWordWrap(true);
+	duckNote->setStyleSheet("color:#9aa1ab;");
+	duckf->addRow(duckNote);
+	audf->addRow(duckBox);
+	/* the Audio tab is taller than the dialog: it scrolls */
+	auto *audScroll = new QScrollArea(tabs);
+	audScroll->setWidgetResizable(true);
+	audScroll->setFrameShape(QFrame::NoFrame);
+	audScroll->setWidget(aud);
+	/* the wheel scrolls the page: a spin box or list under the mouse only takes it once clicked */
+	struct WheelGuard : QObject {
+		using QObject::QObject;
+		bool eventFilter(QObject *o, QEvent *ev) override
+		{
+			auto *w = qobject_cast<QWidget *>(o);
+			if (ev->type() == QEvent::Wheel && w && !w->hasFocus() && w->parentWidget()) {
+				QCoreApplication::sendEvent(w->parentWidget(), ev);
+				return true;
+			}
+			return false;
+		}
+	};
+	auto *guard = new WheelGuard(audScroll);
+	for (QWidget *w : aud->findChildren<QWidget *>())
+		if (qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QComboBox *>(w)) {
+			w->setFocusPolicy(Qt::StrongFocus);
+			w->installEventFilter(guard);
+		}
+	tabs->addTab(audScroll, "Audio");
 
 	/* performance: previews only */
 	auto *perf = new QWidget(tabs);
@@ -4378,6 +4747,11 @@ void SettingsDialog::accept()
 	}
 	st.autoGainMaxBoost = m_agcBoost->value();
 	st.autoGainMaxCut = m_agcCut->value();
+	st.duckAmount = m_duckAmount->value();
+	st.duckThreshold = m_duckThreshold->value();
+	st.duckAttackMs = m_duckAttack->value();
+	st.duckHoldMs = m_duckHold->value();
+	st.duckReleaseMs = m_duckRelease->value();
 	const int globalAudioWas = st.obsGlobalAudio;
 	st.obsGlobalAudio = m_obsGlobalAudio->currentData().toInt();
 	st.save();

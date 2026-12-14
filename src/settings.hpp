@@ -42,6 +42,16 @@ struct OpenMixSettings {
 	int autoGainTarget = -20;   /* dBFS, short-term RMS after the input's filters */
 	int autoGainMaxBoost = 18;  /* dB */
 	int autoGainMaxCut = 18;    /* dB */
+	/* ducking: how far Music inputs go down while a Voice input talks, and how fast */
+	int duckAmount = 15;       /* dB */
+	int duckThreshold = -40;   /* dBFS: a Voice input above this (after its fader) is talking */
+	int duckAttackMs = 150;    /* down */
+	int duckHoldMs = 800;      /* stays down this long after the talking stops */
+	int duckReleaseMs = 1200;  /* back up */
+	/* MIDI controllers (midi.hpp): the devices listened to, by name */
+	QStringList midiDevices;
+	bool midiFeedback = true; /* send fader positions back (motorised faders, LED rings) */
+	bool midiPickup = true;   /* a fader takes over only once it reaches the current level */
 
 	static OpenMixSettings &get();
 	void load();

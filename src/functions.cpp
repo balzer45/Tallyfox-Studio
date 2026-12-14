@@ -24,6 +24,7 @@
 #include "jingles.hpp"
 #include "audio-monitor.hpp"
 #include "ui/monitor-window.hpp"
+#include "settings.hpp"
 #include "plugin-support.h"
 
 #include <obs-frontend-api.h>
@@ -154,6 +155,8 @@ FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
 		return {"Audio", "Headphones & solo"};
 	if (re("^(SetMasterVolume|MasterAudio)"))
 		return {"Audio", "Master"};
+	if (n.startsWith("Ducking") || n == "SetDucking")
+		return {"Audio", "Ducking"};
 	if (re("^(SetBus[A-EX]Volume|Bus[A-EX](Audio|SendToMaster))"))
 		return {"Audio", "Buses"};
 	if (is({"AudioBus", "AudioBusOn", "AudioBusOff", "SetAudioBuses", "SetBusSend"}))
@@ -1202,6 +1205,45 @@ void FunctionRegistry::registerAll()
 		ENGINE->setAutoGain(in->key, !in->autoGain);
 		return FunctionResult::success();
 	});
+	add("SetDucking", A,
+	    "Set Input's ducking role. Value = Music (turned down while a Voice input talks), Voice "
+	    "(turns the Music inputs down when it talks) or Off",
+	    true, "Music/Voice/Off", [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    const int role = Ducking::parseRole(c.value);
+		    if (role < 0)
+			    return FunctionResult::fail("Value must be Music, Voice or Off");
+		    if (role != 0 && !(obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+			    return FunctionResult::fail("This input has no audio");
+		    ENGINE->setDuckRole(in->key, (DuckRole)role);
+		    return FunctionResult::success();
+	    });
+	add("DuckingOn", A, "Turn ducking on (Music inputs go down while a Voice input talks)", false, "",
+	    [](const FunctionCall &) {
+		    ENGINE->setDuckingEnabled(true);
+		    return FunctionResult::success();
+	    });
+	add("DuckingOff", A, "Turn ducking off for every input (the roles are kept)", false, "", [](const FunctionCall &) {
+		ENGINE->setDuckingEnabled(false);
+		return FunctionResult::success();
+	});
+	add("DuckingToggle", A, "Toggle ducking on / off", false, "", [](const FunctionCall &) {
+		ENGINE->setDuckingEnabled(!ENGINE->duckingEnabled());
+		return FunctionResult::success();
+	});
+	add("SetDuckingAmount", A, "How far Music inputs go down while a Voice input talks. Value = dB (1-40)", false,
+	    "dB", [](const FunctionCall &c) {
+		    bool ok = false;
+		    const double v = std::fabs(c.value.toDouble(&ok));
+		    if (!ok || v < 1 || v > 40)
+			    return FunctionResult::fail("Value must be a number of dB from 1 to 40");
+		    OpenMixSettings &st = OpenMixSettings::get();
+		    st.duckAmount = (int)std::lround(v);
+		    st.save();
+		    return FunctionResult::success();
+	    });
 	auto parseBus = [](const QString &v, int &bus) -> bool {
 		bus = OpenMixEngine::busIndex(v.isEmpty() ? QStringLiteral("M") : v);
 		return bus >= 0;

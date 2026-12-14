@@ -382,6 +382,26 @@ private:
 	QTableWidget *m_table;
 };
 
+/* ---- MIDI controllers ---- */
+class MidiDialog : public QDialog {
+	Q_OBJECT
+public:
+	explicit MidiDialog(QWidget *parent = nullptr);
+	~MidiDialog() override;
+	void accept() override;
+
+private:
+	void fillDevices();
+	void addRow(const struct MidiMapping &m);
+	void startLearn(class QPushButton *btn);
+	void updateRow(int row);
+	QListWidget *m_devices;
+	QCheckBox *m_feedback, *m_pickup;
+	QLabel *m_last;
+	QTableWidget *m_table;
+	QPushButton *m_learning = nullptr;
+};
+
 /* ---- Settings ---- */
 class SettingsDialog : public QDialog {
 	Q_OBJECT
@@ -403,6 +423,8 @@ private:
 	class QCheckBox *m_lowLatencyAudio = nullptr;
 	QSpinBox *m_agcBoost = nullptr;
 	QSpinBox *m_agcCut = nullptr;
+	QSpinBox *m_duckAmount = nullptr, *m_duckThreshold = nullptr, *m_duckAttack = nullptr, *m_duckHold = nullptr,
+		 *m_duckRelease = nullptr;
 	QComboBox *m_obsGlobalAudio;
 	QCheckBox *m_httpEnabled;
 	QSpinBox *m_httpPort;

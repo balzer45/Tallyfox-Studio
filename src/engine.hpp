@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include "auto-gain.hpp"
+#include "ducking.hpp"
 #include <memory>
 #include <vector>
 
@@ -82,6 +83,9 @@ struct Input {
 	bool autoGainLevelKnown = false;
 	std::shared_ptr<AutoGainMeter> autoGainMeter;
 	OBSSource autoGainFilter;
+	/* ducking (ducking.cpp): Music inputs are turned down while a Voice input talks */
+	DuckRole duckRole = DuckRole::Off;
+	OBSSource duckFilter;
 
 	obs_source_t *sceneSource() const { return obs_scene_get_source(scene); }
 	QString typeId() const { return QString::fromUtf8(obs_source_get_unversioned_id(source)); }
@@ -212,6 +216,13 @@ public:
 	void setAutoGain(const QString &key, bool on);
 	bool autoGain(const QString &key) const;
 	float autoGainDb(const QString &key) const;
+	/* ducking: each input is Off, Music (turned down) or Voice (turns the music down) */
+	void setDuckRole(const QString &key, DuckRole role);
+	DuckRole duckRole(const QString &key) const;
+	float duckDb(const QString &key) const; /* how far a Music input is turned down now */
+	bool duckingEnabled() const { return m_duckingEnabled; }
+	void setDuckingEnabled(bool on);
+	bool voiceTalking() const { return m_voiceTalking; } /* a Voice input is talking now */
 	void setVolume(const QString &key, double percent);
 	void fadeVolume(const QString &key, double percent, int ms);
 	void setMuted(const QString &key, bool muted);
@@ -298,6 +309,7 @@ signals:
 	void busLevelsChanged();
 	void tallyChanged();
 	void audioToolsChanged(); /* an input's EQ/compressor/gate... turned on or off */
+	void duckingChanged();    /* ducking turned on/off, or the music went down / came back */
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);
 	void overlayChanged(int channel, const QString &inputKey, bool in);
 	void ftbChanged(bool on);
@@ -378,6 +390,13 @@ private:
 	QHash<QString, QTimer *> m_volumeFades;
 	QTimer m_mvTimer;
 	QTimer m_autoGainTimer;
+	QTimer m_duckTimer;
+	bool m_duckingEnabled = true;
+	bool m_voiceTalking = false;
+	uint64_t m_lastTalkNs = 0;
+	bool m_ducked = false;
+	void duckStep();
+	void updateDuckTimer();
 	QHash<QString, CustomMix> m_mixes;
 	static void masterAudioCallback(void *param, size_t mix_idx, struct audio_data *data);
 };

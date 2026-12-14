@@ -161,6 +161,8 @@ private:
 	QPushButton *m_hp;        /* headphones (pre-fader listen) */
 	QPushButton *m_fx;        /* audio tools (lit when any is on) */
 	class QCheckBox *m_autoGain; /* automatic gain, shows the gain it applies */
+	QPushButton *m_duck; /* ducking role: Off / Music / Voice */
+	void refreshDuck();
 	QLabel *m_peak;           /* peak readout (red when it clips) */
 	QLabel *m_faderDb;        /* the fader's level in dB */
 	int m_readoutTick = 0;
