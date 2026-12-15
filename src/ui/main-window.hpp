@@ -149,6 +149,9 @@ public:
 	void refresh();
 	void tick();
 
+protected:
+	bool eventFilter(QObject *o, QEvent *e) override;
+
 private:
 	QString m_key;
 	OBSWeakSource m_builtFor;
@@ -162,6 +165,11 @@ private:
 	QPushButton *m_fx;        /* audio tools (lit when any is on) */
 	class QCheckBox *m_autoGain; /* automatic gain, shows the gain it applies */
 	QPushButton *m_duck; /* ducking role: Off / Music / Voice */
+	class QLabel *m_trimLabel;   /* "Gain +6.0" */
+	class QSlider *m_trim;       /* 0..+20 dB in 0.5 dB steps */
+	class QCheckBox *m_chIn[2];  /* channels taken in: L, R */
+	class QCheckBox *m_chOut[2]; /* sides of the stereo output: L, R */
+	void applyChannels();
 	void refreshDuck();
 	QLabel *m_peak;           /* peak readout (red when it clips) */
 	QLabel *m_faderDb;        /* the fader's level in dB */

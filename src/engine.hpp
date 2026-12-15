@@ -24,6 +24,7 @@
 #include <atomic>
 #include "auto-gain.hpp"
 #include "ducking.hpp"
+#include "input-trim.hpp"
 #include <memory>
 #include <vector>
 
@@ -86,6 +87,11 @@ struct Input {
 	/* ducking (ducking.cpp): Music inputs are turned down while a Voice input talks */
 	DuckRole duckRole = DuckRole::Off;
 	OBSSource duckFilter;
+	/* input gain and channels (input-trim.cpp) */
+	float trimDb = 0.0f;            /* 0..+20 dB */
+	int chIn = InputTrim::kBoth;    /* channels taken in: bit 0 left, bit 1 right */
+	int chOut = InputTrim::kBoth;   /* sides of the stereo output it goes to */
+	OBSSource trimFilter;
 
 	obs_source_t *sceneSource() const { return obs_scene_get_source(scene); }
 	QString typeId() const { return QString::fromUtf8(obs_source_get_unversioned_id(source)); }
@@ -216,6 +222,9 @@ public:
 	void setAutoGain(const QString &key, bool on);
 	bool autoGain(const QString &key) const;
 	float autoGainDb(const QString &key) const;
+	/* input gain (0..+20 dB, before the input's filters) and channels in / out */
+	void setInputTrim(const QString &key, double db);
+	void setInputChannels(const QString &key, int in, int out);
 	/* ducking: each input is Off, Music (turned down) or Voice (turns the music down) */
 	void setDuckRole(const QString &key, DuckRole role);
 	DuckRole duckRole(const QString &key) const;

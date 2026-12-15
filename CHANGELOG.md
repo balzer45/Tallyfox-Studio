@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.32.0
+
+### Added
+- **Input gain**: a small Gain slider on every audio input's mixer strip adds up to +20 dB (double-click "Gain" to reset). Function `SetGain`.
+- **Channel controls**: L / R checkboxes for In (left only, right only or both) and Out (send to the left side, the right side or both) on every audio input. Functions `SetAudioChannelsIn` and `SetAudioChannelsOut`. XML and JSON state include the gain and channels.
+- **Settings gears**: every button with a right-click settings menu now shows a ⚙ on its left that opens the same menu, and every input preview has a ⚙ in its header that opens the input's settings.
+
 ## 0.31.0
 
 - **Music ducking.** Each mixer strip has a **Duck** button: choose **Music** for a music bed,

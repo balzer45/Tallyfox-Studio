@@ -100,6 +100,7 @@ target_sources(
     src/media-files.hpp
     src/auto-gain.cpp
     src/ducking.cpp
+    src/input-trim.cpp
     src/midi.cpp
     src/auto-gain.hpp
     src/input-props.cpp
@@ -165,6 +166,7 @@ target_sources(
     src/thirdparty/qrcodegen.cpp
     src/ui/screen-cover.cpp
     src/ui/click-guard.cpp
+    src/ui/settings-gear.cpp
     src/ui/click-guard.hpp
     src/ui/screen-cover.hpp
     src/ui/main-window.hpp

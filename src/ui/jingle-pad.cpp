@@ -16,6 +16,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
+#include "settings-gear.hpp"
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -65,6 +66,7 @@ JinglePad::JinglePad(const QString &key, QWidget *parent) : QDialog(parent), m_k
 			tick();
 		});
 		grid->addWidget(b, i / 4, i % 4);
+		SettingsGear::attach(b, false); /* the same menu as a right-click: file, name, clear */
 		m_buttons << b;
 	}
 	l->addLayout(grid, 1);

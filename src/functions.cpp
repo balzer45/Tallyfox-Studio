@@ -157,6 +157,8 @@ FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
 		return {"Audio", "Master"};
 	if (n.startsWith("Ducking") || n == "SetDucking")
 		return {"Audio", "Ducking"};
+	if (is({"SetGain", "SetAudioChannelsIn", "SetAudioChannelsOut"}))
+		return {"Audio", "Input gain & channels"};
 	if (re("^(SetBus[A-EX]Volume|Bus[A-EX](Audio|SendToMaster))"))
 		return {"Audio", "Buses"};
 	if (is({"AudioBus", "AudioBusOn", "AudioBusOff", "SetAudioBuses", "SetBusSend"}))
@@ -1205,6 +1207,40 @@ void FunctionRegistry::registerAll()
 		ENGINE->setAutoGain(in->key, !in->autoGain);
 		return FunctionResult::success();
 	});
+	add("SetGain", A, "Set Input's extra gain (before its filters). Value = 0 to 20 dB", true, "0-20",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    bool ok = false;
+		    const double db = c.value.trimmed().remove("dB", Qt::CaseInsensitive).toDouble(&ok);
+		    if (!ok || db < 0 || db > InputTrim::kMaxDb)
+			    return FunctionResult::fail("Value must be a gain from 0 to 20 dB");
+		    if (!(obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+			    return FunctionResult::fail("This input has no audio");
+		    ENGINE->setInputTrim(in->key, db);
+		    return FunctionResult::success();
+	    });
+	auto setChannels = [](bool out) {
+		return [out](const FunctionCall &c) {
+			Input *in = inputOrProgram(c);
+			if (!in)
+				return noInput(c);
+			const int mask = InputTrim::parseMask(c.value.toUtf8().constData());
+			if (mask < 0)
+				return FunctionResult::fail("Value must be L, R, LR (both) or None");
+			if (!(obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+				return FunctionResult::fail("This input has no audio");
+			ENGINE->setInputChannels(in->key, out ? in->chIn : mask, out ? mask : in->chOut);
+			return FunctionResult::success();
+		};
+	};
+	add("SetAudioChannelsIn", A,
+	    "Which of Input's channels are used. Value = L (left only), R (right only), LR (both) or None", true,
+	    "L/R/LR", setChannels(false));
+	add("SetAudioChannelsOut", A,
+	    "Which side of the stereo output Input goes to. Value = L, R, LR (both) or None", true, "L/R/LR",
+	    setChannels(true));
 	add("SetDucking", A,
 	    "Set Input's ducking role. Value = Music (turned down while a Voice input talks), Voice "
 	    "(turns the Music inputs down when it talks) or Off",

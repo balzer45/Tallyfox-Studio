@@ -86,6 +86,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QPropertyAnimation>
 #include <QEasingCurve>
 #include <QPainterPath>
+#include "settings-gear.hpp"
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
@@ -163,6 +164,16 @@ QFrame#strip { background: #25282e; border-radius: 4px; }
 QLabel#peakReadout, QLabel#faderReadout { font-family: monospace; font-size: 9px; color: #b8bec7; background: #15171a; border-radius: 2px; padding: 0px 1px; }
 QLabel#peakReadout[clip="true"] { background: #b3261e; color: white; font-weight: 700; }
 QCheckBox#autoGain { font-size: 10px; }
+QLabel#trimLabel { font-size: 10px; color: #9aa1ab; }
+QLabel#trimLabel[on="true"] { color: #f2c46d; font-weight: 600; }
+QSlider#trimSlider { min-height: 14px; max-height: 14px; }
+QSlider#trimSlider::groove:horizontal { height: 4px; background: #2b313a; border-radius: 2px; }
+QSlider#trimSlider::sub-page:horizontal { background: #b8892f; border-radius: 2px; }
+QSlider#trimSlider::handle:horizontal { width: 10px; margin: -4px 0; background: #d8dde5; border-radius: 3px; }
+QLabel#chLabel { font-size: 9px; color: #9aa1ab; }
+QCheckBox#chBox { font-size: 10px; spacing: 1px; }
+QCheckBox#chBox::indicator { width: 11px; height: 11px; }
+QCheckBox#chBox[off="true"]::indicator { border: 1px solid #b05050; }
 QCheckBox#autoGain:checked { color: #8fd6a8; font-weight: 600; }
 QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
@@ -210,6 +221,7 @@ void attachHeadphoneMenu(QAbstractButton *button)
 	const QString tip = button->toolTip();
 	if (!tip.contains("Right-click"))
 		button->setToolTip(tip + QStringLiteral(" Right-click: headphone device and level."));
+	SettingsGear::attach(button);
 	QObject::connect(button, &QWidget::customContextMenuRequested, button, [button](const QPoint &pos) {
 		QMenu menu(button);
 		auto *head = menu.addAction(QStringLiteral("Headphones: ") + AUDIOMON->describe());
@@ -680,6 +692,22 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 	auto *headW = new QWidget(this);
 	auto *head = new QHBoxLayout(headW);
 	head->setContentsMargins(0, 0, 0, 0);
+	auto *gear = new QToolButton(headW);
+	gear->setObjectName("tileGear");
+	gear->setIcon(SettingsGear::icon(16));
+	gear->setIconSize(QSize(14, 14));
+	gear->setFixedSize(18, 18);
+	gear->setAutoRaise(true);
+	gear->setCursor(Qt::PointingHandCursor);
+	gear->setFocusPolicy(Qt::NoFocus);
+	gear->setToolTip("Input settings (also: double-click the picture)");
+	gear->setStyleSheet("QToolButton{border:none;background:transparent;padding:0;}"
+			    "QToolButton:hover{background:rgba(255,255,255,0.18);border-radius:3px;}");
+	connect(gear, &QToolButton::clicked, this, [this]() {
+		emit settingsRequested(m_key, Playlists::isList(m_key) ? InputSettingsDialog::List
+								       : InputSettingsDialog::General);
+	});
+	head->addWidget(gear);
 	m_title = new QLabel(headW);
 	m_title->setObjectName("tileTitle");
 	m_media = new QLabel(headW);
@@ -1328,6 +1356,65 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	v->addWidget(m_duck);
 	connect(ENGINE, &OpenMixEngine::duckingChanged, this, &MixerStrip::refreshDuck);
 
+	/* extra gain: 0 to +20 dB, before the input's filters */
+	m_trimLabel = new QLabel("Gain +0", this);
+	m_trimLabel->setObjectName("trimLabel");
+	m_trimLabel->setAlignment(Qt::AlignCenter);
+	m_trimLabel->setToolTip("Extra gain for this input, 0 to +20 dB, before its filters (for a quiet mic or "
+				"source). Double-click to set it back to 0.");
+	m_trimLabel->installEventFilter(this);
+	v->addWidget(m_trimLabel);
+	m_trim = new QSlider(Qt::Horizontal, this);
+	m_trim->setObjectName("trimSlider");
+	m_trim->setRange(0, 40); /* half-dB steps */
+	m_trim->setPageStep(6);
+	m_trim->setFocusPolicy(Qt::NoFocus);
+	m_trim->setToolTip(m_trimLabel->toolTip());
+	connect(m_trim, &QSlider::valueChanged, this, [this](int v) {
+		m_trimLabel->setText(QStringLiteral("Gain +%1").arg(v / 2.0, 0, 'f', v % 2 ? 1 : 0));
+		setProp(m_trimLabel, "on", v > 0);
+		if (!m_updating)
+			ENGINE->setInputTrim(m_key, v / 2.0);
+	});
+	v->addWidget(m_trim);
+
+	/* channels: which come in, and which side of the stereo output they go to
+	 *        L  R
+	 *   In   ☑  ☑
+	 *   Out  ☑  ☑      */
+	auto *chGrid = new QGridLayout();
+	chGrid->setContentsMargins(0, 0, 0, 0);
+	chGrid->setHorizontalSpacing(2);
+	chGrid->setVerticalSpacing(0);
+	auto chLabel = [this](const QString &t, Qt::Alignment a) {
+		auto *l = new QLabel(t, this);
+		l->setObjectName("chLabel");
+		l->setAlignment(a);
+		return l;
+	};
+	chGrid->addWidget(chLabel("L", Qt::AlignCenter), 0, 1);
+	chGrid->addWidget(chLabel("R", Qt::AlignCenter), 0, 2);
+	chGrid->addWidget(chLabel("In", Qt::AlignLeft | Qt::AlignVCenter), 1, 0);
+	chGrid->addWidget(chLabel("Out", Qt::AlignLeft | Qt::AlignVCenter), 2, 0);
+	const QString tips[2][2] = {
+		{"In L: use the input's left channel. Only L ticked: a mic on the left input of a 2-channel "
+		 "interface becomes one centred (mono) source.",
+		 "In R: use the input's right channel"},
+		{"Out L: send this input to the left side of the stereo output",
+		 "Out R: send this input to the right side of the stereo output"}};
+	for (int row = 0; row < 2; row++)
+		for (int c = 0; c < 2; c++) {
+			QCheckBox *&box = row == 0 ? m_chIn[c] : m_chOut[c];
+			box = new QCheckBox(this);
+			box->setObjectName("chBox");
+			box->setFocusPolicy(Qt::NoFocus);
+			box->setToolTip(tips[row][c]);
+			connect(box, &QCheckBox::clicked, this, &MixerStrip::applyChannels);
+			chGrid->addWidget(box, row + 1, c + 1, Qt::AlignCenter);
+		}
+	chGrid->setColumnStretch(0, 1);
+	v->addLayout(chGrid);
+
 	m_mute = new QPushButton("M", this);
 	m_mute->setObjectName("muteBtn");
 	m_mute->setCheckable(true);
@@ -1493,6 +1580,15 @@ void MixerStrip::refresh()
 	m_afv->setChecked(!in->audioAlwaysOn);
 	m_autoGain->setChecked(in->autoGain);
 	refreshDuck();
+	m_trim->setValue((int)std::lround(in->trimDb * 2.0));
+	for (int c = 0; c < 2; c++) {
+		m_chIn[c]->setChecked(in->chIn & (1 << c));
+		m_chOut[c]->setChecked(in->chOut & (1 << c));
+	}
+	setProp(m_chIn[0], "off", !(in->chIn & 1));
+	setProp(m_chIn[1], "off", !(in->chIn & 2));
+	setProp(m_chOut[0], "off", !(in->chOut & 1));
+	setProp(m_chOut[1], "off", !(in->chOut & 2));
 	m_faderDb->setText(dbText(faderDb(m_fader->value())));
 	for (int b = 0; b < kAudioBuses; b++) {
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
@@ -1555,6 +1651,21 @@ void MixerStrip::tick()
 		m_autoGain->setText(ag);
 	if (m_duck->property("role").toString() == "music")
 		refreshDuck(); /* the dB it is turned down glides */
+}
+
+bool MixerStrip::eventFilter(QObject *o, QEvent *e)
+{
+	if (o == m_trimLabel && e->type() == QEvent::MouseButtonDblClick) {
+		m_trim->setValue(0); /* back to no extra gain */
+		return true;
+	}
+	return QFrame::eventFilter(o, e);
+}
+
+void MixerStrip::applyChannels()
+{
+	ENGINE->setInputChannels(m_key, (m_chIn[0]->isChecked() ? 1 : 0) | (m_chIn[1]->isChecked() ? 2 : 0),
+				 (m_chOut[0]->isChecked() ? 1 : 0) | (m_chOut[1]->isChecked() ? 2 : 0));
 }
 
 void MixerStrip::refreshDuck()
@@ -2676,6 +2787,7 @@ QWidget *OpenMixWindow::buildTransitionPanel()
 		});
 		connect(m_ovBtn[ch], &QPushButton::customContextMenuRequested, this,
 			[this, ch](const QPoint &p) { showOverlayMenu(ch, m_ovBtn[ch]->mapToGlobal(p)); });
+		SettingsGear::attach(m_ovBtn[ch]);
 		col->addWidget(m_ovBtn[ch]);
 		m_switchItem[QStringLiteral("ov%1").arg(ch + 1)] = m_ovBtn[ch];
 	}
@@ -2860,6 +2972,7 @@ QWidget *OpenMixWindow::buildBottomBar()
 		dlg.exec();
 		refreshStatus();
 	});
+	SettingsGear::attach(m_recBtn);
 	m_recFileBtn = new QToolButton(m_recBtn);
 	m_recFileBtn->setObjectName("recFileBtn");
 	m_recFileBtn->setFocusPolicy(Qt::NoFocus);
@@ -2893,6 +3006,7 @@ QWidget *OpenMixWindow::buildBottomBar()
 	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(m_extBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopExternal"); });
 	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
+	SettingsGear::attach(m_extBtn);
 	m_multiBtn = mk("MultiCorder");
 	m_multiBtn->setToolTip("Record everything ticked in MultiCorder at once, each to its own file: outputs, "
 			       "inputs on their own (isolated audio) and extra pictures. Right-click to choose "
@@ -2904,6 +3018,7 @@ QWidget *OpenMixWindow::buildBottomBar()
 		dlg.exec();
 		refreshStatus();
 	});
+	SettingsGear::attach(m_multiBtn);
 	m_streamBtn = mk("Stream");
 	connect(m_streamBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopStreaming"); });
 	m_vcamBtn = mk("Virtual Cam");
@@ -2932,6 +3047,7 @@ QWidget *OpenMixWindow::buildBottomBar()
 		m.addAction("Headphones off", []() { AUDIOMON->off(); });
 		m.exec(mon->mapToGlobal(p));
 	});
+	SettingsGear::attach(mon);
 	QPushButton *trig = mk("Triggers");
 	connect(trig, &QPushButton::clicked, this, &OpenMixWindow::showTriggers);
 	QPushButton *settings = mk("Settings");

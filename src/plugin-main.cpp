@@ -334,6 +334,7 @@ bool obs_module_load(void)
 	TitleSource::registerSource();
 	InputDelay::registerType();
 	Ducking::registerType();
+	InputTrim::registerType();
 	obs_log(LOG_INFO, "Tallyfox Studio loaded (version %s)", PLUGIN_VERSION);
 	OpenMixSettings::get().load();
 

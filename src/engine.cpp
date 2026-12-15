@@ -887,11 +887,16 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 	const obs_monitoring_type monitoring = obs_source_get_monitoring_type(old);
 	const bool autoGainWasOn = in->autoGain;
 	const DuckRole duckRoleWas = in->duckRole;
+	const float trimWas = in->trimDb;
+	const int chInWas = in->chIn, chOutWas = in->chOut;
 
 	if (autoGainWasOn)
 		AutoGain::setEnabled(in, false); /* takes its filter off the old source */
 	if (duckRoleWas != DuckRole::Off)
 		Ducking::setRole(in, DuckRole::Off); /* and the ducking filter */
+	in->trimDb = 0.0f; /* and the gain / channels filter */
+	in->chIn = in->chOut = InputTrim::kBoth;
+	InputTrim::apply(in);
 	in->mediaEndedSignal.Disconnect();
 	in->mediaStartedSignal.Disconnect();
 	in->deactivateSignal.Disconnect();
@@ -927,6 +932,10 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 		setAutoGain(key, true);
 	if (duckRoleWas != DuckRole::Off)
 		setDuckRole(key, duckRoleWas);
+	in->trimDb = trimWas;
+	in->chIn = chInWas;
+	in->chOut = chOutWas;
+	InputTrim::apply(in);
 
 	/* layers of other inputs show this input's own source: point them at the new one */
 	for (auto &other : m_inputs)
@@ -999,6 +1008,10 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		setAutoGain(dup->key, true);
 	/* the copied filters include the ducking filter: this takes it over (or off) */
 	setDuckRole(dup->key, in->duckRole);
+	dup->trimDb = in->trimDb;
+	dup->chIn = in->chIn;
+	dup->chOut = in->chOut;
+	InputTrim::apply(dup);
 	for (int b = 0; b < kAudioBuses; b++)
 		dup->sendPct[b] = in->sendPct[b];
 	setAudioBuses(dup->key, in->audioBuses);
@@ -1880,6 +1893,36 @@ void OpenMixEngine::setAutoGain(const QString &key, bool on)
 	emit inputUpdated(key);
 }
 
+void OpenMixEngine::setInputTrim(const QString &key, double db)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	db = std::clamp(std::round(db * 10.0) / 10.0, 0.0, InputTrim::kMaxDb);
+	if (std::fabs(in->trimDb - db) < 0.05)
+		return;
+	in->trimDb = (float)db;
+	InputTrim::apply(in);
+	emit inputUpdated(key);
+}
+
+void OpenMixEngine::setInputChannels(const QString &key, int chIn, int chOut)
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return;
+	chIn &= InputTrim::kBoth;
+	chOut &= InputTrim::kBoth;
+	if (in->chIn == chIn && in->chOut == chOut)
+		return;
+	in->chIn = chIn;
+	in->chOut = chOut;
+	InputTrim::apply(in);
+	obs_log(LOG_INFO, "Input '%s': channels in %s, out %s", in->title.toUtf8().constData(),
+		InputTrim::maskName(chIn), InputTrim::maskName(chOut));
+	emit inputUpdated(key);
+}
+
 void OpenMixEngine::setDuckRole(const QString &key, DuckRole role)
 {
 	Input *in = inputByKey(key);
@@ -2309,6 +2352,9 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "duck_role", (int)in->duckRole);
+		obs_data_set_double(o, "trim_db", in->trimDb);
+		obs_data_set_int(o, "ch_in", in->chIn);
+		obs_data_set_int(o, "ch_out", in->chOut);
 		obs_data_set_int(o, "audio_buses", in->audioBuses);
 		OBSDataArrayAutoRelease sends = obs_data_array_create();
 		for (int b = 0; b < kAudioBuses; b++) {
@@ -2449,6 +2495,11 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 			const int role = (int)obs_data_get_int(o, "duck_role");
 			setDuckRole(key, role >= 0 && role <= 2 ? (DuckRole)role : DuckRole::Off);
 		}
+		/* gain and channels (also takes a leftover filter off) */
+		in->trimDb = (float)obs_data_get_double(o, "trim_db");
+		in->chIn = obs_data_has_user_value(o, "ch_in") ? (int)obs_data_get_int(o, "ch_in") : InputTrim::kBoth;
+		in->chOut = obs_data_has_user_value(o, "ch_out") ? (int)obs_data_get_int(o, "ch_out") : InputTrim::kBoth;
+		InputTrim::apply(in);
 		in->zoom = obs_data_has_user_value(o, "zoom") ? obs_data_get_double(o, "zoom") : 1.0;
 		in->panX = obs_data_get_double(o, "pan_x");
 		in->panY = obs_data_get_double(o, "pan_y");
