@@ -166,6 +166,9 @@ public:
 	void closeAll();        /* OBS is exiting: save, then close */
 	void save();
 	int count() const { return (int)m_windows.size(); }
+	/* between a collection cleanup and the next restore: windows keep what they show and
+	 * rebuild nothing (no displays torn down and made again while OBS is closing) */
+	bool suspended() const { return m_suspended; }
 
 private:
 	MonitorManager() = default;
@@ -174,6 +177,7 @@ private:
 	int m_nextId = 1;
 	bool m_closing = false;
 	bool m_restored = false;
+	bool m_suspended = false;
 	QTimer *m_saveTimer = nullptr;
 	void scheduleSave();
 };

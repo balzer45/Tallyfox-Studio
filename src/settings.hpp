@@ -14,6 +14,8 @@ struct OpenMixSettings {
 	bool hideObsWindow = false;   /* minimise the OBS window when Tallyfox opens */
 	QByteArray windowGeometry;
 	QByteArray mainSplitter; /* Preview/Program row vs. inputs and mixer */
+	bool mixerPoppedOut = false; /* the audio mixer in its own window */
+	QByteArray mixerWindowGeometry;
 	QString switcherHidden;  /* ids of the switcher-panel buttons hidden, comma-separated */
 
 	/* performance: previews only (outputs, streams and recordings are never affected) */

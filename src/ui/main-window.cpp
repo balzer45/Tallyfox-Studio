@@ -92,7 +92,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QDir>
 #include <QFileInfo>
 #include <cmath>
-#include "title-editor.hpp"
+#include "title-studio.hpp"
 #include "data-sources-dialog.hpp"
 #include "tsl-dialog.hpp"
 #include "ptz-dialog.hpp"
@@ -178,7 +178,13 @@ QCheckBox#chBox[off="true"]::indicator { border: 1px solid #b05050; }
 QCheckBox#autoGain:checked { color: #8fd6a8; font-weight: 600; }
 QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
 QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
-QPushButton#afvBtn:checked { background: #1f5e33; border-color: #2e8b4a; }
+QPushButton#afvBtn:checked { background: #c9a20c; border-color: #f2cc3d; color: #15171a; font-weight: 700; }
+QFrame#strip[hiddenStrip="true"] { background: #1b1d21; border: 1px dashed #4a505a; }
+QLabel#mixerTitle { font-size: 10px; font-weight: 700; color: #8a919c; letter-spacing: 1px; }
+QPushButton#hiddenChip { padding: 1px 8px; font-size: 10px; border-radius: 9px; color: #b8bec7; }
+QPushButton#hiddenChip:checked { background: #3a3f48; color: white; }
+QPushButton#hiddenChip[live="true"] { border-color: #30a46c; color: #8fd6a8; }
+QToolButton#mixerPop { padding: 1px 6px; font-size: 11px; }
 QPushButton#duckBtn { padding: 1px 0px; font-size: 10px; }
 QPushButton#duckBtn[role="music"] { color: #f2c46d; border-color: #8a6a2a; }
 QPushButton#duckBtn[role="voice"] { color: #8fd6a8; border-color: #2e8b4a; }
@@ -1098,7 +1104,7 @@ void InputTile::contextMenu(const QPoint &pos)
 	}
 	m.addAction("PTZ Camera…", [this]() { PtzDialog::open(m_key, window()); });
 	if (TitleSource::isTitle(in->source)) {
-		m.addAction("Edit Title…", [this]() { TitleEditor::open(m_key, window()); });
+		m.addAction("Edit in Title Studio…", [this]() { TitleStudio::open(m_key, window()); });
 		QMenu *cd = nullptr;
 		for (const auto &e : TitleSource::doc(in->source).elements)
 			if (e.type == TitleElement::Type::Countdown) {
@@ -1275,6 +1281,53 @@ static void showPeak(QLabel *l, const LevelMeter *m, int decimals = 1)
 	setProp(l, "clip", m->clipped());
 }
 
+/* the mute button's speaker: 0 grey (not heard), 1 green (heard, sound playing), 2 muted */
+static QIcon speakerIcon(int state)
+{
+	static QIcon cache[3];
+	if (!cache[state].isNull())
+		return cache[state];
+	const int S = 32; /* 16 px, drawn at 2x */
+	QPixmap pm(S, S);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QColor c = state == 1 ? QColor(64, 214, 120) : state == 2 ? QColor(255, 255, 255) : QColor(170, 176, 186);
+	QPainterPath body;
+	body.moveTo(4, 12);
+	body.lineTo(10, 12);
+	body.lineTo(17, 5);
+	body.lineTo(17, 27);
+	body.lineTo(10, 20);
+	body.lineTo(4, 20);
+	body.closeSubpath();
+	p.setPen(Qt::NoPen);
+	p.setBrush(c);
+	p.drawPath(body);
+	QPen pen(c, 2.6, Qt::SolidLine, Qt::RoundCap);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	if (state == 2) { /* crossed out */
+		p.drawLine(QPointF(21, 11), QPointF(29, 21));
+		p.drawLine(QPointF(29, 11), QPointF(21, 21));
+	} else {
+		p.drawArc(QRectF(13, 10, 10, 12), -55 * 16, 110 * 16);
+		p.drawArc(QRectF(12, 5, 17, 22), -55 * 16, 110 * 16);
+	}
+	p.end();
+	pm.setDevicePixelRatio(2.0);
+	cache[state] = QIcon(pm);
+	return cache[state];
+}
+
+static void setSpeaker(QPushButton *b, int state, int &shown)
+{
+	if (state == shown)
+		return;
+	shown = state;
+	b->setIcon(speakerIcon(state));
+}
+
 MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
 {
 	if (Input *in = ENGINE->inputByKey(key))
@@ -1299,6 +1352,7 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_fader = new QSlider(Qt::Vertical, this);
 	m_fader->setObjectName("fader");
 	m_fader->setRange(0, 100);
+	m_fader->setMinimumHeight(110); /* never squashed: the mixer scrolls instead */
 	h->addWidget(m_meter);
 	h->addWidget(m_fader);
 	v->addLayout(h, 1);
@@ -1416,10 +1470,12 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	chGrid->setColumnStretch(0, 1);
 	v->addLayout(chGrid);
 
-	m_mute = new QPushButton("M", this);
+	m_mute = new QPushButton(this);
 	m_mute->setObjectName("muteBtn");
 	m_mute->setCheckable(true);
-	m_mute->setToolTip("Mute");
+	m_mute->setIconSize(QSize(16, 16));
+	m_mute->setToolTip("Mute. The speaker is green while this input is heard and playing sound, grey when "
+			   "it is not heard (off air with AFV, or silent), red and crossed out when muted.");
 	m_afv = new QPushButton("AFV", this);
 	m_afv->setObjectName("afvBtn");
 	m_afv->setCheckable(true);
@@ -1526,6 +1582,26 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	mr->addWidget(m_time);
 	mr->addLayout(mb);
 	v->insertWidget(1, m_mediaRow);
+	{ /* kept as room on every strip, so every input fader has the same height */
+		QSizePolicy sp = m_mediaRow->sizePolicy();
+		sp.setRetainSizeWhenHidden(true);
+		m_mediaRow->setSizePolicy(sp);
+	}
+
+	/* right-click the strip: hide it, or this input's settings */
+	setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+		Input *in = ENGINE->inputByKey(m_key);
+		if (!in)
+			return;
+		QMenu menu(this);
+		menu.addAction(in->hideInMixer ? "Show in the mixer" : "Hide from the mixer",
+			       [key = m_key, hide = !in->hideInMixer]() { ENGINE->setHideInMixer(key, hide); });
+		menu.addAction("Audio tools (EQ, compressor…)…", [this]() { AudioToolsDialog::open(m_key, window()); });
+		menu.addAction("Input Settings…", [this]() { emit settingsRequested(m_key, 0); });
+		closeOnInputsChange(menu);
+		menu.exec(mapToGlobal(pos));
+	});
 
 	if (Input *in = ENGINE->inputByKey(key))
 		m_meter->setLevels(in->levels);
@@ -1543,6 +1619,18 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	connect(m_mute, &QPushButton::clicked, this, [this](bool on) { ENGINE->setMuted(m_key, on); });
 	connect(m_afv, &QPushButton::clicked, this, [this](bool on) { ENGINE->setAudioAlwaysOn(m_key, !on); });
 	refresh();
+}
+
+void MixerStrip::refreshMute()
+{
+	int state = 0;
+	if (ENGINE->isMuted(m_key))
+		state = 2;
+	else if (m_meter->peakReadout() > -60.0f && ENGINE->isAudible(m_key))
+		state = 1; /* only asked while there is sound */
+	if (m_mute->isChecked() != (state == 2))
+		m_mute->setChecked(state == 2);
+	setSpeaker(m_mute, state, m_muteState);
 }
 
 void MixerStrip::refreshFx()
@@ -1578,6 +1666,8 @@ void MixerStrip::refresh()
 	m_name->setText(QStringLiteral("%1\n%2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title.left(12)));
 	m_fader->setValue((int)std::lround(ENGINE->volumePercent(m_key)));
 	m_mute->setChecked(ENGINE->isMuted(m_key));
+	refreshMute();
+	setProp(this, "hiddenStrip", in->hideInMixer);
 	m_afv->setChecked(!in->audioAlwaysOn);
 	m_autoGain->setChecked(in->autoGain);
 	refreshDuck();
@@ -1643,6 +1733,7 @@ void MixerStrip::tick()
 	if (++m_readoutTick % 3)
 		return; /* numbers 10 times a second */
 	showPeak(m_peak, m_meter);
+	refreshMute();
 	const QString ag = m_autoGain->isChecked()
 				   ? QStringLiteral("%1%2%3")
 					     .arg(m_compact ? "" : "Auto ", ENGINE->autoGainDb(m_key) >= 0 ? "+" : "")
@@ -2007,8 +2098,48 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	m_inputScroll->setWidget(m_inputContainer);
 	m_inputScroll->installEventFilter(this);
 
-	auto *mixerScroll = new QScrollArea(split);
+	/* the mixer pane: header | Master + buses (fixed) | input strips (scroll) */
+	m_mixerSplit = split;
+	m_mixerPane = new QWidget(split);
+	m_mixerPane->setObjectName("omRoot");
+	auto *paneLayout = new QVBoxLayout(m_mixerPane);
+	paneLayout->setContentsMargins(0, 0, 0, 0);
+	paneLayout->setSpacing(0);
+	{
+		auto *head = new QHBoxLayout();
+		head->setContentsMargins(8, 4, 6, 2);
+		head->setSpacing(6);
+		auto *title = new QLabel("AUDIO MIXER", m_mixerPane);
+		title->setObjectName("mixerTitle");
+		head->addWidget(title);
+		m_hiddenBtn = new QPushButton(m_mixerPane);
+		m_hiddenBtn->setObjectName("hiddenChip");
+		m_hiddenBtn->setCheckable(true);
+		m_hiddenBtn->setFocusPolicy(Qt::NoFocus);
+		connect(m_hiddenBtn, &QPushButton::toggled, this, [this](bool on) {
+			m_showHiddenStrips = on;
+			rebuildInputs();
+		});
+		head->addWidget(m_hiddenBtn);
+		head->addStretch(1);
+		m_mixerPopBtn = new QToolButton(m_mixerPane);
+		m_mixerPopBtn->setObjectName("mixerPop");
+		m_mixerPopBtn->setFocusPolicy(Qt::NoFocus);
+		connect(m_mixerPopBtn, &QToolButton::clicked, this, [this]() { setMixerPoppedOut(!m_mixerWindow); });
+		head->addWidget(m_mixerPopBtn);
+		paneLayout->addLayout(head);
+	}
+	auto *paneBody = new QHBoxLayout();
+	paneBody->setContentsMargins(4, 0, 0, 0);
+	paneBody->setSpacing(4);
+	paneLayout->addLayout(paneBody, 1);
+	auto *fixedRow = new QHBoxLayout();
+	fixedRow->setContentsMargins(0, 4, 0, 4);
+	fixedRow->setSpacing(4);
+	paneBody->addLayout(fixedRow);
+	auto *mixerScroll = new QScrollArea(m_mixerPane);
 	mixerScroll->setWidgetResizable(true);
+	paneBody->addWidget(mixerScroll, 1);
 	m_mixerContainer = new QWidget();
 	m_mixerContainer->setObjectName("omRoot");
 	m_mixerLayout = new QHBoxLayout(m_mixerContainer);
@@ -2040,10 +2171,10 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		m_busFader[0]->setObjectName("fader");
 		mh->addWidget(m_busFader[0]);
 		mv->addLayout(mh, 1);
-		m_busMute[0] = new QPushButton("M", master);
+		m_busMute[0] = new QPushButton(master);
 		mv->addWidget(m_busMute[0]);
 		m_busHp[0] = new QPushButton("🎧", master);
-		m_mixerLayout->addWidget(master);
+		fixedRow->addWidget(master);
 		m_busMeters[0] = m_masterMeter;
 
 		/* buses A-E */
@@ -2080,14 +2211,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busFader[b]->setObjectName("fader");
 			mf->addWidget(m_busFader[b]);
 			col->addLayout(mf, 1);
-			m_busMute[b] = new QPushButton("M", buses);
+			m_busMute[b] = new QPushButton(buses);
 			m_busMute[b]->setFixedWidth(34);
 			col->addWidget(m_busMute[b]);
 			col->addWidget(m_busHp[b]);
 			bh->addWidget(m_busCol[b]);
 		}
 		bv->addLayout(bh, 1);
-		m_mixerLayout->addWidget(buses);
+		fixedRow->addWidget(buses);
 		m_busFrame = buses;
 		for (int b = 0; b < kAudioBuses; b++) {
 			QPushButton *hp = m_busHp[b];
@@ -2116,7 +2247,9 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m->setObjectName("muteBtn");
 			m->setCheckable(true);
 			m->setFocusPolicy(Qt::NoFocus);
-			m->setToolTip("Mute " + OpenMixEngine::busLongName(b));
+			m->setIconSize(QSize(16, 16));
+			m->setToolTip(QStringLiteral("Mute %1. The speaker is green while it carries sound.")
+					      .arg(OpenMixEngine::busLongName(b)));
 			connect(m, &QPushButton::clicked, this, [b](bool on) { ENGINE->setBusMuted(b, on); });
 		}
 		connect(ENGINE, &OpenMixEngine::busLevelsChanged, this, &OpenMixWindow::refreshBusLevels);
@@ -2141,7 +2274,14 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 	}
 	refreshBusColumns();
 	split->addWidget(m_inputScroll);
-	split->addWidget(mixerScroll);
+	split->addWidget(m_mixerPane);
+	connect(ENGINE, &OpenMixEngine::mixerHiddenChanged, this, &OpenMixWindow::rebuildInputs);
+	refreshHiddenChip();
+	m_mixerPopBtn->setText("⧉ Pop out");
+	m_mixerPopBtn->setToolTip("Open the mixer in its own window (more room for the strips). Close that window "
+				  "to put it back.");
+	if (OpenMixSettings::get().mixerPoppedOut)
+		QTimer::singleShot(0, this, [this]() { setMixerPoppedOut(true); });
 	split->setStretchFactor(0, 4);
 	split->setStretchFactor(1, 1);
 	split->setSizes({1200, 400});
@@ -2218,10 +2358,21 @@ OpenMixWindow::~OpenMixWindow()
 	SHORTCUTS->attach(nullptr);
 }
 
+void OpenMixWindow::showEvent(QShowEvent *e)
+{
+	QMainWindow::showEvent(e);
+	if (m_mixerWindow && !m_mixerWindow->isVisible())
+		m_mixerWindow->show();
+}
+
 void OpenMixWindow::closeEvent(QCloseEvent *e)
 {
 	/* closing just hides; Tallyfox keeps running inside OBS */
 	OpenMixSettings::get().windowGeometry = saveGeometry();
+	if (m_mixerWindow) { /* the popped-out mixer goes and comes back with the switcher */
+		OpenMixSettings::get().mixerWindowGeometry = m_mixerWindow->saveGeometry();
+		m_mixerWindow->hide();
+	}
 	OpenMixSettings::get().save();
 	auto *obsMain = static_cast<QWidget *>(obs_frontend_get_main_window());
 	if (OpenMixSettings::get().hideObsWindow && obsMain && !obsMain->isVisible()) {
@@ -2258,7 +2409,8 @@ void OpenMixWindow::buildMenus()
 	});
 
 	QMenu *out = menuBar()->addMenu("&Outputs");
-	out->addAction("External Outputs (SDI / HDMI / NDI / SRT / RTMP)…", this, &OpenMixWindow::showOutputs);
+	out->addAction("External Outputs (SDI / HDMI / NDI)…", this, &OpenMixWindow::showOutputs);
+	out->addAction("Streams (RTMP / SRT / RIST)…", this, &OpenMixWindow::showStreams);
 	QMenu *proj = out->addMenu("Fullscreen Multiview");
 	QList<QScreen *> screens = QGuiApplication::screens();
 	for (int i = 0; i < screens.size(); i++)
@@ -3005,7 +3157,8 @@ QWidget *OpenMixWindow::buildBottomBar()
 	});
 	m_recBtn->installEventFilter(this);
 	m_extBtn = mk("External");
-	m_extBtn->setToolTip("Start/stop all external outputs. Right-click to configure.");
+	m_extBtn->setToolTip("Start/stop the external outputs: SDI / HDMI (Blackmagic), screens and NDI. "
+			     "Right-click to configure. Streams are on the Stream button.");
 	m_extBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(m_extBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopExternal"); });
 	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
@@ -3023,7 +3176,16 @@ QWidget *OpenMixWindow::buildBottomBar()
 	});
 	SettingsGear::attach(m_multiBtn);
 	m_streamBtn = mk("Stream");
-	connect(m_streamBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopStreaming"); });
+	m_streamBtn->setToolTip("Start/stop every stream (RTMP / SRT / RIST, and OBS's own stream when ticked). "
+				"Right-click to add and configure the streams.");
+	m_streamBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_streamBtn, &QPushButton::clicked, this, [this]() {
+		const FunctionResult r = FUNCTIONS.execute("StartStopStreaming");
+		if (!r.ok && !r.message.contains("already starting"))
+			QMessageBox::warning(this, "Stream", r.message);
+	});
+	connect(m_streamBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showStreams);
+	SettingsGear::attach(m_streamBtn);
 	m_vcamBtn = mk("Virtual Cam");
 	connect(m_vcamBtn, &QPushButton::clicked, this, []() {
 		obs_frontend_virtualcam_active() ? obs_frontend_stop_virtualcam() : obs_frontend_start_virtualcam();
@@ -3129,7 +3291,8 @@ void OpenMixWindow::rebuildInputs()
 		flow->addWidget(tile);
 		m_tiles.append(tile);
 		MixerStrip *strip = oldStrips.take(in->key);
-		const bool hasAudio = obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO;
+		const bool hasAudio = (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO) &&
+				      (!in->hideInMixer || m_showHiddenStrips);
 		if (strip && (!hasAudio || !strip->builtFor(in->source))) {
 			retire(strip);
 			strip = nullptr;
@@ -3137,8 +3300,10 @@ void OpenMixWindow::rebuildInputs()
 		if (hasAudio) {
 			if (strip)
 				strip->refresh();
-			else
+			else {
 				strip = new MixerStrip(in->key, m_mixerContainer);
+				connect(strip, &MixerStrip::settingsRequested, this, &OpenMixWindow::showInputSettings);
+			}
 			m_mixerLayout->insertWidget(m_mixerLayout->count() - 1, strip);
 			m_strips.append(strip);
 		}
@@ -3150,6 +3315,84 @@ void OpenMixWindow::rebuildInputs()
 	layoutMixerStrips();
 	layoutTiles();
 	refreshTally();
+	refreshHiddenChip();
+}
+
+/* "3 hidden": inputs hidden from the mixer (still heard when live); click to show them */
+void OpenMixWindow::refreshHiddenChip()
+{
+	if (!m_hiddenBtn)
+		return;
+	int hidden = 0, live = 0;
+	for (int i = 0; i < ENGINE->inputCount(); i++) {
+		Input *in = ENGINE->inputAt(i);
+		if (!in->hideInMixer || !(obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO))
+			continue;
+		hidden++;
+		if (ENGINE->isAudible(in->key))
+			live++;
+	}
+	if (hidden == 0 && m_showHiddenStrips) {
+		QSignalBlocker b(m_hiddenBtn);
+		m_hiddenBtn->setChecked(false);
+		m_showHiddenStrips = false;
+	}
+	m_hiddenBtn->setVisible(hidden > 0);
+	const QString t = (m_showHiddenStrips ? QStringLiteral("%1 hidden: shown") : QStringLiteral("%1 hidden")).arg(hidden) +
+			  (live ? QStringLiteral("  ·  %1 live").arg(live) : QString());
+	if (m_hiddenBtn->text() != t)
+		m_hiddenBtn->setText(t);
+	m_hiddenBtn->setToolTip(
+		QStringLiteral("Inputs hidden from the mixer (Input Settings, or right-click a strip). They are still "
+			       "heard when live%1. Click to show them here (dashed) for a moment.")
+			.arg(live ? QStringLiteral(": %1 is live now").arg(live) : QString()));
+	setProp(m_hiddenBtn, "live", live > 0);
+}
+
+/* the mixer in its own window, or back beside the inputs */
+void OpenMixWindow::setMixerPoppedOut(bool out)
+{
+	if (!m_mixerPane || out == (m_mixerWindow != nullptr))
+		return;
+	if (out) {
+		auto *w = new QWidget(this, Qt::Window);
+		w->setObjectName("omRoot");
+		w->setWindowTitle("Audio Mixer - Tallyfox Studio");
+		w->setAttribute(Qt::WA_DeleteOnClose);
+		/* the main window's look (it is not a child of it now) */
+		w->setStyleSheet(styleSheet());
+		auto *l = new QVBoxLayout(w);
+		l->setContentsMargins(0, 0, 0, 0);
+		l->addWidget(m_mixerPane);
+		m_mixerPane->show();
+		m_mixerWindow = w;
+		if (!OpenMixSettings::get().mixerWindowGeometry.isEmpty())
+			w->restoreGeometry(OpenMixSettings::get().mixerWindowGeometry);
+		else
+			w->resize(std::max(900, m_mixerPane->width() * 2), std::max(520, m_mixerPane->height()));
+		w->installEventFilter(this); /* closing it docks the mixer (before the window goes) */
+		w->show();
+		m_mixerPopBtn->setText("⧈ Dock");
+		m_mixerPopBtn->setToolTip("Put the mixer back in the main window");
+	} else {
+		QWidget *w = m_mixerWindow;
+		m_mixerWindow = nullptr;
+		if (w) {
+			OpenMixSettings::get().mixerWindowGeometry = w->saveGeometry();
+			w->removeEventFilter(this);
+		}
+		m_mixerSplit->addWidget(m_mixerPane);
+		m_mixerPane->show();
+		if (w)
+			w->close();
+		m_mixerPopBtn->setText("⧉ Pop out");
+		m_mixerPopBtn->setToolTip("Open the mixer in its own window (more room for the strips). Close that "
+					  "window to put it back.");
+		m_mixerSplit->setSizes({1200, 400});
+	}
+	OpenMixSettings::get().mixerPoppedOut = out;
+	OpenMixSettings::get().save();
+	QTimer::singleShot(0, this, [this]() { layoutMixerStrips(); });
 }
 
 void OpenMixWindow::refreshTally()
@@ -3300,17 +3543,31 @@ void OpenMixWindow::refreshStatus()
 		if (m_recBtn->toolTip() != tip)
 			m_recBtn->setToolTip(tip);
 	}
-	setProp(m_streamBtn, "active", obs_frontend_streaming_active());
+	setProp(m_streamBtn, "active", OUTPUTS->streamButtonActive());
 	setProp(m_vcamBtn, "active", obs_frontend_virtualcam_active());
-	setProp(m_extBtn, "active", OUTPUTS->anyActive());
+	setProp(m_extBtn, "active", OUTPUTS->anyActive(ExternalOutputManager::Group::External));
 	if (m_multiBtn)
 		setProp(m_multiBtn, "active", OUTPUTS->multiCorderActive());
-	int n = OUTPUTS->count();
-	int active = 0;
-	for (int i = 0; i < n; i++)
-		if (OUTPUTS->isActive(OUTPUTS->at(i)->id))
-			active++;
+	int n = 0, active = 0, sn = 0, sActive = 0;
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		const bool on = OUTPUTS->isActive(o->id);
+		if (ExternalOutputManager::inGroup(o, ExternalOutputManager::Group::Stream)) {
+			sn++;
+			sActive += on;
+		} else if (ExternalOutputManager::inGroup(o, ExternalOutputManager::Group::External)) {
+			n++;
+			active += on;
+		}
+	}
+	if (OUTPUTS->streamUsesObs()) {
+		sn++;
+		sActive += obs_frontend_streaming_active();
+	}
 	m_extBtn->setText(n ? QStringLiteral("External %1/%2").arg(active).arg(n) : QStringLiteral("External"));
+	const QString st = sn > 1 ? QStringLiteral("Stream %1/%2").arg(sActive).arg(sn) : QStringLiteral("Stream");
+	if (m_streamBtn->text() != st)
+		m_streamBtn->setText(st);
 }
 
 void OpenMixWindow::refreshListen()
@@ -3530,7 +3787,14 @@ void OpenMixWindow::tick()
 		for (int b = 1; b < kAudioBuses; b++)
 			if (m_busPeak[b] && m_busMeters[b])
 				showPeak(m_busPeak[b], m_busMeters[b], 0);
+		for (int b = 0; b < kAudioBuses; b++)
+			if (m_busMute[b] && m_busMeters[b])
+				setSpeaker(m_busMute[b],
+					   ENGINE->busMuted(b) ? 2 : m_busMeters[b]->peakReadout() > -60.0f ? 1 : 0,
+					   m_busMuteState[b]);
 	}
+	if (m_tickCount % 15 == 0)
+		refreshHiddenChip(); /* "1 live" follows the switching */
 	if (m_tickCount % 6 == 0) { /* media position / play state, 5x a second */
 		for (auto *t : m_tiles)
 			t->refreshMedia();
@@ -3579,7 +3843,14 @@ void OpenMixWindow::showInputSettings(const QString &key, int page)
 
 void OpenMixWindow::showOutputs()
 {
-	OutputsDialog dlg(this);
+	OutputsDialog dlg(ExternalOutputManager::Group::External, this);
+	dlg.exec();
+	refreshStatus();
+}
+
+void OpenMixWindow::showStreams()
+{
+	OutputsDialog dlg(ExternalOutputManager::Group::Stream, this);
 	dlg.exec();
 	refreshStatus();
 }
@@ -3611,7 +3882,7 @@ void OpenMixWindow::showFunctionReference()
 	dlg.exec();
 }
 
-static constexpr int kStripMin = 56, kStripMax = 170;
+static constexpr int kStripMin = 72, kStripMax = 150;
 
 void OpenMixWindow::resizeEvent(QResizeEvent *ev)
 {
@@ -3690,6 +3961,11 @@ bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 {
 	if (m_mixerScroll && obj == m_mixerScroll->viewport() && ev->type() == QEvent::Resize)
 		layoutMixerStrips();
+	else if (obj == m_mixerWindow && ev->type() == QEvent::Close) {
+		ev->ignore();
+		QTimer::singleShot(0, this, [this]() { setMixerPoppedOut(false); });
+		return true;
+	}
 	else if (obj == m_inputScroll && ev->type() == QEvent::Resize)
 		layoutTiles();
 	else if (obj == m_recBtn && ev->type() == QEvent::Resize)

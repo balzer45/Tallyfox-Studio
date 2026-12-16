@@ -83,7 +83,7 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
-#include "title-editor.hpp"
+#include "title-studio.hpp"
 #include "../title-source.hpp"
 
 /* ------------------------------------------------------------------ */
@@ -635,14 +635,14 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	tl->addRow("Text", m_text);
 	int pTitle = page(title);
 
-	/* designed title (GT-style) */
+	/* designed title (Title Studio) */
 	auto *gt = new QWidget(this);
 	auto *gtl = new QFormLayout(gt);
 	m_gtTemplate = new QComboBox(gt);
 	m_gtTemplate->addItems(TitleDoc::presetNames());
 	gtl->addRow("Start from", m_gtTemplate);
 	auto *gtHelp = new QLabel("Designed titles: text, boxes, images, clocks, countdowns and tickers, with in and out "
-				  "animations. The Title Designer opens after Add.",
+				  "animations. Title Studio opens after Add.",
 				  gt);
 	gtHelp->setWordWrap(true);
 	gtl->addRow(gtHelp);
@@ -780,7 +780,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	auto *sbHelp = new QLabel(
 		"A scoreboard title: team names, scores, period and a game clock. Change it from the input's "
 		"right-click menu, the web controller (Replay & more tab), Companion or hotkeys (ScoreAdd, "
-		"NextPeriod, StartCountdown...). Its look can be changed in the title designer.",
+		"NextPeriod, StartCountdown...). Its look can be changed in Title Studio.",
 		sb);
 	sbHelp->setWordWrap(true);
 	sbl->addRow(sbHelp);
@@ -805,7 +805,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	auto *pcHelp = new QLabel(
 		"The production clock as an input: time of day, show timer, time to the target (Off air…) and "
 		"segment timer. Put it on an output, an overlay, the multiview or NDI like any input, and change "
-		"its look in the title designer. Run the clock from Automation → Production Clock (or click the "
+		"its look in Title Studio. Run the clock from Automation → Production Clock (or click the "
 		"clock at the bottom right).",
 		pcw);
 	pcHelp->setWordWrap(true);
@@ -876,7 +876,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Scoreboard", {TALLYFOX_TITLE_SOURCE_ID}, m_scorePage},
 		{"Production clock", {TALLYFOX_TITLE_SOURCE_ID}, m_clockPage},
 		{"Jingle pad", {"ffmpeg_source"}, m_jinglePage},
-		{"Title (designer)", {TALLYFOX_TITLE_SOURCE_ID}, m_gtPage},
+		{"Title (Title Studio)", {TALLYFOX_TITLE_SOURCE_ID}, m_gtPage},
 		{"Title / Text",
 		 {"text_ft2_source_v2", "text_gdiplus_v3", "text_gdiplus_v2", "text_gdiplus", "text_ft2_source"},
 		 pTitle},
@@ -1214,7 +1214,7 @@ void AddInputDialog::accept()
 	}
 	if (in && type == TALLYFOX_TITLE_SOURCE_ID) {
 		QDialog::accept();
-		TitleEditor::open(key, parentWidget());
+		TitleStudio::open(key, parentWidget());
 		return;
 	}
 	if (openProps && in && obs_source_configurable(in->source))
@@ -1273,6 +1273,14 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, in
 	m_overlayAudio->setChecked(in && in->overlayAudio);
 	connect(m_overlayAudio, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setOverlayAudio(m_key, on); });
 	gl->addRow(QString(), m_overlayAudio);
+	{
+		auto *hide = new QCheckBox("Hide from the audio mixer", gen);
+		hide->setToolTip("For inputs whose sound you never touch (a still, a title, a muted camera). It is "
+				 "still heard when it is live: the mixer's \"hidden\" button shows hidden inputs again.");
+		hide->setChecked(in && in->hideInMixer);
+		connect(hide, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setHideInMixer(m_key, on); });
+		gl->addRow(QString(), hide);
+	}
 	{
 		std::vector<QCheckBox *> checks;
 		QWidget *w = makeBusChecks(gen, in ? in->audioBuses : 1u, checks);
@@ -1999,23 +2007,48 @@ void OverlayPositionDialog::apply()
 /* ------------------------------------------------------------------ */
 /* OutputsDialog                                                      */
 
-OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
+OutputsDialog::OutputsDialog(ExternalOutputManager::Group group, QWidget *parent) : QDialog(parent), m_group(group)
 {
-	setWindowTitle("External Outputs");
+	const bool streams = group == ExternalOutputManager::Group::Stream;
+	setWindowTitle(streams ? "Streams" : "External Outputs");
 	resize(1440, 500);
 	auto *root = new QVBoxLayout(this);
 	auto *info = new QLabel(
-		"Add as many outputs as you like: SDI / HDMI out of Blackmagic cards, any HDMI / DisplayPort screen or "
-		"projector, NDI and RTMP / SRT / RIST streams. Each output carries its own feed (Program, "
-		"clean Program, Preview, Multiview, Overlays-only, any input, or any OBS scene/source) and its own "
-		"choice of overlay channels. Recordings live on the Record and MultiCorder buttons (right-click "
-		"them); each output can also record itself on its Recording tab.",
+		streams ? "The Stream button starts and stops these streams together: as many RTMP / RTMPS / SRT / RIST "
+			  "destinations as you like (YouTube, Twitch, Facebook, a CDN, an SRT receiver…), each with its "
+			  "own feed, overlays, audio and encoder settings. Untick \"Stream button\" to start one on its "
+			  "own. The Record and MultiCorder buttons can record any stream's picture and sound."
+			: "SDI / HDMI out of Blackmagic cards, any HDMI / DisplayPort screen or projector, and NDI. Each "
+			  "output carries its own feed (Program, clean Program, Preview, Multiview, Overlays-only, any "
+			  "input, or any OBS scene/source) and its own choice of overlay channels. Internet streams are "
+			  "on the Stream button (right-click it). Recordings live on the Record and MultiCorder buttons; "
+			  "each output can also record itself on its Recording tab.",
 		this);
 	info->setWordWrap(true);
 	root->addWidget(info);
 
+	if (streams) {
+		auto *obsRow = new QHBoxLayout();
+		auto *obsOn = new QCheckBox("The Stream button also starts OBS's own stream (OBS Settings → Stream)", this);
+		obsOn->setChecked(OUTPUTS->streamUsesObs());
+		connect(obsOn, &QCheckBox::toggled, this, [](bool on) { OUTPUTS->setStreamUsesObs(on); });
+		auto *obsSettings = new QPushButton("OBS Stream Settings…", this);
+		connect(obsSettings, &QPushButton::clicked, this, []() {
+			auto *w = static_cast<QWidget *>(obs_frontend_get_main_window());
+			if (auto *a = w ? w->findChild<QAction *>("action_Settings") : nullptr)
+				a->trigger();
+		});
+		m_obsStatus = new QLabel(this);
+		obsRow->addWidget(obsOn);
+		obsRow->addWidget(obsSettings);
+		obsRow->addWidget(m_obsStatus);
+		obsRow->addStretch(1);
+		root->addLayout(obsRow);
+	}
+
 	m_table = new QTableWidget(0, 9, this);
-	m_table->setHorizontalHeaderLabels({"#", "Name", "Type", "Feed", "Overlays", "Audio", "Auto", "Status", "Recording"});
+	m_table->setHorizontalHeaderLabels(
+		{"#", "Name", "Type", "Feed", "Overlays", "Audio", streams ? "Stream button" : "Auto", "Status", "Recording"});
 	for (int c : {0, 1, 3, 4, 5, 6})
 		m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
 	m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
@@ -2026,7 +2059,18 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	m_table->verticalHeader()->hide();
 	root->addWidget(m_table, 1);
-	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this]() { editOutput(selectedId()); });
+	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int, int col) {
+		if (m_group == ExternalOutputManager::Group::Stream && col == 6)
+			return; /* the tick box */
+		editOutput(selectedId());
+	});
+	connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *it) {
+		if (m_reloading || m_group != ExternalOutputManager::Group::Stream || it->column() != 6)
+			return;
+		QTableWidgetItem *num = m_table->item(it->row(), 0);
+		if (num)
+			OUTPUTS->setWithStreamButton(num->data(Qt::UserRole).toString(), it->checkState() == Qt::Checked);
+	});
 
 	auto *addRow = new QHBoxLayout();
 	auto *addLabel = new QLabel("Add:", this);
@@ -2044,19 +2088,24 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 		});
 		return b;
 	};
-	bool dl = ExternalOutputManager::decklinkAvailable();
-	addButton("SDI / HDMI (Blackmagic)", "decklink", "Blackmagic", dl,
-		  dl ? "DeckLink, UltraStudio, Intensity or Mini Monitor - SDI or HDMI depending on the device"
-		     : "Install Blackmagic Desktop Video to enable Blackmagic SDI / HDMI outputs.");
-	addButton("HDMI / Display", "display", "Display", true,
-		  "Full-screen output on any screen the computer drives: the HDMI port, DisplayPort, USB-C, a projector");
-	bool ndi = ExternalOutputManager::ndiAvailable();
-	addButton("NDI", "ndi", "Tallyfox Output", ndi,
-		  ndi ? "NDI sender" : "Install the DistroAV plugin to enable NDI outputs.");
-	bool enc = ExternalOutputManager::outputTypeExists("rtmp_output") ||
-		   ExternalOutputManager::outputTypeExists("ffmpeg_mpegts_muxer");
-	addButton("Stream (RTMP / SRT)", "stream", "Stream", enc,
-		  "RTMP, RTMPS, SRT or RIST with broadcast encoding settings (CBR, GOP, profile...)");
+	if (!streams) {
+		bool dl = ExternalOutputManager::decklinkAvailable();
+		addButton("SDI / HDMI (Blackmagic)", "decklink", "Blackmagic", dl,
+			  dl ? "DeckLink, UltraStudio, Intensity or Mini Monitor - SDI or HDMI depending on the device"
+			     : "Install Blackmagic Desktop Video to enable Blackmagic SDI / HDMI outputs.");
+		addButton("HDMI / Display", "display", "Display", true,
+			  "Full-screen output on any screen the computer drives: the HDMI port, DisplayPort, USB-C, a "
+			  "projector");
+		bool ndi = ExternalOutputManager::ndiAvailable();
+		addButton("NDI", "ndi", "Tallyfox Output", ndi,
+			  ndi ? "NDI sender" : "Install the DistroAV plugin to enable NDI outputs.");
+	} else {
+		bool enc = ExternalOutputManager::outputTypeExists("rtmp_output") ||
+			   ExternalOutputManager::outputTypeExists("ffmpeg_mpegts_muxer");
+		addButton("Stream (RTMP / SRT / RIST)", "stream", "Stream", enc,
+			  "YouTube, Twitch, Facebook, any RTMP / RTMPS server, SRT or RIST, with broadcast encoding "
+			  "settings (CBR, GOP, profile...)");
+	}
 	addRow->addStretch(1);
 	root->addLayout(addRow);
 
@@ -2113,11 +2162,11 @@ OutputsDialog::OutputsDialog(QWidget *parent) : QDialog(parent)
 		reload();
 	});
 	connect(startAll, &QPushButton::clicked, this, [this]() {
-		OUTPUTS->startAll();
+		OUTPUTS->startAll(m_group);
 		reload();
 	});
 	connect(stopAll, &QPushButton::clicked, this, [this]() {
-		OUTPUTS->stopAll();
+		OUTPUTS->stopAll(m_group);
 		reload();
 	});
 	connect(OUTPUTS, &ExternalOutputManager::outputStateChanged, this, &OutputsDialog::reload);
@@ -2152,39 +2201,57 @@ static QString overlayMaskLabel(uint32_t mask)
 
 void OutputsDialog::reload()
 {
+	m_reloading = true;
 	QString sel = selectedId();
-	m_table->setRowCount(OUTPUTS->count());
-	for (int i = 0; i < OUTPUTS->count(); i++) {
+	if (m_obsStatus)
+		m_obsStatus->setText(obs_frontend_streaming_active() ? "<span style='color:#50dc78'>OBS stream: live</span>"
+								     : "<span style='color:#a0a0a0'>OBS stream: off</span>");
+	std::vector<int> rows; /* the External Outputs numbers (the API's) of this dialog's outputs */
+	for (int i = 0; i < OUTPUTS->count(); i++)
+		if (ExternalOutputManager::inGroup(OUTPUTS->at(i), m_group))
+			rows.push_back(i);
+	m_table->setRowCount((int)rows.size());
+	for (int r = 0; r < (int)rows.size(); r++) {
+		const int i = rows[(size_t)r];
 		ExternalOutput *o = OUTPUTS->at(i);
 		auto *num = new QTableWidgetItem(QString::number(i + 1));
 		num->setData(Qt::UserRole, o->id);
-		m_table->setItem(i, 0, num);
-		m_table->setItem(i, 1, new QTableWidgetItem(o->name));
+		m_table->setItem(r, 0, num);
+		m_table->setItem(r, 1, new QTableWidgetItem(o->name));
 		QString type = ExternalOutputManager::kindLabel(o->kind);
 		QString detail = ExternalOutputManager::describe(o);
 		if (!detail.isEmpty())
 			type += " - " + detail;
-		m_table->setItem(i, 2, new QTableWidgetItem(type));
-		m_table->setItem(i, 3, new QTableWidgetItem(ExternalOutputManager::feedLabel(o->feed)));
-		m_table->setItem(i, 4,
+		m_table->setItem(r, 2, new QTableWidgetItem(type));
+		m_table->setItem(r, 3, new QTableWidgetItem(ExternalOutputManager::feedLabel(o->feed)));
+		m_table->setItem(r, 4,
 				 new QTableWidgetItem(ExternalOutputManager::feedSupportsOverlays(o->feed)
 							      ? overlayMaskLabel(OUTPUTS->effectiveOverlayMask(o))
 							      : QStringLiteral("-")));
 		QString audio = ExternalOutputManager::audioLabel(o);
-		m_table->setItem(i, 5, new QTableWidgetItem(audio));
-		m_table->setItem(i, 6, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
+		m_table->setItem(r, 5, new QTableWidgetItem(audio));
+		if (m_group == ExternalOutputManager::Group::Stream) {
+			auto *withBtn = new QTableWidgetItem("Starts with it");
+			withBtn->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+			withBtn->setCheckState(ExternalOutputManager::withStreamButton(o) ? Qt::Checked : Qt::Unchecked);
+			withBtn->setToolTip("Ticked: the Stream button starts and stops this stream");
+			m_table->setItem(r, 6, withBtn);
+		} else {
+			m_table->setItem(r, 6, new QTableWidgetItem(o->autoStart ? "Yes" : "No"));
+		}
 		bool active = OUTPUTS->isActive(o->id);
 		auto *status = new QTableWidgetItem(OUTPUTS->statusText(o->id));
 		status->setForeground(active ? (OUTPUTS->isReconnecting(o->id) ? QColor(255, 190, 60) : QColor(80, 220, 120))
 					     : (o->lastError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
-		m_table->setItem(i, 7, status);
+		m_table->setItem(r, 7, status);
 		auto *recItem = new QTableWidgetItem(OUTPUTS->recordingStatusText(o->id));
 		recItem->setForeground(o->recOutput ? QColor(255, 80, 80)
 						    : (o->recError.isEmpty() ? QColor(160, 160, 160) : QColor(255, 110, 110)));
-		m_table->setItem(i, 8, recItem);
+		m_table->setItem(r, 8, recItem);
 		if (o->id == sel)
-			m_table->selectRow(i);
+			m_table->selectRow(r);
 	}
+	m_reloading = false;
 }
 
 void OutputsDialog::editOutput(const QString &id)
@@ -3088,11 +3155,26 @@ void RecordSettingsDialog::fillTargets()
 	m_target->addItem("Tallyfox (choose the picture, sound, file and encoder below)", QString());
 	m_target->addItem("OBS's own recording (Program, with OBS's recording settings)",
 			  QString::fromLatin1(ExternalOutputManager::kRecordObs));
-	if (co && co->kind != "record") /* chosen through the API */
-		m_target->addItem(QStringLiteral("%1's own recording").arg(co->name), co->id);
-	m_target->setCurrentIndex(cur == ExternalOutputManager::kRecordObs ? 1
-				  : co && co->kind != "record"             ? 2
-									   : 0);
+	/* any external output or stream: its own recording (its picture and sound, as sent) */
+	int curIndex = cur == ExternalOutputManager::kRecordObs ? 1 : 0;
+	bool sep = false;
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		if (!o || o->kind == "record" || o->kind == "replay")
+			continue;
+		if (!sep) {
+			m_target->insertSeparator(m_target->count());
+			sep = true;
+		}
+		m_target->addItem(QStringLiteral("%1's own recording (%2)")
+					  .arg(o->name, ExternalOutputManager::isStreamKind(o->kind)
+								? QStringLiteral("stream")
+								: ExternalOutputManager::kindLabel(o->kind)),
+				  o->id);
+		if (co == o)
+			curIndex = m_target->count() - 1;
+	}
+	m_target->setCurrentIndex(curIndex);
 	m_target->blockSignals(false);
 	/* changing it while it records would leave that recording running unseen */
 	const bool busy = OUTPUTS->recordButtonActive();

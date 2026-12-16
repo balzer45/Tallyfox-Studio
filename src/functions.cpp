@@ -601,7 +601,7 @@ void FunctionRegistry::registerAll()
 	});
 	add("AddInput", I,
 	    "Add input. Value = '<obs source type>|<title>' e.g. ndi_source|Camera 1, or vMix style "
-	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>', 'Phone|<name>', 'Call|<guest>', 'Replay|<Program, Clean or input>|<title>', 'Scoreboard|<home>|<away>|<clock minutes>|<title>', 'Jingles|<folder or files>' "
+	    "'Video|<file>', 'Image|<file>', 'Audio|<file>', 'Photos|<folder>', 'List|<folder, file or title>', 'Title|<template>|<title>', 'Phone|<name>', 'Call|<guest>', 'Replay|<Program, Clean or input>|<title>', 'Scoreboard|<home>|<away>|<clock minutes>|<title>', 'Jingles|<folder or files>', 'Colour|<#RRGGBB or name>|<title>' "
 	    "or 'File|<file or folder>' (the kind is recognised from the file)",
 	    false, "type|title", [](const FunctionCall &c) {
 		    QStringList p = c.value.split('|');
@@ -713,7 +713,28 @@ void FunctionRegistry::registerAll()
 										    : r.skipped.first());
 			    return FunctionResult::success(r.keys.first());
 		    }
-		    QString key = ENGINE->createInput(p.value(0), p.value(1, p.value(0)));
+		    if (kind == "colour" || kind == "color") {
+			    /* vMix style Colour|<#RRGGBB or name>|<title> */
+			    const QString name = p.value(1).trimmed();
+			    const QColor col(name.isEmpty() ? QStringLiteral("black") : name);
+			    if (!col.isValid())
+				    return FunctionResult::fail("Unknown colour '" + name + "'");
+			    OBSDataAutoRelease st = obs_data_create();
+			    /* OBS keeps colours as 0xAABBGGRR */
+			    obs_data_set_int(st, "color",
+					     (long long)(0xFF000000u | (uint32_t(col.blue()) << 16) |
+							 (uint32_t(col.green()) << 8) | uint32_t(col.red())));
+			    const QString title = p.mid(2).join('|').trimmed();
+			    const QString key = ENGINE->createInput(
+				    "color_source_v3", title.isEmpty() ? "Colour " + col.name().toUpper() : title, st);
+			    return key.isEmpty() ? FunctionResult::fail("Could not create the colour")
+						 : FunctionResult::success(key);
+		    }
+		    const QByteArray type = p.value(0).trimmed().toUtf8();
+		    if (type.isEmpty() || !obs_source_get_display_name(type.constData()))
+			    return FunctionResult::fail("Unknown input type '" + p.value(0).trimmed() +
+							"': use an OBS source type or one of the kinds listed in the help");
+		    QString key = ENGINE->createInput(p.value(0).trimmed(), p.value(1, p.value(0)).trimmed());
 		    return key.isEmpty() ? FunctionResult::fail("Could not create input")
 					 : FunctionResult::success(key);
 	    });
@@ -2256,7 +2277,10 @@ void FunctionRegistry::registerAll()
 		add("ProductionClockInput", P,
 		    "Add a Production Clock input. Value = Full (time, show, target, segment) or Corner", false,
 		    "Full/Corner", [](const FunctionCall &c) {
-			    const bool corner = c.value.trimmed().compare("corner", Qt::CaseInsensitive) == 0;
+			    const QString v = c.value.trimmed();
+			    const bool corner = v.compare("corner", Qt::CaseInsensitive) == 0;
+			    if (!v.isEmpty() && !corner && v.compare("full", Qt::CaseInsensitive) != 0)
+				    return FunctionResult::fail("Value must be Full or Corner");
 			    const QString key = ProductionClock::createInput(corner ? "Production clock (corner)"
 										   : "Production clock");
 			    return key.isEmpty() ? FunctionResult::fail("Could not add the input") : FunctionResult::success();
@@ -2268,27 +2292,79 @@ void FunctionRegistry::registerAll()
 	 * its own "Failed to start streaming" box, so a Stream button pressed again meanwhile (or a
 	 * trigger firing repeatedly) stacked them up */
 	static qint64 s_streamStartAt = 0;
-	static auto startStream = []() -> FunctionResult {
+	/* Value: empty = the Stream button (every stream output ticked for it, and OBS's own stream
+	 * when ticked); "obs" = OBS's own stream only; a number / name = that stream output */
+	static auto startStream = [](const QString &value) -> FunctionResult {
 		const qint64 now = QDateTime::currentMSecsSinceEpoch();
-		if (obs_frontend_streaming_active())
+		const QString v = value.trimmed();
+		const bool obsToo = v.isEmpty() ? OUTPUTS->streamUsesObs() : v.compare("obs", Qt::CaseInsensitive) == 0;
+		if (!v.isEmpty() && !obsToo) {
+			ExternalOutput *o = OUTPUTS->resolve(v);
+			if (!o || !ExternalOutputManager::isStreamKind(o->kind))
+				return FunctionResult::fail("No stream output called \"" + v + "\"");
+			return OUTPUTS->start(o->id) ? FunctionResult::success() : FunctionResult::fail(o->lastError);
+		}
+		if (obsToo && !obs_frontend_streaming_active()) {
+			if (now - s_streamStartAt < 5000)
+				return FunctionResult::fail("The stream is already starting");
+			s_streamStartAt = now;
+		}
+		if (!v.isEmpty()) { /* obs */
+			if (!obs_frontend_streaming_active())
+				obs_frontend_streaming_start();
 			return FunctionResult::success();
-		if (now - s_streamStartAt < 5000)
-			return FunctionResult::fail("The stream is already starting");
-		s_streamStartAt = now;
-		obs_frontend_streaming_start();
+		}
+		QString err;
+		return OUTPUTS->startStreamButton(&err) ? FunctionResult::success() : FunctionResult::fail(err);
+	};
+	static auto stopStream = [](const QString &value) -> FunctionResult {
+		const QString v = value.trimmed();
+		if (v.isEmpty()) {
+			OUTPUTS->stopStreamButton();
+			return FunctionResult::success();
+		}
+		if (v.compare("obs", Qt::CaseInsensitive) == 0) {
+			obs_frontend_streaming_stop();
+			return FunctionResult::success();
+		}
+		ExternalOutput *o = OUTPUTS->resolve(v);
+		if (!o || !ExternalOutputManager::isStreamKind(o->kind))
+			return FunctionResult::fail("No stream output called \"" + v + "\"");
+		OUTPUTS->stop(o->id);
 		return FunctionResult::success();
 	};
-	add("StartStreaming", X, "Start streaming", false, "", [](const FunctionCall &) { return startStream(); });
-	add("StopStreaming", X, "Stop streaming", false, "", [](const FunctionCall &) {
-		obs_frontend_streaming_stop();
-		return FunctionResult::success();
-	});
-	add("StartStopStreaming", X, "Toggle streaming", false, "", [](const FunctionCall &) {
-		if (!obs_frontend_streaming_active())
-			return startStream();
-		obs_frontend_streaming_stop();
-		return FunctionResult::success();
-	});
+	add("StartStreaming", X,
+	    "Start streaming: the Stream button's streams. Value (optional) = a stream output's number or name, "
+	    "or OBS for OBS's own stream only",
+	    false, "stream #/name/OBS", [](const FunctionCall &c) { return startStream(c.value); });
+	add("StopStreaming", X, "Stop streaming (every stream), or only the one named in Value (or OBS)", false,
+	    "stream #/name/OBS", [](const FunctionCall &c) { return stopStream(c.value); });
+	add("SetStreamIncludesObs", X,
+	    "Whether the Stream button also starts OBS's own stream (OBS Settings → Stream). Value = On or Off", false,
+	    "On/Off", [](const FunctionCall &c) {
+		    const QString v = c.value.trimmed().toLower();
+		    if (v == "on" || v == "true" || v == "1" || v == "yes")
+			    OUTPUTS->setStreamUsesObs(true);
+		    else if (v == "off" || v == "false" || v == "0" || v == "no")
+			    OUTPUTS->setStreamUsesObs(false);
+		    else
+			    return FunctionResult::fail("Value must be On or Off");
+		    return FunctionResult::success();
+	    });
+	add("StartStopStreaming", X, "Toggle streaming (the Stream button), or the one named in Value", false,
+	    "stream #/name/OBS", [](const FunctionCall &c) {
+		    const QString v = c.value.trimmed();
+		    bool on;
+		    if (v.isEmpty())
+			    on = OUTPUTS->streamButtonActive();
+		    else if (v.compare("obs", Qt::CaseInsensitive) == 0)
+			    on = obs_frontend_streaming_active();
+		    else {
+			    ExternalOutput *o = OUTPUTS->resolve(v);
+			    on = o && OUTPUTS->isActive(o->id);
+		    }
+		    return on ? stopStream(v) : startStream(v);
+	    });
 	add("StartRecording", X, "Start the Record button's recording (the output chosen in its settings)", false, "",
 	    [](const FunctionCall &) {
 		    QString err;
@@ -2352,7 +2428,7 @@ void FunctionRegistry::registerAll()
 		obs_frontend_recording_pause(!obs_frontend_recording_paused());
 		return FunctionResult::success();
 	});
-	add("StartExternal", X, "Start all external (SDI/NDI) outputs, or the one named in Value", false,
+	add("StartExternal", X, "Start all external (SDI / HDMI / NDI) outputs, or the one named in Value", false,
 	    "output #/name", [](const FunctionCall &c) {
 		    if (c.value.isEmpty()) {
 			    OUTPUTS->startAll();

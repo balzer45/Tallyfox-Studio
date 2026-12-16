@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - title designs (GT-style titles): the document model and
+ * Tallyfox Studio - title designs (Title Studio): the document model and
  * how each element is drawn. Shared by the title source and its editor.
  */
 #pragma once
@@ -17,6 +17,7 @@ struct TitleElement {
 	QString name;        /* field name ("Headline"); API uses Name or Name.Text / Name.Source */
 	QRectF rect;         /* pixels on the title canvas */
 	bool visible = true;
+	bool locked = false; /* Title Studio: not picked or moved on the canvas */
 	double opacity = 1.0;
 
 	/* text, clock, countdown */

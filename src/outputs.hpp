@@ -177,9 +177,27 @@ public:
 	/* the input whose audio an output carries alone, or "" for a bus */
 	static QString audioInputKey(const ExternalOutput *o);
 	static QString audioLabel(const ExternalOutput *o); /* "Bus A", "Input 3: Mic" ... */
-	void startAll();
-	void stopAll();
-	bool anyActive();
+	/* External (SDI / HDMI / display / NDI) and the Stream button's internet outputs
+	 * (RTMP / SRT / RIST / custom FFmpeg URL) are two groups: the External button, its
+	 * dialog and StartExternal… handle the first, the Stream button the second */
+	enum class Group { External, Stream, All };
+	static bool isStreamKind(const QString &kind) { return kind == "stream" || kind == "ffmpeg"; }
+	static bool inGroup(const ExternalOutput *o, Group g);
+	void startAll(Group g = Group::External);
+	void stopAll(Group g = Group::External);
+	bool anyActive(Group g = Group::External);
+
+	/* The Stream button: starts every stream output ticked "Start with the Stream button"
+	 * and (when ticked) OBS's own stream (OBS Settings → Stream); stops them all. */
+	bool streamButtonActive();
+	bool startStreamButton(QString *error = nullptr);
+	void stopStreamButton();
+	static bool withStreamButton(const ExternalOutput *o);
+	void setWithStreamButton(const QString &id, bool on);
+	bool streamUsesObs() const { return m_streamUsesObs; }
+	void setStreamUsesObs(bool on);
+	/* call when OBS's own stream starts or stops: emits streamingChanged on a change */
+	void checkStreaming();
 
 	/* call when preview changes / inputs removed */
 	void refreshFeeds();
@@ -232,12 +250,15 @@ public:
 	static QString replayFolder();
 
 signals:
+	void streamingChanged(bool on); /* the Stream button went live / stopped */
 	void replaySaved(const QString &id, const QString &path);
 	void outputsChanged();
 	void outputStateChanged(const QString &id);
 
 private:
 	QString m_recordTarget;
+	bool m_streamUsesObs = true;
+	bool m_streamWasActive = false;
 	void syncIsoRecorder(ExternalOutput *o); /* name and settings from the input and iso_settings */
 	void migrateRecorders();
 	ExternalOutputManager();

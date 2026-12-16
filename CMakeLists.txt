@@ -147,8 +147,8 @@ target_sources(
     src/title-doc.hpp
     src/title-source.cpp
     src/title-source.hpp
-    src/ui/title-editor.cpp
-    src/ui/title-editor.hpp
+    src/ui/title-studio.cpp
+    src/ui/title-studio.hpp
     src/input-delay.hpp
     src/program-source.hpp
     src/whip-sender.hpp

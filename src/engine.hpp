@@ -67,6 +67,7 @@ struct Input {
 	InputLayer layers[kMaxLayers];
 	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
 	bool overlayAudio = false;  /* heard when on an overlay channel (layers of Program are always heard) */
+	bool hideInMixer = false;   /* no strip in the audio mixer (still heard when live) */
 	uint32_t audioBuses = 1u;   /* bit 0 = Master, bit 1..5 = buses A..E */
 	double sendPct[6] = {100, 100, 100, 100, 100, 100}; /* level to each bus, fader scale */
 	std::unique_ptr<BusSends> sends; /* per-bus levels (bus-sends.hpp); null: direct routing */
@@ -266,7 +267,9 @@ public:
 	/* before a take: video files that restart when they go live are put back on frame one.
 	 * A clip rolled or scrubbed in Preview needs a moment to re-cue: then the take is run
 	 * again by `retake` ~60 ms later and this returns true (the caller stops there). */
-	bool cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake = {});
+	/* lane: kProgramLane for Program, else the overlay channel. One take per lane can wait. */
+	static constexpr int kProgramLane = -1;
+	bool cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake = {}, int lane = kProgramLane);
 	void mediaStop(const QString &key);
 	void mediaSetLoop(const QString &key, bool loop);
 	void mediaSeek(const QString &key, int64_t ms);
@@ -280,6 +283,7 @@ public:
 	 * an overlay, or a layer of either) */
 	bool isAudible(const QString &key) const;
 	void setOverlayAudio(const QString &key, bool on);
+	void setHideInMixer(const QString &key, bool hide);
 
 	/* sources used by external outputs & multiview */
 	obs_source_t *masterSource() const { return obs_scene_get_source(m_master); }
@@ -317,6 +321,7 @@ signals:
 	void inputUpdated(const QString &key);
 	void busLevelsChanged();
 	void tallyChanged();
+	void mixerHiddenChanged();
 	void audioToolsChanged(); /* an input's EQ/compressor/gate... turned on or off */
 	void duckingChanged();    /* ducking turned on/off, or the music went down / came back */
 	void transitionStarted(const QString &newProgram, const QString &oldProgram);
@@ -365,8 +370,11 @@ private:
 	void applyAudioRouting(Input *in);
 	void refreshLayerSends(Input *host);
 	void setSendItemsVisible(obs_scene_t *scene, Input *in, bool visible);
-	bool m_cueRetake = false;  /* running a take that already waited for its clips */
-	bool m_cuePending = false; /* a take is waiting for its clips: further takes are ignored */
+	bool m_cueRetake = false; /* running a take that already waited for its clips */
+	/* per lane, the take waiting for its clips: a newer take on the lane replaces it (or, if it
+	 * need not wait, cancels it), so the last command wins */
+	QHash<int, QPair<quint64, std::function<void()>>> m_pendingTakes;
+	quint64 m_takeSerial = 0;
 
 	OBSScene m_master;    /* public "Tallyfox Program" scene */
 	OBSScene m_clean;     /* program without overlays */

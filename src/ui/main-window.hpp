@@ -149,10 +149,15 @@ public:
 	void refresh();
 	void tick();
 
+signals:
+	void settingsRequested(const QString &key, int page = 0);
+
 protected:
 	bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
+	void refreshMute(); /* speaker: green while heard, red and crossed out when muted */
+	int m_muteState = -1;
 	QString m_key;
 	OBSWeakSource m_builtFor;
 	QLabel *m_name;
@@ -225,6 +230,7 @@ public:
 public slots:
 	void showAddInput();
 	void showInputSettings(const QString &key, int page = 0);
+	void showStreams();
 	void showOutputs();
 	void editOverlayPosition(int ch);
 	void showTriggers();
@@ -240,6 +246,7 @@ public slots:
 
 protected:
 	void closeEvent(QCloseEvent *) override;
+	void showEvent(QShowEvent *) override;
 	void dragEnterEvent(class QDragEnterEvent *) override;
 	void dragMoveEvent(class QDragMoveEvent *) override;
 	void dragLeaveEvent(class QDragLeaveEvent *) override;
@@ -296,7 +303,18 @@ private:
 	QPushButton *m_busHp[kAudioBuses] = {}; /* headphones: listen to Master / bus */
 	QSlider *m_busFader[kAudioBuses] = {};  /* Master / bus faders */
 	QPushButton *m_busMute[kAudioBuses] = {};
+	int m_busMuteState[kAudioBuses] = {-1, -1, -1, -1, -1, -1};
 	void refreshBusLevels();
+	/* the mixer: a header (hidden inputs, pop out), Master and the buses fixed on the left,
+	 * the input strips scrolling beside them; it can be popped out into its own window */
+	QWidget *m_mixerPane = nullptr;
+	class QSplitter *m_mixerSplit = nullptr;
+	QWidget *m_mixerWindow = nullptr;
+	QToolButton *m_mixerPopBtn = nullptr;
+	QPushButton *m_hiddenBtn = nullptr;
+	bool m_showHiddenStrips = false;
+	void setMixerPoppedOut(bool out);
+	void refreshHiddenChip();
 	/* bus columns show only for buses in use; strips share the mixer's width */
 	void refreshBusColumns();
 	void layoutMixerStrips();

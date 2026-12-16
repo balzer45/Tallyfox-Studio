@@ -597,7 +597,7 @@ static QList<QPair<QString, QString>> statusFields()
 	f << qMakePair(QStringLiteral("transitioning"), QString(e->isTransitioning() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("rec"), QString(OUTPUTS->recordButtonActive() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("rectime"), QString::number(s_recStartMs ? (QDateTime::currentMSecsSinceEpoch() - s_recStartMs) / 1000 : 0));
-	f << qMakePair(QStringLiteral("stream"), QString(obs_frontend_streaming_active() ? "ON" : "OFF"));
+	f << qMakePair(QStringLiteral("stream"), QString(OUTPUTS->streamButtonActive() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("vcam"), QString(obs_frontend_virtualcam_active() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("multicorder"), QString(OUTPUTS->multiCorderActive() ? "ON" : "OFF"));
 	f << qMakePair(QStringLiteral("external"), QString(OUTPUTS->anyActive() ? "ON" : "OFF"));

@@ -186,6 +186,8 @@ void TriggerManager::updateAirState(bool silent)
 TriggerManager::TriggerManager()
 {
 	connectEngine();
+	connect(OUTPUTS, &ExternalOutputManager::streamingChanged, this,
+		[this](bool on) { dispatch(on ? "StreamingStarted" : "StreamingStopped", QString()); });
 	m_clock.setInterval(250);
 	connect(&m_clock, &QTimer::timeout, this, [this]() {
 		QTime now = QTime::currentTime();
@@ -266,10 +268,8 @@ void TriggerManager::onFrontendEvent(int event)
 {
 	switch ((obs_frontend_event)event) {
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
-		dispatch("StreamingStarted", QString());
-		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
-		dispatch("StreamingStopped", QString());
+		OUTPUTS->checkStreaming(); /* StreamingStarted / Stopped follow the Stream button */
 		break;
 	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
 		dispatch("RecordingStarted", QString());
@@ -505,9 +505,9 @@ bool TriggerManager::conditionsMet(const Trigger &t) const
 		else if (c.type == "InputNotOnAir")
 			ok = airState(key) == 0;
 		else if (c.type == "Streaming")
-			ok = obs_frontend_streaming_active();
+			ok = OUTPUTS->streamButtonActive();
 		else if (c.type == "NotStreaming")
-			ok = !obs_frontend_streaming_active();
+			ok = !OUTPUTS->streamButtonActive();
 		else if (c.type == "Recording")
 			ok = OUTPUTS->recordButtonActive();
 		else if (c.type == "NotRecording")

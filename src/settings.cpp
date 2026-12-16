@@ -26,6 +26,8 @@ void OpenMixSettings::load()
 	hideObsWindow = obs_data_get_bool(d, "hide_obs_window");
 	windowGeometry = QByteArray::fromBase64(obs_data_get_string(d, "geometry"));
 	mainSplitter = QByteArray::fromBase64(obs_data_get_string(d, "main_splitter"));
+	mixerPoppedOut = obs_data_get_bool(d, "mixer_popped_out");
+	mixerWindowGeometry = QByteArray::fromBase64(obs_data_get_string(d, "mixer_window_geometry"));
 	switcherHidden = QString::fromUtf8(obs_data_get_string(d, "switcher_hidden"));
 	obs_data_set_default_int(d, "thumbnail_fps", 20);
 	obs_data_set_default_bool(d, "pause_hidden_previews", true);
@@ -96,6 +98,8 @@ void OpenMixSettings::save() const
 	obs_data_set_bool(d, "hide_obs_window", hideObsWindow);
 	obs_data_set_string(d, "geometry", windowGeometry.toBase64().constData());
 	obs_data_set_string(d, "main_splitter", mainSplitter.toBase64().constData());
+	obs_data_set_bool(d, "mixer_popped_out", mixerPoppedOut);
+	obs_data_set_string(d, "mixer_window_geometry", mixerWindowGeometry.toBase64().constData());
 	obs_data_set_string(d, "switcher_hidden", switcherHidden.toUtf8().constData());
 	obs_data_set_int(d, "thumbnail_fps", thumbnailFps);
 	obs_data_set_bool(d, "pause_hidden_previews", pauseHiddenPreviews);

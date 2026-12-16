@@ -3,6 +3,23 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.34.0
+
+### Added
+- **The Stream button handles internet streams.** RTMP, SRT, RIST, WHIP and custom FFmpeg URL streams now live under the Stream button (right-click it → Streams…), apart from the External button, which keeps SDI, HDMI, display and NDI outputs. In the Streams window, the "Stream button" column picks which streams it starts, and a checkbox decides whether OBS's own stream starts with them. StartStreaming / StopStreaming, the StreamingStarted / StreamingStopped triggers and the production clock's show timer follow the button. New function `SetStreamIncludesObs`. Record, MultiCorder and ISO recording are unchanged and can record any of them.
+- **Title Studio** replaces the title designer. It has a zoomable canvas with snapping guides, multi-select, resize handles (Shift keeps the shape), double-click to type in place, a layers panel (drag to reorder, show/hide, lock), align and distribute, undo/redo, copy and duplicate, and a template gallery with previews (replace the title, or add to it). Play In / Out previews the animations. Open / Save `.tftitle` files. An ON AIR strip shows while the title is live, and a note shows when a data source fills a field. Open it from an input's right-click menu (Edit in Title Studio…).
+- **Mixer redesign**: speaker icons replace the "M" mute buttons (green while you hear the input, crossed out while muted). AFV turns yellow when on. Every input fader is the same height, Master and the buses stay put while the inputs scroll, and the mixer can pop out into its own window (⧉ Pop out / ⧈ Dock, remembered between sessions). Hide an input from the mixer in its settings or with a right-click on its strip; the "N hidden" chip brings hidden strips back for a look.
+- `AddInput Value=Colour|<#RRGGBB or name>|<title>` (vMix style) adds a colour input.
+
+### Fixed
+- An SRT stream set to "caller" whose address contains `mode=listener` waited forever for a receiver. Stopping it then froze the app. The address's mode now counts, and listeners wait in short rounds as intended.
+- SRT listeners on OBS 30 and 31 now wait in 5-second rounds (1 second on OBS 32+). OBS before 32 leaves a little memory behind each time an SRT stream starts, so a listener that waited all day slowly filled it.
+- A take that waits a moment to cue a clip from its first frame no longer overrides a cut made in that moment: the last command wins.
+- Quitting OBS with a Monitor wall open could hang on Linux.
+- `ProductionClockInput` with a value other than Full or Corner is refused (it used to add an input on every call).
+- `AddInput` with an unknown source type is refused with a clear message instead of adding an empty input.
+- Title Studio closes when its input is removed.
+
 ## 0.33.0
 
 ### Added

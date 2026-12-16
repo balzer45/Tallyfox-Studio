@@ -2,6 +2,8 @@
  * Tallyfox Studio - dialogs
  */
 #pragma once
+
+#include "../outputs.hpp"
 #include <QPointer>
 
 #include <QDialog>
@@ -181,13 +183,18 @@ private:
 class OutputsDialog : public QDialog {
 	Q_OBJECT
 public:
-	explicit OutputsDialog(QWidget *parent = nullptr);
+	/* External: SDI / HDMI / screens / NDI (the External button); Stream: the internet
+	 * streams (the Stream button) */
+	explicit OutputsDialog(ExternalOutputManager::Group group, QWidget *parent = nullptr);
 
 private:
 	void reload();
 	void editOutput(const QString &id);
 	QString selectedId() const;
+	ExternalOutputManager::Group m_group;
 	QTableWidget *m_table;
+	QLabel *m_obsStatus = nullptr;
+	bool m_reloading = false;
 };
 
 /* video + audio encoder settings (used for streams, recorders and each output's own recording) */

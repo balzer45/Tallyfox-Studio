@@ -34,8 +34,14 @@
 
 static ExternalOutputManager *g_outputs = nullptr;
 
-/* how long one wait of an SRT listener for its receiver lasts (microseconds) */
-static constexpr qint64 kSrtListenRoundUs = 1000000;
+/* how long one wait of an SRT listener for its receiver lasts (ms). Before OBS 32 each start of
+ * an SRT output leaves a finished thread behind (OBS never joins it), so wait longer there; from
+ * 32 on, stopping a waiting listener waits for its round to end, so keep the rounds short. */
+static qint64 srtListenRoundMs()
+{
+	static const qint64 ms = obs_get_version() >= MAKE_SEMANTIC_VERSION(32, 0, 0) ? 1000 : 5000;
+	return ms;
+}
 /* a wait that ends sooner than this failed for another reason (bad address, port in use) */
 static constexpr qint64 kSrtMinRoundMs = 700;
 
@@ -61,6 +67,8 @@ ExternalOutputManager::ExternalOutputManager()
 {
 	/* keep "preview" / per-input outputs pointed at the right thing */
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ExternalOutputManager::refreshFeeds);
+	/* the Stream button's state (triggers, show timer) follows its stream outputs too */
+	connect(this, &ExternalOutputManager::outputStateChanged, this, &ExternalOutputManager::checkStreaming);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &ExternalOutputManager::refreshFeeds);
 	connect(ENGINE, &OpenMixEngine::transitionSettingsChanged, this, &ExternalOutputManager::refreshFeeds);
 	/* outputs carrying one input's audio, following its fader: open when it is heard */
@@ -671,6 +679,24 @@ static obs_data_t *buildVideoEncoderSettings(const char *id, obs_data_t *s)
 	return d;
 }
 
+/* caller, listener or rendezvous. A "mode=" typed into the address wins over the dropdown:
+ * it is what OBS would act on. */
+static QString srtModeOf(obs_data_t *s)
+{
+	const QString server = QString::fromUtf8(obs_data_get_string(s, "server"));
+	if (int q = int(server.indexOf('?')); q >= 0) {
+		for (const QString &kv : server.mid(q + 1).split('&', Qt::SkipEmptyParts)) {
+			if (kv.section('=', 0, 0).trimmed().compare("mode", Qt::CaseInsensitive) != 0)
+				continue;
+			const QString v = kv.section('=', 1).trimmed().toLower();
+			if (v == "listener" || v == "caller" || v == "rendezvous")
+				return v;
+		}
+	}
+	const QString mode = QString::fromUtf8(obs_data_get_string(s, "srt_mode")).toLower();
+	return mode == "listener" || mode == "rendezvous" ? mode : QStringLiteral("caller");
+}
+
 QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
 {
 	QString proto = QString::fromUtf8(obs_data_get_string(s, "protocol")).toLower();
@@ -700,14 +726,25 @@ QString ExternalOutputManager::composeStreamUrl(obs_data_t *s, QString *keyOut)
 		return server;
 
 	QStringList params;
-	QString mode = QString::fromUtf8(obs_data_get_string(s, "srt_mode"));
-	if (!mode.isEmpty() && mode != "caller")
+	const QString mode = srtModeOf(s);
+	/* options typed into the address: the mode is ours to set (below), and a listener's own
+	 * listen_timeout would undo the short rounds */
+	if (int q = int(server.indexOf('?')); q >= 0) {
+		QStringList kept;
+		for (const QString &kv : server.mid(q + 1).split('&', Qt::SkipEmptyParts)) {
+			const QString k = kv.section('=', 0, 0).trimmed().toLower();
+			if (k != "mode" && !(mode == "listener" && k == "listen_timeout"))
+				kept << kv;
+		}
+		server = server.left(q) + (kept.isEmpty() ? QString() : "?" + kept.join('&'));
+	}
+	if (mode != "caller")
 		params << "mode=" + mode;
 	/* OBS's SRT listener cannot be interrupted while it waits for a receiver: stopping or
 	 * removing it then blocks OBS until someone connects. Wait in short rounds instead
 	 * (microseconds); the output re-arms itself after each one (see outputStopped). */
 	if (mode == "listener")
-		params << QStringLiteral("listen_timeout=%1").arg(kSrtListenRoundUs);
+		params << QStringLiteral("listen_timeout=%1").arg(srtListenRoundMs() * 1000); /* microseconds */
 	int64_t latency = obs_data_get_int(s, "srt_latency_ms");
 	if (latency > 0)
 		params << QStringLiteral("latency=%1").arg(latency * 1000); /* libsrt via FFmpeg: microseconds */
@@ -753,7 +790,7 @@ bool ExternalOutputManager::isSrtListener(const ExternalOutput *o)
 {
 	return o && o->kind == "stream" &&
 	       QString::fromUtf8(obs_data_get_string(o->settings, "protocol")).toLower() == "srt" &&
-	       QString::fromUtf8(obs_data_get_string(o->settings, "srt_mode")) == "listener";
+	       srtModeOf(o->settings) == "listener";
 }
 
 /* ------------------------------------------------------------------ */
@@ -2466,10 +2503,19 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 	std::vector<OBSEncoder> enc = o->audioEncoders;
 	if (o->videoEncoder)
 		enc.push_back(o->videoEncoder);
-	if (o->output && isSrtListener(o))
-		o->srtPortFreeAtMs = QDateTime::currentMSecsSinceEpoch() + 1500;
+	qint64 listenerBusyUntil = 0;
+	if (o->output && isSrtListener(o)) {
+		/* OBS keeps the port, and the output's thread, until the current wait has run out */
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		listenerBusyUntil = o->srtRoundStartMs + srtListenRoundMs() + 500;
+		o->srtPortFreeAtMs = std::max(now + 1500, listenerBusyUntil);
+	}
+	const bool hadOutput = o->output != nullptr;
 	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap),
 	       o->kind == "record" ? o->recPath : QString());
+	/* letting go of it any sooner would wait for that thread on this one */
+	if (hadOutput && listenerBusyUntil && !m_retiring.empty())
+		m_retiring.back().notBefore = std::max(m_retiring.back().notBefore, listenerBusyUntil);
 	o->audioTap.reset();
 	o->mixMinusOf = QString();
 	o->output = nullptr;
@@ -2683,32 +2729,122 @@ bool ExternalOutputManager::isReconnecting(const QString &id)
 }
 
 /* the External button: the external outputs, not the recorders (Record, MultiCorder) */
-void ExternalOutputManager::startAll()
+bool ExternalOutputManager::inGroup(const ExternalOutput *o, Group g)
+{
+	if (!o || o->kind == "record")
+		return false;
+	if (o->kind == "replay") /* instant replay buffers belong to their Replay inputs */
+		return g == Group::All;
+	switch (g) {
+	case Group::External: return !isStreamKind(o->kind);
+	case Group::Stream: return isStreamKind(o->kind);
+	default: return true;
+	}
+}
+
+void ExternalOutputManager::startAll(Group g)
 {
 	QStringList ids;
 	for (auto &o : m_outputs)
-		if (o->kind != "record")
+		if (inGroup(o.get(), g))
 			ids << o->id;
 	for (const QString &id : ids)
 		start(id);
 }
 
-void ExternalOutputManager::stopAll()
+void ExternalOutputManager::stopAll(Group g)
 {
 	QStringList ids;
 	for (auto &o : m_outputs)
-		if (o->kind != "record")
+		if (inGroup(o.get(), g))
 			ids << o->id;
 	for (const QString &id : ids)
 		stop(id);
 }
 
-bool ExternalOutputManager::anyActive()
+bool ExternalOutputManager::anyActive(Group g)
 {
 	for (auto &o : m_outputs)
-		if (o->kind != "record" && isActive(o->id))
+		if (inGroup(o.get(), g) && isActive(o->id))
 			return true;
 	return false;
+}
+
+bool ExternalOutputManager::withStreamButton(const ExternalOutput *o)
+{
+	if (!o || !isStreamKind(o->kind))
+		return false;
+	return !obs_data_has_user_value(o->settings, "stream_button") || obs_data_get_bool(o->settings, "stream_button");
+}
+
+void ExternalOutputManager::setWithStreamButton(const QString &id, bool on)
+{
+	if (ExternalOutput *o = byId(id)) {
+		obs_data_set_bool(o->settings, "stream_button", on);
+		emit outputsChanged();
+	}
+}
+
+void ExternalOutputManager::setStreamUsesObs(bool on)
+{
+	m_streamUsesObs = on;
+	emit outputsChanged();
+}
+
+bool ExternalOutputManager::streamButtonActive()
+{
+	return obs_frontend_streaming_active() || anyActive(Group::Stream);
+}
+
+bool ExternalOutputManager::startStreamButton(QString *error)
+{
+	bool any = false, ok = true;
+	QStringList errors;
+	if (m_streamUsesObs) {
+		any = true;
+		if (!obs_frontend_streaming_active())
+			obs_frontend_streaming_start();
+	}
+	QStringList ids;
+	for (auto &o : m_outputs)
+		if (inGroup(o.get(), Group::Stream) && withStreamButton(o.get()))
+			ids << o->id;
+	for (const QString &id : ids) {
+		any = true;
+		if (isActive(id))
+			continue;
+		if (!start(id)) {
+			ok = false;
+			if (ExternalOutput *o = byId(id))
+				errors << o->name + ": " + o->lastError;
+		}
+	}
+	if (!any) {
+		ok = false;
+		errors << QStringLiteral("Nothing to stream: add a stream (right-click the Stream button) or tick "
+					 "OBS's own stream");
+	}
+	if (error)
+		*error = errors.join('\n');
+	checkStreaming();
+	return ok;
+}
+
+void ExternalOutputManager::stopStreamButton()
+{
+	if (obs_frontend_streaming_active())
+		obs_frontend_streaming_stop();
+	stopAll(Group::Stream);
+	checkStreaming();
+}
+
+void ExternalOutputManager::checkStreaming()
+{
+	const bool on = streamButtonActive();
+	if (on == m_streamWasActive)
+		return;
+	m_streamWasActive = on;
+	emit streamingChanged(on);
 }
 
 void ExternalOutputManager::applySettings(const QString &id)
@@ -2762,6 +2898,7 @@ void ExternalOutputManager::save(obs_data_t *data) const
 	}
 	obs_data_set_array(data, "external_outputs", arr);
 	obs_data_set_string(data, "record_button_output", m_recordTarget.toUtf8().constData());
+	obs_data_set_bool(data, "stream_uses_obs", m_streamUsesObs);
 }
 
 void ExternalOutputManager::load(obs_data_t *data)
@@ -2787,6 +2924,7 @@ void ExternalOutputManager::load(obs_data_t *data)
 		m_outputs.push_back(std::move(o));
 	}
 	m_recordTarget = QString::fromUtf8(obs_data_get_string(data, "record_button_output"));
+	m_streamUsesObs = !obs_data_has_user_value(data, "stream_uses_obs") || obs_data_get_bool(data, "stream_uses_obs");
 	migrateRecorders();
 	emit outputsChanged();
 	for (auto &o : m_outputs)

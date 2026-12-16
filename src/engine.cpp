@@ -466,6 +466,7 @@ void OpenMixEngine::shutdown()
 	if (!m_initialized)
 		return;
 	m_initialized = false;
+	m_pendingTakes.clear();
 	InputProps::clear(); /* holds OBS data */
 
 	for (int b = 0; b < kAudioBuses; b++)
@@ -699,10 +700,8 @@ static void collectMedia(obs_source_t *src, std::vector<obs_source_t *> &out, in
  * showed whatever the clip had on screen before: where it was rolling in Preview, or an old frame.
  * Put frame one up first. OBS keeps that frame decoded while the clip is stopped; a clip that is
  * rolling (or was scrubbed) is stopped so OBS decodes frame one again, and the take waits for it. */
-bool OpenMixEngine::cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake)
+bool OpenMixEngine::cueMediaForTake(obs_source_t *dest, const std::function<void()> &retake, int lane)
 {
-	if (m_cuePending && retake)
-		return true; /* the take already waiting will happen; don't stack another */
 	std::vector<obs_source_t *> media;
 	collectMedia(dest, media, 0);
 	bool wait = false;
@@ -725,16 +724,26 @@ bool OpenMixEngine::cueMediaForTake(obs_source_t *dest, const std::function<void
 		if (obs_data_get_bool(s, "clear_on_media_end") || obs_data_get_bool(s, "looping"))
 			obs_source_show_preloaded_video(src); /* frame one */
 	}
-	if (!wait)
-		return false;
-	m_cuePending = true;
-	QTimer::singleShot(60, this, [this, retake]() {
-		m_cuePending = false;
-		m_cueRetake = true;
-		retake();
-		m_cueRetake = false;
-	});
-	return true;
+	if (!m_cueRetake) {
+		if (!wait) {
+			m_pendingTakes.remove(lane); /* this take happens now: an older waiting one is void */
+			return false;
+		}
+		const quint64 serial = ++m_takeSerial;
+		m_pendingTakes.insert(lane, qMakePair(serial, retake)); /* replaces an older waiting take */
+		QTimer::singleShot(60, this, [this, lane, serial]() {
+			auto it = m_pendingTakes.find(lane);
+			if (it == m_pendingTakes.end() || it->first != serial)
+				return; /* replaced or cancelled by a later take */
+			const std::function<void()> take = it->second;
+			m_pendingTakes.erase(it);
+			m_cueRetake = true;
+			take();
+			m_cueRetake = false;
+		});
+		return true;
+	}
+	return false;
 }
 
 void OpenMixEngine::attachInputRuntime(Input *in)
@@ -814,6 +823,12 @@ QString OpenMixEngine::createInput(const QString &typeId, const QString &title, 
 {
 	QByteArray id = typeId.toUtf8();
 	QByteArray name = title.toUtf8();
+	/* an unknown type would make a placeholder source that shows nothing (OBS keeps those only
+	 * for projects saved with a plugin that is missing now) */
+	if (id.isEmpty() || !obs_source_get_display_name(id.constData())) {
+		blog(LOG_WARNING, "[tallyfox] No source type '%s'", id.constData());
+		return QString();
+	}
 	OBSSourceAutoRelease src = obs_source_create_private(id.constData(), name.constData(), settings);
 	if (!src)
 		return QString();
@@ -1004,6 +1019,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	dup->loop = in->loop;
 	dup->audioAlwaysOn = in->audioAlwaysOn;
 	dup->overlayAudio = in->overlayAudio;
+	dup->hideInMixer = in->hideInMixer;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
 	/* the copied filters include the ducking filter: this takes it over (or off) */
@@ -1523,7 +1539,7 @@ void OpenMixEngine::overlayIn(int ch, const QString &key)
 	if (!in)
 		return;
 	if (m_overlays[ch].inputKey != key &&
-	    cueMediaForTake(in->sceneSource(), [this, ch, key]() { overlayIn(ch, key); }))
+	    cueMediaForTake(in->sceneSource(), [this, ch, key]() { overlayIn(ch, key); }, ch))
 		return;
 	/* an input can only live on one overlay channel at a time */
 	for (int other = 0; other < m_overlayCount; other++) {
@@ -1554,6 +1570,7 @@ void OpenMixEngine::overlayOut(int ch)
 {
 	if (ch < 0 || ch >= kMaxOverlayChannels)
 		return;
+	m_pendingTakes.remove(ch); /* an In still waiting for its clip: out wins */
 	OverlayChannel &o = m_overlays[ch];
 	if (o.inputKey.isEmpty())
 		return;
@@ -1783,6 +1800,16 @@ void OpenMixEngine::setAudioBus(const QString &key, int bus, bool on)
 	if (!in || bus < 0 || bus >= kAudioBuses)
 		return;
 	setAudioBuses(key, on ? (in->audioBuses | (1u << bus)) : (in->audioBuses & ~(1u << bus)));
+}
+
+void OpenMixEngine::setHideInMixer(const QString &key, bool hide)
+{
+	Input *in = inputByKey(key);
+	if (!in || in->hideInMixer == hide)
+		return;
+	in->hideInMixer = hide;
+	emit inputUpdated(key); /* saved with the project */
+	emit mixerHiddenChanged();
 }
 
 void OpenMixEngine::setOverlayAudio(const QString &key, bool on)
@@ -2350,6 +2377,8 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_string(o, "title", in->title.toUtf8().constData());
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
 		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
+		if (in->hideInMixer)
+			obs_data_set_bool(o, "hide_in_mixer", true);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "duck_role", (int)in->duckRole);
 		obs_data_set_double(o, "trim_db", in->trimDb);
@@ -2478,6 +2507,7 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 		added << key;
 		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
 		in->overlayAudio = obs_data_get_bool(o, "overlay_audio");
+		in->hideInMixer = obs_data_get_bool(o, "hide_in_mixer");
 		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
 					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
 					 : 1u;

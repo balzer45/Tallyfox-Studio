@@ -272,7 +272,7 @@ ProductionClockWindow::ProductionClockWindow(QWidget *parent) : QWidget(parent, 
 	m_onTop = new QCheckBox("Always on top", m_controls);
 	auto *addInput = new QPushButton("Add as Input ▾", m_controls);
 	addInput->setToolTip("A Production Clock input: put it on any output, overlay, multiview or NDI, and "
-			     "restyle it in the title designer");
+			     "restyle it in Title Studio");
 	h3->addWidget(m_clock24);
 	h3->addWidget(m_onTop);
 	h3->addStretch(1);

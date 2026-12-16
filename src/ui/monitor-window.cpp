@@ -698,6 +698,8 @@ QStringList MonitorWindow::currentFeeds() const
 
 void MonitorWindow::rebuild()
 {
+	if (MONITORS->suspended())
+		return;
 	QStringList feeds = currentFeeds();
 	int rows = 1, cols = 1;
 	QList<Cell> cells = cellsFor(m_layout, (int)feeds.size(), &rows, &cols);
@@ -1088,12 +1090,14 @@ void MonitorManager::save()
 
 void MonitorManager::restore()
 {
+	m_suspended = false;
 	if (!ENGINE->isInitialized())
 		return;
 	OBSDataAutoRelease root = obs_data_create_from_json_file_safe(monitorConfigPath().toUtf8().constData(), "bak");
 	connect(AUDIOMON, &AudioMonitor::changed, this, &MonitorManager::scheduleSave, Qt::UniqueConnection);
 	if (!root) {
 		m_restored = true; /* nothing saved yet */
+		refreshAll();      /* open windows: show the new collection */
 		return;
 	}
 	OBSDataAutoRelease hp = obs_data_get_obj(root, "headphones");
@@ -1130,6 +1134,7 @@ void MonitorManager::collectionCleanup()
 	for (const auto &w : list)
 		if (w)
 			w->releaseAll();
+	m_suspended = true;
 	AUDIOMON->shutdown();
 }
 

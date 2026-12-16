@@ -402,7 +402,7 @@ V.titles={
  sig(){return JSON.stringify([this.list().map(i=>[i.key,i.title,i.fields.map(f=>[f.name,f.kind])]),S.overlays.length])},
  keepFocus:true,
  build(m){
-  const L=this.list();if(!L.length){m.append(el('div',{cls:'card muted'},'No title or text inputs. Add one with Add Input → Title (designer).'));return}
+  const L=this.list();if(!L.length){m.append(el('div',{cls:'card muted'},'No title or text inputs. Add one with Add Input → Title (Title Studio).'));return}
   const g=el('div',{cls:'cards'});
   for(const i of L){
    const c=el('div',{cls:'card',id:'ti'+i.n});

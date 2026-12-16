@@ -60,6 +60,8 @@ QString TitleDoc::toJson() const
 		o["w"] = e.rect.width();
 		o["h"] = e.rect.height();
 		o["visible"] = e.visible;
+		if (e.locked)
+			o["locked"] = true;
 		o["opacity"] = e.opacity;
 		o["text"] = e.text;
 		o["font"] = e.font;
@@ -110,6 +112,7 @@ TitleDoc TitleDoc::fromJson(const QString &json)
 		e.name = o["name"].toString();
 		e.rect = QRectF(o["x"].toDouble(), o["y"].toDouble(), o["w"].toDouble(100), o["h"].toDouble(50));
 		e.visible = o["visible"].toBool(true);
+		e.locked = o["locked"].toBool(false);
 		e.opacity = o["opacity"].toDouble(1.0);
 		e.text = o["text"].toString();
 		e.font = o["font"].toString(QStringLiteral("Arial"));
@@ -189,8 +192,11 @@ int TitleDoc::findField(const QString &selectedName, const QString &selectedInde
 
 QStringList TitleDoc::presetNames()
 {
-	return {"Lower third", "Lower third (one line)", "Full-screen title", "Scoreboard", "Ticker", "Clock",
-		"Countdown", "Production clock", "Production clock (corner)", "Blank"};
+	return {"Lower third",       "Lower third (one line)", "Name strap (accent)", "Name and title (centred)",
+		"Breaking news",     "Location tag",           "Social handle",       "Up next",
+		"Quote",             "Full-screen title",      "Scoreboard",          "Ticker",
+		"Clock",             "Countdown",              "Production clock",    "Production clock (corner)",
+		"Blank"};
 }
 
 static TitleElement box(const QString &name, QRectF r, QColor fill, int radius = 0)
@@ -298,6 +304,108 @@ TitleDoc TitleDoc::preset(const QString &name, int w, int h)
 		c.fill = QColor(15, 20, 30, 220);
 		c.radius = S(8);
 		d.elements = {c};
+	} else if (name == "Name strap (accent)") {
+		auto accent = box("Accent", R(100, 820, 760, 96), QColor(255, 140, 0), S(10));
+		accent.animIn = "wipe-right";
+		accent.animOut = "wipe-left";
+		auto head = text("Headline", R(132, 824, 700, 88), "Name Surname", S(58), true);
+		head.color = QColor(20, 20, 24);
+		head.animIn = "slide-left";
+		head.delayMs = 150;
+		auto bar = box("Bar", R(100, 920, 620, 58), QColor(15, 18, 26, 235), S(8));
+		bar.animIn = "wipe-right";
+		bar.animOut = "wipe-left";
+		bar.delayMs = 100;
+		auto desc = text("Description", R(132, 922, 570, 54), "Title or description", S(34));
+		desc.color = QColor(225, 228, 235);
+		desc.animIn = "fade";
+		desc.delayMs = 300;
+		d.elements = {bar, accent, head, desc};
+	} else if (name == "Name and title (centred)") {
+		auto bar = box("Bar", R(560, 830, 800, 150), QColor(12, 15, 22, 230), S(12));
+		bar.animIn = "zoom";
+		auto line = box("Accent", R(880, 905, 160, 5), QColor(255, 140, 0), S(2));
+		line.animIn = "wipe-right";
+		line.delayMs = 200;
+		auto head = text("Headline", R(580, 836, 760, 70), "Name Surname", S(54), true, 1);
+		head.animIn = "slide-up";
+		head.delayMs = 150;
+		auto desc = text("Description", R(580, 914, 760, 56), "Title or description", S(34), false, 1);
+		desc.color = QColor(205, 210, 220);
+		desc.animIn = "fade";
+		desc.delayMs = 300;
+		d.elements = {bar, line, head, desc};
+	} else if (name == "Breaking news") {
+		auto tag = box("TagBox", R(80, 800, 300, 80), QColor(200, 16, 32), S(6));
+		tag.animIn = "wipe-right";
+		auto tagText = text("Tag", R(80, 800, 300, 80), "BREAKING", S(46), true, 1);
+		tagText.animIn = "fade";
+		tagText.delayMs = 150;
+		auto bar = box("Bar", R(80, 880, 1760, 110), QColor(250, 250, 250, 245));
+		bar.animIn = "wipe-right";
+		bar.animOut = "wipe-left";
+		bar.delayMs = 100;
+		auto head = text("Headline", R(110, 884, 1700, 102), "Headline goes here", S(62), true);
+		head.color = QColor(15, 15, 20);
+		head.animIn = "slide-up";
+		head.delayMs = 250;
+		auto band = box("Band", R(80, 990, 1760, 56), QColor(15, 18, 26, 240));
+		band.animIn = "fade";
+		band.delayMs = 300;
+		auto tk = text("Ticker", R(80, 990, 1760, 56), "More news here  •  And another story  •  ", S(32));
+		tk.scrollSpeed = 140 * sx;
+		tk.shrink = false;
+		tk.animIn = "fade";
+		tk.delayMs = 300;
+		d.elements = {tag, tagText, bar, head, band, tk};
+	} else if (name == "Location tag") {
+		auto live = box("LiveBox", R(70, 60, 120, 56), QColor(200, 16, 32), S(6));
+		auto liveText = text("Live", R(70, 60, 120, 56), "LIVE", S(36), true, 1);
+		auto place = box("PlaceBox", R(190, 60, 480, 56), QColor(15, 18, 26, 225), S(6));
+		auto placeText = text("Location", R(210, 60, 450, 56), "LONDON", S(34), true);
+		for (auto *e : {&live, &liveText, &place, &placeText})
+			e->animIn = e->animOut = "slide-down";
+		place.delayMs = placeText.delayMs = 120;
+		d.elements = {live, liveText, place, placeText};
+	} else if (name == "Social handle") {
+		auto pill = box("Pill", R(80, 940, 560, 84), QColor(15, 18, 26, 230), S(42));
+		pill.animIn = "slide-left";
+		pill.animOut = "slide-left";
+		auto dot = box("Icon", R(94, 954, 56, 56), QColor(255, 140, 0), S(28));
+		dot.animIn = "zoom";
+		dot.delayMs = 200;
+		auto handle = text("Handle", R(166, 944, 460, 76), "@yourhandle", S(44), true);
+		handle.animIn = "fade";
+		handle.delayMs = 250;
+		d.elements = {pill, dot, handle};
+	} else if (name == "Up next") {
+		auto card = box("Card", R(1320, 760, 520, 220), QColor(15, 18, 26, 235), S(14));
+		card.animIn = card.animOut = "slide-right";
+		auto label = text("Label", R(1350, 780, 460, 50), "UP NEXT", S(32), true);
+		label.color = QColor(255, 140, 0);
+		label.animIn = "fade";
+		label.delayMs = 200;
+		auto t = text("Title", R(1350, 830, 460, 130), "Next segment", S(56), true);
+		t.valign = 0;
+		t.animIn = "slide-up";
+		t.delayMs = 300;
+		d.elements = {card, label, t};
+	} else if (name == "Quote") {
+		auto bg = box("Background", R(0, 0, 1920, 1080), QColor(10, 12, 20, 240));
+		auto mark = text("Mark", R(200, 170, 200, 200), QString(QChar(0x201C)), S(260), true);
+		mark.color = QColor(255, 140, 0);
+		mark.animIn = "zoom";
+		auto q = text("Quote", R(280, 330, 1360, 360), "A memorable thing somebody said, in their own words.",
+			      S(76), false, 1);
+		q.italic = true;
+		q.animIn = "fade";
+		q.delayMs = 200;
+		auto who = text("Attribution", R(280, 730, 1360, 80), QString(QChar(0x2014)) + " Name Surname", S(44),
+				true, 1);
+		who.color = QColor(200, 205, 215);
+		who.animIn = "slide-up";
+		who.delayMs = 400;
+		d.elements = {bg, mark, q, who};
 	} else if (name == "Production clock") {
 		/* a full-screen clock for a monitor: time of day, then show, target and segment */
 		auto prod = [&](const QString &n, const QString &item, QRectF r, int size, bool bold) {

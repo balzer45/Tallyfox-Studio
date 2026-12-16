@@ -1,5 +1,5 @@
 /*
- * Tallyfox Studio - the title source (GT-style titles designed in Tallyfox)
+ * Tallyfox Studio - the title source (titles designed in Title Studio)
  */
 #pragma once
 

@@ -302,7 +302,7 @@ void ProductionClock::pollAuto()
 	if (a == AutoStart::Manual)
 		return;
 	const bool stream = (a == AutoStart::Stream || a == AutoStart::StreamOrRecord) &&
-			    obs_frontend_streaming_active();
+			    OUTPUTS->streamButtonActive();
 	const bool rec = (a == AutoStart::Record || a == AutoStart::StreamOrRecord) && OUTPUTS->recordButtonActive();
 	const bool live = stream || rec;
 	if (live == m_autoWasLive)
