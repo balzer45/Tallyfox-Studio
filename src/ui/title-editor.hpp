@@ -61,6 +61,8 @@ private:
 	QPlainTextEdit *m_text = nullptr;
 	QLineEdit *m_format = nullptr;
 	QTimeEdit *m_cdLength = nullptr;
+	QComboBox *m_prodItem = nullptr;
+	QCheckBox *m_phaseColors = nullptr;
 	QFontComboBox *m_font = nullptr;
 	QSpinBox *m_size = nullptr;
 	QCheckBox *m_bold = nullptr, *m_italic = nullptr, *m_shrink = nullptr, *m_shadow = nullptr,

@@ -46,6 +46,7 @@
 #include "mix-source.hpp"
 #include "input-delay.hpp"
 #include "ducking.hpp"
+#include "production-clock.hpp"
 #include "midi.hpp"
 #include "title-source.hpp"
 #include "data-sources.hpp"
@@ -114,6 +115,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 		SHORTCUTS->save(d);
 		SHORTCUTS->saveObsHotkeys(d);
 		MIDI->save(d);
+		PRODCLOCK->save(d);
 		API_SERVER->save(d);
 		obs_data_set_obj(save_data, "openmix", d);
 		return;
@@ -134,6 +136,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 	SHORTCUTS->load(d);
 	if (d)
 		SHORTCUTS->loadObsHotkeys(d);
+	PRODCLOCK->load(d);
 	MIDI->load(d); /* also opens the MIDI controllers picked in Settings */
 	OBSDataAutoRelease empty = obs_data_create();
 	API_SERVER->load(d ? d.Get() : empty.Get());
@@ -250,6 +253,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		PTZ->clear();
 		SHORTCUTS->unregisterObsHotkeys();
 		MIDI->shutdown();
+		ProductionClock::destroyInstance();
 		ENGINE->shutdown();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:

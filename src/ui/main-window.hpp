@@ -322,7 +322,7 @@ private:
 	void showRecordedFile();
 	void placeRecFileBtn();
 	QLabel *m_stats;
-	QLabel *m_clock;
+	class ClickLabel *m_clock;
 	QTimer m_timer;
 	QVector<QPointer<ProjectorWindow>> m_projectors;
 	int m_tickCount = 0;

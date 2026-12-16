@@ -18,6 +18,7 @@
 #include "replay.hpp"
 #include "scoreboard.hpp"
 #include "jingles.hpp"
+#include "production-clock.hpp"
 #include "web-thumbs.hpp"
 #include "ui/qr-code.hpp"
 #include "projects.hpp"
@@ -809,6 +810,21 @@ QString ApiServer::stateXml()
 	x += QStringLiteral("<fadeToBlack>%1</fadeToBlack>").arg(boolStr(e->isFadedToBlack()));
 	x += QStringLiteral("<ducking talking=\"%2\">%1</ducking>")
 		     .arg(boolStr(e->duckingEnabled()), boolStr(e->voiceTalking()));
+	{
+		/* the production clock: what each part shows now; phase = Normal, Warning or Over */
+		const ProductionClock::Snapshot pc = PRODCLOCK->snapshot();
+		auto phase = [](ProductionClock::Phase p) {
+			return p == ProductionClock::Phase::Over ? "Over" : p == ProductionClock::Phase::Warning ? "Warning" : "Normal";
+		};
+		x += QStringLiteral("<productionClock time=\"%1\" show=\"%2\" showRunning=\"%3\" target=\"%4\" "
+				    "targetTime=\"%5\" targetName=\"%6\" targetPhase=\"%7\" segment=\"%8\" "
+				    "segmentRunning=\"%9\" segmentName=\"%10\" segmentPhase=\"%11\" />")
+			     .arg(esc(PRODCLOCK->text("time", QString())), PRODCLOCK->text("show", QString()),
+				  boolStr(pc.showRunning), pc.hasTarget ? PRODCLOCK->text("target", QString()) : QString(),
+				  pc.hasTarget ? pc.target.toString("HH:mm:ss") : QString(), esc(pc.targetName),
+				  QString(phase(pc.targetPhase())), PRODCLOCK->text("segment", QString()), boolStr(pc.segRunning))
+			     .arg(esc(pc.segName), QString(phase(pc.segPhase())));
+	}
 	x += "<transitions>";
 	for (int i = 0; i < kTransitionButtons; i++) {
 		TransitionSlot &t = e->transitionSlot(i);
@@ -968,6 +984,28 @@ QByteArray ApiServer::stateJson()
 	root["ftb"] = e->isFadedToBlack();
 	root["ducking"] = e->duckingEnabled();
 	root["voiceTalking"] = e->voiceTalking();
+	{
+		const ProductionClock::Snapshot pc = PRODCLOCK->snapshot();
+		auto phase = [](ProductionClock::Phase p) {
+			return p == ProductionClock::Phase::Over ? "over" : p == ProductionClock::Phase::Warning ? "warning" : "normal";
+		};
+		QJsonObject c;
+		c["time"] = PRODCLOCK->text("time", QString());
+		c["show"] = PRODCLOCK->text("show", QString());
+		c["showMs"] = (double)pc.showMs;
+		c["showRunning"] = pc.showRunning;
+		c["target"] = pc.hasTarget ? PRODCLOCK->text("target", QString()) : QString();
+		c["targetTime"] = pc.hasTarget ? pc.target.toString("HH:mm:ss") : QString();
+		c["targetName"] = pc.targetName;
+		c["targetMs"] = (double)pc.toTargetMs;
+		c["targetPhase"] = phase(pc.targetPhase());
+		c["segment"] = PRODCLOCK->text("segment", QString());
+		c["segmentMs"] = (double)(pc.segLengthMs > 0 ? pc.segRemainMs : pc.segElapsedMs);
+		c["segmentRunning"] = pc.segRunning;
+		c["segmentName"] = pc.segName;
+		c["segmentPhase"] = phase(pc.segPhase());
+		root["productionClock"] = c;
+	}
 	root["tbar"] = (int)std::lround(e->tBar() * 255.0);
 
 	QJsonArray inputs;

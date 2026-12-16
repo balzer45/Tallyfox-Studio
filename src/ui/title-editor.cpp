@@ -28,6 +28,8 @@
 #include <QVBoxLayout>
 #include <QHash>
 
+#include "../production-clock.hpp"
+
 static QHash<QString, QPointer<TitleEditor>> g_editors;
 
 static QString typeLabel(TitleElement::Type t)
@@ -37,6 +39,7 @@ static QString typeLabel(TitleElement::Type t)
 	case TitleElement::Type::Image: return "Image";
 	case TitleElement::Type::Clock: return "Clock";
 	case TitleElement::Type::Countdown: return "Countdown";
+	case TitleElement::Type::Production: return "ProductionClock";
 	default: return "Text";
 	}
 }
@@ -89,7 +92,7 @@ TitleEditor::TitleEditor(const QString &inputKey, QWidget *parent) : QDialog(par
 			}
 		}
 		for (const auto &e : m_doc.elements)
-			if (e.type == TitleElement::Type::Clock || e.type == TitleElement::Type::Countdown) {
+			if (e.isLive()) {
 				refreshPreview();
 				return;
 			}
@@ -235,6 +238,7 @@ void TitleEditor::build()
 	auto addRow2 = new QHBoxLayout();
 	addRow2->addWidget(mk("+ Clock", TitleElement::Type::Clock));
 	addRow2->addWidget(mk("+ Countdown", TitleElement::Type::Countdown));
+	addRow2->addWidget(mk("+ Production clock", TitleElement::Type::Production));
 	ll->addLayout(addRow2);
 	auto editRow = new QHBoxLayout();
 	auto *up = new QPushButton("Forward", left);
@@ -320,6 +324,13 @@ void TitleEditor::build()
 	m_format = new QLineEdit(props);
 	m_format->setToolTip("Clock: hh:mm:ss, h:mm AP, dddd d MMMM…   Countdown: mm:ss, hh:mm:ss or ss");
 	m_form->addRow("Format", m_format);
+	m_prodItem = new QComboBox(props);
+	for (const QString &id : ProductionClock::itemIds())
+		m_prodItem->addItem(ProductionClock::itemName(id), id);
+	m_prodItem->setToolTip("What this element shows from the production clock (Automation → Production Clock)");
+	m_form->addRow("Shows", m_prodItem);
+	m_phaseColors = new QCheckBox("Amber near zero, red when over", props);
+	m_form->addRow("", m_phaseColors);
 	m_cdLength = new QTimeEdit(props);
 	m_cdLength->setDisplayFormat("HH:mm:ss");
 	m_form->addRow("Countdown from", m_cdLength);
@@ -492,6 +503,8 @@ void TitleEditor::build()
 	connect(m_text, &QPlainTextEdit::textChanged, this, s);
 	connect(m_format, &QLineEdit::textEdited, this, s);
 	connect(m_cdLength, &QTimeEdit::timeChanged, this, s);
+	connect(m_prodItem, &QComboBox::currentIndexChanged, this, s);
+	connect(m_phaseColors, &QCheckBox::toggled, this, s);
 	connect(m_image, &QLineEdit::textChanged, this, s);
 	connect(m_font, &QFontComboBox::currentFontChanged, this, [this]() {
 		if (m_loading)
@@ -536,7 +549,8 @@ void TitleEditor::loadElement()
 	const bool has = e != nullptr;
 	const bool textual = has && e->isTextual();
 	const bool isText = has && e->type == TitleElement::Type::Text;
-	const bool isClock = has && (e->type == TitleElement::Type::Clock || e->type == TitleElement::Type::Countdown);
+	const bool isClock = has && e->isLive();
+	const bool isProd = has && e->type == TitleElement::Type::Production;
 	const bool isCd = has && e->type == TitleElement::Type::Countdown;
 	const bool isImage = has && e->type == TitleElement::Type::Image;
 	const bool isBox = has && e->type == TitleElement::Type::Box;
@@ -547,6 +561,8 @@ void TitleEditor::loadElement()
 	vis(m_text, isText);
 	vis(m_format, isClock);
 	vis(m_cdLength, isCd);
+	vis(m_prodItem, isProd);
+	vis(m_phaseColors, isProd);
 	vis(m_cdButtons, isCd);
 	vis(m_imageRow, isImage);
 	vis(m_fontRow, textual);
@@ -567,6 +583,8 @@ void TitleEditor::loadElement()
 	m_text->setPlainText(e->text);
 	m_format->setText(e->text);
 	m_cdLength->setTime(QTime(0, 0).addSecs(e->countdownSec));
+	m_prodItem->setCurrentIndex(std::max(0, m_prodItem->findData(e->item)));
+	m_phaseColors->setChecked(e->phaseColors);
 	m_image->setText(e->image);
 	m_font->setCurrentFont(QFont(e->font));
 	m_size->setValue(e->size);
@@ -608,8 +626,10 @@ void TitleEditor::storeElement()
 	e->visible = m_visible->isChecked();
 	if (e->type == TitleElement::Type::Text)
 		e->text = m_text->toPlainText();
-	else if (e->type == TitleElement::Type::Clock || e->type == TitleElement::Type::Countdown)
+	else if (e->isLive())
 		e->text = m_format->text();
+	e->item = m_prodItem->currentData().toString();
+	e->phaseColors = m_phaseColors->isChecked();
 	e->countdownSec = QTime(0, 0).secsTo(m_cdLength->time());
 	e->image = m_image->text();
 	if (m_fontTouched) /* only when picked: the box shows a substitute for fonts this computer lacks */
@@ -703,6 +723,11 @@ void TitleEditor::addElement(TitleElement::Type type)
 		e.text = "mm:ss";
 		e.align = 1;
 		e.countdownSec = 300;
+		break;
+	case TitleElement::Type::Production:
+		e.item = "time";
+		e.align = 1;
+		e.bold = true;
 		break;
 	}
 	m_doc.elements.push_back(e);

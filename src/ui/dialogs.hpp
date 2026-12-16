@@ -79,6 +79,8 @@ private:
 	QLineEdit *m_sbAway = nullptr;
 	QSpinBox *m_sbClock = nullptr;
 	QLineEdit *m_sbPeriod = nullptr;
+	int m_clockPage = -1;
+	QComboBox *m_clockLayout = nullptr;
 	int m_jinglePage = -1;
 	QLineEdit *m_jingleFolder = nullptr;
 	/* list page */

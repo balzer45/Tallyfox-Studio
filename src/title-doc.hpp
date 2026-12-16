@@ -12,7 +12,7 @@
 #include <vector>
 
 struct TitleElement {
-	enum class Type { Text, Box, Image, Clock, Countdown };
+	enum class Type { Text, Box, Image, Clock, Countdown, Production };
 	Type type = Type::Text;
 	QString name;        /* field name ("Headline"); API uses Name or Name.Text / Name.Source */
 	QRectF rect;         /* pixels on the title canvas */
@@ -44,6 +44,11 @@ struct TitleElement {
 	/* countdown: length in seconds, and what it shows (mm:ss, hh:mm:ss) */
 	int countdownSec = 60;
 
+	/* production clock: what it shows (time, show, target, targetName, segment, segmentName;
+	 * see ProductionClock::itemIds) and whether it turns amber / red near and past zero */
+	QString item = QStringLiteral("time");
+	bool phaseColors = true;
+
 	/* animation */
 	QString animIn = QStringLiteral("fade");  /* none fade slide-left slide-right slide-up slide-down wipe-right wipe-left zoom */
 	QString animOut = QStringLiteral("fade");
@@ -51,7 +56,11 @@ struct TitleElement {
 	int delayMs = 0;
 
 	bool isField() const { return type != Type::Box; } /* text, image, clock, countdown */
-	bool isTextual() const { return type == Type::Text || type == Type::Clock || type == Type::Countdown; }
+	bool isTextual() const
+	{
+		return type == Type::Text || type == Type::Clock || type == Type::Countdown || type == Type::Production;
+	}
+	bool isLive() const { return type == Type::Clock || type == Type::Countdown || type == Type::Production; }
 };
 
 struct TitleDoc {
@@ -73,8 +82,9 @@ namespace TitleRender {
 /* draw one element into its own image (element-local coordinates). Text that
  * scrolls is drawn at its natural width, wider than the element. */
 QImage element(const TitleElement &e, const QString &text);
-/* the text an element shows right now (clock time, countdown remaining) */
-QString textNow(const TitleElement &e, qint64 countdownRemainMs);
+/* the text an element shows right now (clock time, countdown remaining, production clock);
+ * color (optional) gets the colour to draw it in (amber / red near and past zero) */
+QString textNow(const TitleElement &e, qint64 countdownRemainMs, QColor *color = nullptr);
 QString formatCountdown(qint64 ms, const QString &fmt);
 /* the whole title as it looks when fully in, for the editor */
 QImage composite(const TitleDoc &doc, double scale);

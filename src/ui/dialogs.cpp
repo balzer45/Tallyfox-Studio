@@ -39,6 +39,8 @@
 #include "../midi.hpp"
 #include "../replay.hpp"
 #include "../scoreboard.hpp"
+#include "../production-clock.hpp"
+#include "prod-clock-window.hpp"
 #include "../jingles.hpp"
 #include "jingle-pad.hpp"
 #include <QJsonObject>
@@ -797,6 +799,23 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 	sbl->addRow("Period", m_sbPeriod);
 	m_scorePage = page(sb);
 
+	/* production clock: the show's clock as a picture to route anywhere */
+	auto *pcw = new QWidget(this);
+	auto *pcl = new QFormLayout(pcw);
+	auto *pcHelp = new QLabel(
+		"The production clock as an input: time of day, show timer, time to the target (Off air…) and "
+		"segment timer. Put it on an output, an overlay, the multiview or NDI like any input, and change "
+		"its look in the title designer. Run the clock from Automation → Production Clock (or click the "
+		"clock at the bottom right).",
+		pcw);
+	pcHelp->setWordWrap(true);
+	pcl->addRow(pcHelp);
+	m_clockLayout = new QComboBox(pcw);
+	m_clockLayout->addItem("Full screen: time, show, target and segment", "Production clock");
+	m_clockLayout->addItem("Corner: time and segment", "Production clock (corner)");
+	pcl->addRow("Layout", m_clockLayout);
+	m_clockPage = page(pcw);
+
 	/* jingle pad: stings and sound effects on 16 pads */
 	auto *jp = new QWidget(this);
 	auto *jpl = new QFormLayout(jp);
@@ -855,6 +874,7 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Phone camera (QR code)", {"browser_source"}, pPhone},
 		{"Instant replay", {"ffmpeg_source"}, m_replayPage},
 		{"Scoreboard", {TALLYFOX_TITLE_SOURCE_ID}, m_scorePage},
+		{"Production clock", {TALLYFOX_TITLE_SOURCE_ID}, m_clockPage},
 		{"Jingle pad", {"ffmpeg_source"}, m_jinglePage},
 		{"Title (designer)", {TALLYFOX_TITLE_SOURCE_ID}, m_gtPage},
 		{"Title / Text",
@@ -1056,6 +1076,16 @@ void AddInputDialog::accept()
 		}
 		QDialog::accept();
 		JinglePad::openWindow(key, parentWidget());
+		return;
+	}
+	if (c.page == m_clockPage) {
+		if (m_title->property("auto").toBool() || title.isEmpty())
+			title = QStringLiteral("Production Clock");
+		if (ProductionClock::createInput(m_clockLayout->currentData().toString(), title).isEmpty()) {
+			QMessageBox::warning(this, "Add Input", "Could not create the production clock.");
+			return;
+		}
+		QDialog::accept();
 		return;
 	}
 	if (c.page == m_scorePage) {

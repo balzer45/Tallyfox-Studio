@@ -87,6 +87,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QEasingCurve>
 #include <QPainterPath>
 #include "settings-gear.hpp"
+#include "prod-clock-window.hpp"
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
@@ -2293,6 +2294,8 @@ void OpenMixWindow::buildMenus()
 	out->addAction("Take Over OBS Program", []() { ENGINE->takeOverProgram(); });
 
 	QMenu *tools = menuBar()->addMenu("&Automation");
+	tools->addAction("Production Clock…", QKeySequence("Ctrl+Shift+C"), this,
+			 [this]() { ProductionClockWindow::open(this); });
 	tools->addAction("Triggers…", QKeySequence("Ctrl+T"), this, &OpenMixWindow::showTriggers);
 	tools->addAction("Shortcuts…", QKeySequence("Ctrl+K"), this, &OpenMixWindow::showShortcuts);
 	tools->addAction("MIDI Controllers…", this, [this]() {
@@ -3052,12 +3055,18 @@ QWidget *OpenMixWindow::buildBottomBar()
 	connect(trig, &QPushButton::clicked, this, &OpenMixWindow::showTriggers);
 	QPushButton *settings = mk("Settings");
 	connect(settings, &QPushButton::clicked, this, &OpenMixWindow::showSettings);
-	h->addStretch(1);
 	m_stats = new QLabel(bar);
 	m_stats->setStyleSheet("color:#9aa1ab;font-family:monospace;");
-	h->addWidget(m_stats);
-	m_clock = new QLabel(bar);
+	/* gives way to the clock when the production timers need the room */
+	m_stats->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	m_stats->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	h->addWidget(m_stats, 1);
+	m_clock = new ClickLabel(bar);
+	m_clock->setTextFormat(Qt::RichText);
+	m_clock->setCursor(Qt::PointingHandCursor);
+	m_clock->setToolTip("Production clock: click for the show timer, target and segment timer");
 	m_clock->setStyleSheet("font-weight:600;font-size:14px;padding:0 6px;");
+	connect(m_clock, &ClickLabel::clicked, this, [this]() { ProductionClockWindow::open(this); });
 	h->addWidget(m_clock);
 	return bar;
 }
@@ -3541,7 +3550,9 @@ void OpenMixWindow::tick()
 					 .arg(renderMs, 0, 'f', 2)
 					 .arg(lagged)
 					 .arg(total));
-		m_clock->setText(QTime::currentTime().toString("HH:mm:ss"));
+		const QString clk = ProductionClockWindow::statusText();
+		if (m_clock->text() != clk)
+			m_clock->setText(clk);
 	}
 }
 

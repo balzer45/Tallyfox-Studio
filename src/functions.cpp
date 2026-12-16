@@ -22,6 +22,7 @@
 #include "replay.hpp"
 #include "scoreboard.hpp"
 #include "jingles.hpp"
+#include "production-clock.hpp"
 #include "audio-monitor.hpp"
 #include "ui/monitor-window.hpp"
 #include "settings.hpp"
@@ -103,7 +104,7 @@ QStringList FunctionRegistry::sections()
 {
 	return {"Switching",      "Overlays",       "Layers",          "Inputs",
 		"Audio",          "Media",          "Titles & graphics", "Cameras (PTZ)",
-		"Video calls",    "Recording & streaming", "External outputs", "Automation"};
+		"Video calls",    "Recording & streaming", "External outputs", "Production clock", "Automation"};
 }
 
 FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
@@ -212,6 +213,16 @@ FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
 		return {"External outputs", "Start & stop"};
 	if (f.category == "Output")
 		return {"External outputs", "Settings"};
+
+	/* production clock */
+	if (n.startsWith("ShowTimer"))
+		return {"Production clock", "Show timer"};
+	if (n.contains("SegmentTimer") || n == "SetSegmentName")
+		return {"Production clock", "Segment timer"};
+	if (n.startsWith("SetTarget") || n == "ClearTarget")
+		return {"Production clock", "Target time"};
+	if (n.startsWith("ProductionClock"))
+		return {"Production clock", "Window & inputs"};
 
 	/* general */
 	if (n.startsWith("Trigger") || n == "FireTrigger")
@@ -2128,6 +2139,129 @@ void FunctionRegistry::registerAll()
 		    ENGINE->setVariable(name, QString::number(v + inc));
 		    return FunctionResult::success();
 	    });
+
+	/* ---- production clock ---- */
+	{
+		const QString P = G;
+		auto ok = []() { return FunctionResult::success(); };
+		add("ShowTimerStart", P, "Start the production clock's show timer", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->showStart();
+			return ok();
+		});
+		add("ShowTimerStop", P, "Stop the show timer (it keeps its time)", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->showStop();
+			return ok();
+		});
+		add("ShowTimerStartStop", P, "Start or stop the show timer", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->snapshot().showRunning ? PRODCLOCK->showStop() : PRODCLOCK->showStart();
+			return ok();
+		});
+		add("ShowTimerReset", P, "Set the show timer back to 0:00 (a running timer carries on from 0)", false, "",
+		    [ok](const FunctionCall &) {
+			    PRODCLOCK->showReset();
+			    return ok();
+		    });
+		add("ShowTimerAuto", P,
+		    "When the show timer starts by itself. Value = Manual, Stream, Record or StreamOrRecord", false,
+		    "Manual/Stream/Record/StreamOrRecord", [ok](const FunctionCall &c) {
+			    const QString v = c.value.trimmed().toLower();
+			    ProductionClock::AutoStart a;
+			    if (v == "manual" || v == "off" || v.isEmpty())
+				    a = ProductionClock::AutoStart::Manual;
+			    else if (v == "stream" || v == "streaming")
+				    a = ProductionClock::AutoStart::Stream;
+			    else if (v == "record" || v == "recording")
+				    a = ProductionClock::AutoStart::Record;
+			    else if (v == "streamorrecord" || v == "both" || v == "any")
+				    a = ProductionClock::AutoStart::StreamOrRecord;
+			    else
+				    return FunctionResult::fail("Value must be Manual, Stream, Record or StreamOrRecord");
+			    PRODCLOCK->setAutoStart(a);
+			    return ok();
+		    });
+		add("SetTargetTime", P,
+		    "Count down to a time of day (Off air at…). Value = 20:00, 19:30:00 or 8:00 PM; empty clears it", false,
+		    "HH:mm", [ok](const FunctionCall &c) {
+			    if (c.value.trimmed().isEmpty()) {
+				    PRODCLOCK->setTarget(QTime());
+				    return ok();
+			    }
+			    QTime t;
+			    if (!ProductionClock::parseTimeOfDay(c.value, &t))
+				    return FunctionResult::fail("Value must be a time of day such as 20:00 or 8:00 PM");
+			    PRODCLOCK->setTarget(t);
+			    return ok();
+		    });
+		add("ClearTarget", P, "Stop counting down to the target time", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->setTarget(QTime());
+			return ok();
+		});
+		add("SetTargetName", P, "Name the target time (Off air, On air, News…). Value = the name", false, "name",
+		    [ok](const FunctionCall &c) {
+			    PRODCLOCK->setTargetName(c.value);
+			    return ok();
+		    });
+		add("SegmentTimerStart", P, "Start the segment timer", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->segStart();
+			return ok();
+		});
+		add("SegmentTimerPause", P, "Pause the segment timer", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->segPause();
+			return ok();
+		});
+		add("SegmentTimerStartPause", P, "Start or pause the segment timer", false, "", [ok](const FunctionCall &) {
+			PRODCLOCK->snapshot().segRunning ? PRODCLOCK->segPause() : PRODCLOCK->segStart();
+			return ok();
+		});
+		add("SegmentTimerReset", P, "Put the segment timer back to its length, stopped", false, "",
+		    [ok](const FunctionCall &) {
+			    PRODCLOCK->segReset();
+			    return ok();
+		    });
+		add("SetSegmentTimer", P,
+		    "Set the segment's length (and reset it). Value = 5:00, 90, 1:30:00, 5m or 0 for a stopwatch. "
+		    "SelectedName (optional) names the segment",
+		    false, "mm:ss", [ok](const FunctionCall &c) {
+			    const qint64 ms = ProductionClock::parseDuration(c.value);
+			    if (ms < 0)
+				    return FunctionResult::fail("Value must be a length such as 5:00, 90 or 1:30:00");
+			    if (ms > 24LL * 3600 * 1000)
+				    return FunctionResult::fail("The longest segment is 24 hours");
+			    PRODCLOCK->setSegLength(ms);
+			    if (!c.selectedName.isEmpty())
+				    PRODCLOCK->setSegName(c.selectedName);
+			    return ok();
+		    });
+		add("AdjustSegmentTimer", P, "Give the segment more or less time. Value = seconds (+60, -30) or +1:00", false,
+		    "+/-seconds", [ok](const FunctionCall &c) {
+			    QString v = c.value.trimmed();
+			    int sign = 1;
+			    if (v.startsWith('-') || v.startsWith(QChar(0x2212))) {
+				    sign = -1;
+				    v = v.mid(1);
+			    } else if (v.startsWith('+')) {
+				    v = v.mid(1);
+			    }
+			    const qint64 ms = ProductionClock::parseDuration(v);
+			    if (ms < 0)
+				    return FunctionResult::fail("Value must be seconds such as +60 or -30, or +1:00");
+			    PRODCLOCK->segAdjust(sign * ms);
+			    return ok();
+		    });
+		add("SetSegmentName", P, "Name the current segment. Value = the name", false, "name",
+		    [ok](const FunctionCall &c) {
+			    PRODCLOCK->setSegName(c.value);
+			    return ok();
+		    });
+		add("ProductionClockInput", P,
+		    "Add a Production Clock input. Value = Full (time, show, target, segment) or Corner", false,
+		    "Full/Corner", [](const FunctionCall &c) {
+			    const bool corner = c.value.trimmed().compare("corner", Qt::CaseInsensitive) == 0;
+			    const QString key = ProductionClock::createInput(corner ? "Production clock (corner)"
+										   : "Production clock");
+			    return key.isEmpty() ? FunctionResult::fail("Could not add the input") : FunctionResult::success();
+		    });
+	}
 
 	/* ---- outputs ---- */
 	/* one start at a time: OBS takes a few seconds to connect, and each start that fails opens

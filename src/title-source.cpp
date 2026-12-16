@@ -130,18 +130,27 @@ void redraw(Title *t, bool onlyClocks)
 			cd.remainMs = (qint64)e.countdownSec * 1000;
 			cd.initialised = true;
 		}
-		const bool clocky = e.type == TitleElement::Type::Clock || e.type == TitleElement::Type::Countdown;
+		const bool clocky = e.isLive();
 		t->hasClocks |= clocky;
 		if (onlyClocks && !clocky)
 			continue;
-		const QString text = TitleRender::textNow(e, remainMs(cd));
+		QColor color;
+		const QString text = TitleRender::textNow(e, remainMs(cd), &color);
+		/* the colour can change with the text (a production clock turning red) */
+		const QString shown = color == e.color ? text : text + QChar(0) + color.name(QColor::HexArgb);
 		Layer &l = t->layers[i];
 		const QString key = onlyClocks ? l.key : elementKey(e);
-		if (key == l.key && text == l.text && (l.tex || l.dirty))
+		if (key == l.key && shown == l.text && (l.tex || l.dirty))
 			continue;
 		l.key = key;
-		l.text = text;
-		l.pending = TitleRender::element(e, text);
+		l.text = shown;
+		if (color == e.color) {
+			l.pending = TitleRender::element(e, text);
+		} else {
+			TitleElement x = e;
+			x.color = color;
+			l.pending = TitleRender::element(x, text);
+		}
 		l.dirty = true;
 	}
 }

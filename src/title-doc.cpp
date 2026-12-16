@@ -2,6 +2,7 @@
  * Tallyfox Studio - title designs: model, presets, drawing
  */
 #include "title-doc.hpp"
+#include "production-clock.hpp"
 
 #include <QDateTime>
 #include <QFont>
@@ -22,6 +23,7 @@ static QString typeName(TitleElement::Type t)
 	case TitleElement::Type::Image: return QStringLiteral("image");
 	case TitleElement::Type::Clock: return QStringLiteral("clock");
 	case TitleElement::Type::Countdown: return QStringLiteral("countdown");
+	case TitleElement::Type::Production: return QStringLiteral("production");
 	default: return QStringLiteral("text");
 	}
 }
@@ -36,6 +38,8 @@ static TitleElement::Type typeFrom(const QString &s)
 		return TitleElement::Type::Clock;
 	if (s == "countdown")
 		return TitleElement::Type::Countdown;
+	if (s == "production")
+		return TitleElement::Type::Production;
 	return TitleElement::Type::Text;
 }
 
@@ -75,6 +79,10 @@ QString TitleDoc::toJson() const
 		o["padding"] = e.padding;
 		o["image"] = e.image;
 		o["countdown"] = e.countdownSec;
+		if (e.type == TitleElement::Type::Production) {
+			o["item"] = e.item;
+			o["phaseColors"] = e.phaseColors;
+		}
 		o["in"] = e.animIn;
 		o["out"] = e.animOut;
 		o["animMs"] = e.animMs;
@@ -121,6 +129,8 @@ TitleDoc TitleDoc::fromJson(const QString &json)
 		e.padding = o["padding"].toInt(0);
 		e.image = o["image"].toString();
 		e.countdownSec = o["countdown"].toInt(60);
+		e.item = o["item"].toString(QStringLiteral("time"));
+		e.phaseColors = o["phaseColors"].toBool(true);
 		e.animIn = o["in"].toString(QStringLiteral("fade"));
 		e.animOut = o["out"].toString(QStringLiteral("fade"));
 		e.animMs = o["animMs"].toInt(400);
@@ -180,7 +190,7 @@ int TitleDoc::findField(const QString &selectedName, const QString &selectedInde
 QStringList TitleDoc::presetNames()
 {
 	return {"Lower third", "Lower third (one line)", "Full-screen title", "Scoreboard", "Ticker", "Clock",
-		"Countdown", "Blank"};
+		"Countdown", "Production clock", "Production clock (corner)", "Blank"};
 }
 
 static TitleElement box(const QString &name, QRectF r, QColor fill, int radius = 0)
@@ -288,6 +298,56 @@ TitleDoc TitleDoc::preset(const QString &name, int w, int h)
 		c.fill = QColor(15, 20, 30, 220);
 		c.radius = S(8);
 		d.elements = {c};
+	} else if (name == "Production clock") {
+		/* a full-screen clock for a monitor: time of day, then show, target and segment */
+		auto prod = [&](const QString &n, const QString &item, QRectF r, int size, bool bold) {
+			TitleElement c;
+			c.type = TitleElement::Type::Production;
+			c.name = n;
+			c.item = item;
+			c.rect = r;
+			c.size = size;
+			c.bold = bold;
+			c.align = 1;
+			c.font = QStringLiteral("Arial");
+			return c;
+		};
+		auto label = [&](const QString &n, QRectF r, const QString &t) {
+			auto l = text(n, r, t, S(52), true, 1);
+			l.color = QColor(150, 158, 170);
+			return l;
+		};
+		auto bg = box("Background", R(0, 0, 1920, 1080), QColor(8, 10, 16));
+		bg.animIn = bg.animOut = "none";
+		auto tod = prod("Time", "time", R(60, 90, 1800, 360), S(300), true);
+		auto l1 = label("ShowLabel", R(40, 560, 600, 70), "SHOW");
+		auto v1 = prod("Show", "show", R(40, 630, 600, 180), S(130), true);
+		auto l2 = prod("TargetName", "targetName", R(660, 560, 600, 70), S(52), true);
+		l2.color = QColor(150, 158, 170);
+		auto v2 = prod("Target", "target", R(660, 630, 600, 180), S(130), true);
+		auto l3 = label("SegmentLabel", R(1280, 560, 600, 70), "SEGMENT");
+		auto v3 = prod("Segment", "segment", R(1280, 630, 600, 180), S(130), true);
+		auto n3 = prod("SegmentName", "segmentName", R(1280, 810, 600, 70), S(48), false);
+		n3.color = QColor(200, 205, 215);
+		d.elements = {bg, tod, l1, v1, l2, v2, l3, v3, n3};
+		for (auto &e : d.elements)
+			e.animIn = e.animOut = "none";
+	} else if (name == "Production clock (corner)") {
+		auto bg = box("Board", R(1440, 40, 440, 150), QColor(15, 20, 30, 230), S(8));
+		TitleElement t;
+		t.type = TitleElement::Type::Production;
+		t.name = "Time";
+		t.item = "time";
+		t.rect = R(1450, 45, 420, 80);
+		t.size = S(60);
+		t.bold = true;
+		t.align = 1;
+		TitleElement sg = t;
+		sg.name = "Segment";
+		sg.item = "segment";
+		sg.rect = R(1450, 120, 420, 60);
+		sg.size = S(44);
+		d.elements = {bg, t, sg};
 	} else if (name == "Countdown") {
 		TitleElement c;
 		c.type = TitleElement::Type::Countdown;
@@ -352,9 +412,18 @@ QString TitleRender::formatCountdown(qint64 ms, const QString &fmt)
 	return two(secs / 60) + ":" + two(sec);
 }
 
-QString TitleRender::textNow(const TitleElement &e, qint64 countdownRemainMs)
+QString TitleRender::textNow(const TitleElement &e, qint64 countdownRemainMs, QColor *color)
 {
+	if (color)
+		*color = e.color;
 	switch (e.type) {
+	case TitleElement::Type::Production: {
+		ProductionClock::Phase ph = ProductionClock::Phase::Normal;
+		const QString t = PRODCLOCK->text(e.item, e.text, &ph);
+		if (color && e.phaseColors && ph != ProductionClock::Phase::Normal)
+			*color = ph == ProductionClock::Phase::Over ? QColor(255, 59, 48) : QColor(255, 176, 32);
+		return t;
+	}
 	case TitleElement::Type::Clock:
 		return QDateTime::currentDateTime().toString(e.text.isEmpty() ? QStringLiteral("hh:mm:ss") : e.text);
 	case TitleElement::Type::Countdown:
@@ -483,7 +552,16 @@ QImage TitleRender::composite(const TitleDoc &doc, double scale)
 	for (const auto &e : doc.elements) {
 		if (!e.visible)
 			continue;
-		QImage el = element(e, textNow(e, (qint64)e.countdownSec * 1000));
+		QColor c;
+		const QString t = textNow(e, (qint64)e.countdownSec * 1000, &c);
+		QImage el;
+		if (c != e.color) {
+			TitleElement x = e;
+			x.color = c;
+			el = element(x, t);
+		} else {
+			el = element(e, t);
+		}
 		if (scale != 1.0) /* area-averaged, so small text stays readable */
 			el = el.scaled(std::max(1, (int)std::lround(el.width() * scale)),
 				       std::max(1, (int)std::lround(el.height() * scale)), Qt::IgnoreAspectRatio,

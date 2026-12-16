@@ -3,6 +3,13 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.33.0
+
+### Added
+- **Production clock**: Automation → Production Clock (Ctrl+Shift+C, or click the status bar clock). Time of day, a show timer (by hand, or started by streaming / the Record button), a countdown to a target time (Off air 20:00, then the overrun) and a segment timer (with ±1 minute, overrun and stopwatch). Amber near zero, red when over. Kept with the project; running timers carry on after a restart. The running timers also show in the status bar.
+- **Production clock as an input**: Add Input → Production clock (full screen or corner), or Add as Input in the clock window. Route it to any output, overlay, multiview or NDI, and restyle it in the title designer with the new Production clock element.
+- Functions for the production clock (ShowTimer…, SegmentTimer…, SetTargetTime, ProductionClockInput…), `<productionClock>` in the XML and `productionClock` in the JSON state.
+
 ## 0.32.0
 
 ### Added
