@@ -7,6 +7,7 @@ window (Help → Check for Updates… → Show Details…).
 
 ### Changed
 - Mixer mute buttons: the button turns **green** with a white speaker while the input (or bus) is heard and playing sound. When muted, the speaker turns **red** and crossed out on the plain grey button. The speaker icons are also a little bigger.
+- **Choose buttons…** (between Preview and Output) stays open while you tick and untick buttons, so you can change several at once; click **OK** (or outside the menu) to close it. Show all also keeps it open.
 
 ## 0.34.0
 

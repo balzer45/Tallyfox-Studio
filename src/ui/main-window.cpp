@@ -77,6 +77,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QScreen>
 #include <QTime>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QStatusBar>
 #include <QDesktopServices>
 #include <QUrl>
@@ -3000,9 +3001,38 @@ void OpenMixWindow::applySwitcherButtons()
 	}
 }
 
+/* keeps a menu open while its checkable rows (and rows marked keepMenuOpen) are clicked or
+ * chosen with Enter / Space, so several can be changed in one go; other rows close it as usual */
+class StayOpenMenu : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *e) override
+	{
+		auto *menu = qobject_cast<QMenu *>(obj);
+		if (!menu)
+			return false;
+		QAction *a = nullptr;
+		if (e->type() == QEvent::MouseButtonRelease)
+			a = menu->actionAt(static_cast<QMouseEvent *>(e)->position().toPoint());
+		else if (e->type() == QEvent::KeyPress) {
+			const int k = static_cast<QKeyEvent *>(e)->key();
+			if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Space)
+				a = menu->activeAction();
+		}
+		if (a && a->isEnabled() && (a->isCheckable() || a->property("keepMenuOpen").toBool())) {
+			a->trigger(); /* toggles a checkable row */
+			return true;
+		}
+		return false;
+	}
+};
+
 void OpenMixWindow::showSwitcherButtonsMenu(const QPoint &globalPos)
 {
 	QMenu m;
+	m.installEventFilter(new StayOpenMenu(&m));
 	m.addSection("Buttons between Preview and Output");
 	auto add = [&](QMenu *menu, const QString &id, const QString &text) {
 		QAction *a = menu->addAction(text);
@@ -3033,11 +3063,14 @@ void OpenMixWindow::showSwitcherButtonsMenu(const QPoint &globalPos)
 	for (int ch = 0; ch < ENGINE->overlayChannelCount(); ch++)
 		add(&m, QStringLiteral("ov%1").arg(ch + 1), QStringLiteral("Overlay %1").arg(ch + 1));
 	m.addSeparator();
-	m.addAction("Show all", [this]() {
-		OpenMixSettings::get().switcherHidden.clear();
-		OpenMixSettings::get().save();
-		applySwitcherButtons();
+	QAction *all = m.addAction("Show all");
+	all->setProperty("keepMenuOpen", true);
+	connect(all, &QAction::triggered, this, [&m]() {
+		for (QAction *a : m.actions())
+			if (a->isCheckable())
+				a->setChecked(true); /* each row applies itself */
 	});
+	m.addAction("OK"); /* closes the menu: every change is already applied */
 	m.exec(globalPos);
 }
 
