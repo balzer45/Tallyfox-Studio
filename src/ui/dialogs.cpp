@@ -475,7 +475,7 @@ RecordFileWidget::RecordFileWidget(obs_data_t *s, bool fixedName, std::function<
 	m_format->addItem("MP4", "mp4");
 	m_format->addItem("MOV (QuickTime)", "mov");
 	m_format->addItem("MPEG-TS", "ts");
-	m_format->addItem("FLV", "flv");
+	m_format->addItem("FLV - keeps only the first audio track", "flv");
 	m_format->setToolTip("MP4 and MOV files are unreadable if the recording is cut off (a crash, a power "
 			     "cut, a full disk). MKV keeps everything recorded up to that moment; OBS's File > "
 			     "Remux Recordings turns it into MP4 afterwards.");

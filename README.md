@@ -580,7 +580,16 @@ Every recording (OBS's own, each recorder output and each output's recording) is
 
 - If one stops unexpectedly (a disk error, the encoder or the writer process failing), Tallyfox
   starts it again **into a new file** after a second, keeping what was already recorded. It
-  gives up after 5 tries in 2 minutes and says so on the output. Stop always stops.
+  gives up after 5 tries in 2 minutes, or at once when the disk is full, and says so on the
+  output. Stop always stops.
+- The **Record** and **MultiCorder** buttons show **⚠** with an amber border while one of their
+  recordings is cut off or after it stopped by itself; the button's tooltip says what happened.
+  Starting it again clears the warning.
+- A recording stopped before its first picture (Record pressed twice in a row) leaves no
+  unplayable file behind.
+- Linux with OBS older than 31: OBS's recorder process can hang as it closes a file (fixed in
+  OBS 31). Tallyfox notices it and ends that process so everything else carries on; the log
+  asks you to update OBS.
 - OBS doesn't notice when the process writing a file dies: the output looks fine while nothing
   is saved. Tallyfox checks that each file keeps growing while video is being sent, and if it
   stops for 10 seconds it restarts the recording into a new file.

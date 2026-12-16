@@ -23,10 +23,11 @@ static void sockClose(intptr_t fd)
 {
 	closesocket((SOCKET)fd);
 }
-static void sockNonBlocking(intptr_t fd)
+static void sockNonBlocking(intptr_t fd) /* also: not handed to processes OBS starts (recorders) */
 {
 	u_long m = 1;
 	ioctlsocket((SOCKET)fd, FIONBIO, &m);
+	SetHandleInformation((HANDLE)(SOCKET)fd, HANDLE_FLAG_INHERIT, 0);
 }
 static bool inProgress()
 {
@@ -47,9 +48,10 @@ static void sockClose(intptr_t fd)
 {
 	::close((int)fd);
 }
-static void sockNonBlocking(intptr_t fd)
+static void sockNonBlocking(intptr_t fd) /* also: not handed to processes OBS starts (recorders) */
 {
 	fcntl((int)fd, F_SETFL, fcntl((int)fd, F_GETFL, 0) | O_NONBLOCK);
+	fcntl((int)fd, F_SETFD, fcntl((int)fd, F_GETFD, 0) | FD_CLOEXEC);
 }
 static bool inProgress()
 {

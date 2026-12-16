@@ -32,6 +32,11 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QThread>
+#ifdef __linux__
+#include <csignal>
+#include <unistd.h>
+#endif
 
 static ExternalOutputManager *g_outputs = nullptr;
 
@@ -1716,6 +1721,18 @@ static QString completeTemplate(QString t, bool isFile)
 	return t;
 }
 
+/* FLV holds one audio track: given more, FFmpeg's muxer writes nothing at all, so a
+ * recording to .flv keeps only the first of its tracks */
+static uint32_t tracksForFile(obs_data_t *s, uint32_t buses)
+{
+	if (!(buses & (buses - 1)))
+		return buses;
+	const QString t = completeTemplate(QString::fromUtf8(obs_data_get_string(s, "target")), true);
+	if (QFileInfo(t).suffix().compare(QLatin1String("flv"), Qt::CaseInsensitive) != 0)
+		return buses;
+	return buses & (~buses + 1);
+}
+
 static QString fillPlaceholders(QString t, const QString &name, const QDateTime &now)
 {
 	QString safeName = name;
@@ -1959,14 +1976,23 @@ void ExternalOutputManager::recoverRecording(ExternalOutput *o, bool isRec, cons
 	} else {
 		fail(o, why);
 	}
-	if (tries.size() >= 5) {
-		const QString msg = QStringLiteral("Recording stopped: %1 (gave up after 5 restarts in 2 minutes)").arg(why);
+	/* a full disk doesn't get better by trying again: say so at once */
+	const QString folder = QFileInfo(o->recPath).absolutePath();
+	const QStorageInfo disk(folder);
+	const bool diskFull = !o->recPath.isEmpty() && disk.isValid() && disk.bytesAvailable() >= 0 &&
+			      disk.bytesAvailable() < 100LL * 1024 * 1024;
+	if (tries.size() >= 5 || diskFull) {
+		const QString msg = diskFull ? QStringLiteral("Recording stopped: the disk is full (%1)").arg(folder)
+					     : QStringLiteral("Recording stopped: %1 (gave up after 5 restarts in 2 "
+							      "minutes)")
+						       .arg(why);
 		if (isRec)
 			o->recError = msg;
 		else
 			o->lastError = msg;
-		obs_log(LOG_ERROR, "Recording of '%s' stopped for good: %s", o->name.toUtf8().constData(),
-			why.toUtf8().constData());
+		obs_log(LOG_ERROR, "Recording of '%s' %s", o->name.toUtf8().constData(),
+			diskFull ? QStringLiteral("stopped for good: the disk is full (%1)").arg(folder).toUtf8().constData()
+				 : QStringLiteral("stopped for good: %1").arg(why).toUtf8().constData());
 		emit outputStateChanged(id);
 		return;
 	}
@@ -2168,8 +2194,9 @@ bool ExternalOutputManager::start(const QString &id)
 	if (encoded) {
 		o->videoEncoder = createVideoEncoder(o, o->settings, QString(), err);
 		/* recorders can carry several buses as separate tracks; streams carry one */
-		uint32_t buses = o->kind == "record" ? (uint32_t)obs_data_get_int(o->settings, "audio_buses")
-						     : (1u << bus);
+		uint32_t buses = o->kind == "record"
+					 ? tracksForFile(o->settings, (uint32_t)obs_data_get_int(o->settings, "audio_buses"))
+					 : (1u << bus);
 		if (!o->videoEncoder || !createAudioEncoders(o, o->settings, buses, QString(), o->audioEncoders, err,
 							     o->audioTap.get())) {
 			fail(o, err);
@@ -2315,6 +2342,7 @@ bool ExternalOutputManager::startRecording(const QString &id)
 		uint32_t buses = (uint32_t)obs_data_get_int(r, "audio_buses");
 		if (!supportsAudio(o->kind) && !buses)
 			buses = 1;
+		buses = tracksForFile(r, buses);
 		if (!o->recVideoEncoder || !createAudioEncoders(o, r, buses, "rec ", o->recAudioEncoders, err)) {
 			failRec(o, err);
 			return false;
@@ -2531,6 +2559,38 @@ QString ExternalOutputManager::recordButtonFile()
 	return o && isRecording(t) ? o->recPath : QString();
 }
 
+QString ExternalOutputManager::recordingProblem(const QString &id)
+{
+	ExternalOutput *o = byId(id);
+	if (!o)
+		return QString();
+	const bool main = o->kind == "record";
+	const QString &e = main ? o->lastError : o->recError;
+	if (main ? o->mainRecoverPending : o->recRecoverPending)
+		return e;
+	if (!isRecording(id) && e.startsWith(QLatin1String("Recording stopped")))
+		return e;
+	return QString();
+}
+
+QString ExternalOutputManager::recordButtonProblem()
+{
+	const QString t = resolveRecordTarget(false);
+	return t.isEmpty() || t == kRecordObs ? QString() : recordingProblem(t);
+}
+
+QString ExternalOutputManager::multiCorderProblem()
+{
+	QStringList lines;
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && inMultiCorder(o.get())) {
+			const QString p = recordingProblem(o->id);
+			if (!p.isEmpty())
+				lines << o->name + ": " + p;
+		}
+	return lines.join('\n');
+}
+
 QString ExternalOutputManager::recordTargetLabel()
 {
 	const QString t = resolveRecordTarget(false);
@@ -2560,16 +2620,103 @@ QString ExternalOutputManager::recordTargetFeed()
 /* ------------------------------------------------------------------ */
 /* teardown                                                           */
 
+static bool isFileWriter(obs_output_t *out)
+{
+	const char *type = out ? obs_output_get_id(out) : nullptr;
+	return type && strcmp(type, "ffmpeg_muxer") == 0;
+}
+
+/* OBS before 31 has a race in its recorder process (obs-ffmpeg-mux): now and then, as a
+ * recording stops, that process waits forever for its own file-writing thread. OBS waits for
+ * the process on the render thread of that picture (every output of it freezes), and releasing
+ * the recorder would wait for it too. Such a process is one OBS has already told to finish (it
+ * closed the process's input) that uses no CPU between two looks: it is ended, which lets OBS
+ * carry on. Only the last moments of that file can be missing. */
+static bool rescueHungWriterPossible()
+{
+#ifdef __linux__
+	return obs_get_version() < MAKE_SEMANTIC_VERSION(31, 0, 0);
+#else
+	return false;
+#endif
+}
+
+bool ExternalOutputManager::rescueHungWriter(Retiring &r)
+{
+#ifdef __linux__
+	if (!rescueHungWriterPossible() || r.recordedPath.isEmpty())
+		return false;
+	const QByteArray want = QFile::encodeName(r.recordedPath);
+	const QByteArray self = QByteArray::number((int)getpid());
+	auto link = [](const QByteArray &path) {
+		char buf[256];
+		const ssize_t n = readlink(path.constData(), buf, sizeof(buf) - 1);
+		return n > 0 ? QByteArray(buf, (qsizetype)n) : QByteArray();
+	};
+	const QStringList procs = QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+	for (const QString &e : procs) {
+		bool num = false;
+		const int pid = e.toInt(&num);
+		if (!num)
+			continue;
+		const QByteArray dir = "/proc/" + e.toLatin1();
+		QFile st(QString::fromLatin1(dir + "/stat"));
+		if (!st.open(QIODevice::ReadOnly))
+			continue;
+		const QByteArray stat = st.readAll();
+		const qsizetype close = stat.lastIndexOf(')');
+		/* after the name: state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime */
+		const QList<QByteArray> f = close < 0 ? QList<QByteArray>() : stat.mid(close + 2).split(' ');
+		if (f.size() < 13 || f[1] != self)
+			continue;
+		QFile cl(QString::fromLatin1(dir + "/cmdline"));
+		if (!cl.open(QIODevice::ReadOnly))
+			continue;
+		const QList<QByteArray> argv = cl.readAll().split('\0');
+		if (argv.size() < 2 || !argv[0].endsWith("obs-ffmpeg-mux") || argv[1] != want)
+			continue;
+		const unsigned long long cpu = f[11].toULongLong() + f[12].toULongLong();
+		const QByteArray input = link(dir + "/fd/0");
+		bool fed = !input.startsWith("pipe:");
+		if (!fed) {
+			const QStringList mine = QDir("/proc/self/fd").entryList(QDir::System | QDir::NoDotAndDotDot);
+			for (const QString &fd : mine)
+				if (link("/proc/self/fd/" + fd.toLatin1()) == input) {
+					fed = true; /* OBS still writes to it: not this race */
+					break;
+				}
+		}
+		if (fed || r.hungPid != pid || r.hungCpu != cpu) {
+			r.hungPid = fed ? 0 : pid;
+			r.hungCpu = cpu;
+			return false;
+		}
+		kill(pid, SIGKILL);
+		obs_log(LOG_ERROR,
+			"The recorder process for %s hung as it closed the file (a bug in OBS before version 31) "
+			"and was ended. The last moments of that file may be missing: update OBS to 31 or newer.",
+			r.recordedPath.toUtf8().constData());
+		r.hungPid = 0;
+		return true;
+	}
+#else
+	(void)r;
+#endif
+	return false;
+}
+
 void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 {
 	if (r.output && force && r.mayStop && obs_output_active(r.output))
 		obs_output_force_stop(r.output);
-	/* stopped before its first frame arrived: the file is a bare header that players call
-	 * damaged. Only then (no frame, a few KB) is it removed. */
-	if (r.output && !r.recordedPath.isEmpty() && !force && obs_output_get_total_frames(r.output) == 0) {
+	/* stopped before its first picture reached the file (Record pressed twice in a row): the
+	 * file is a bare header that players call damaged. Only then (no frame and a few KB, or
+	 * under 2 KB, too small for a single picture) is it removed. */
+	if (r.output && !r.recordedPath.isEmpty() && !force) {
 		QFileInfo fi(r.recordedPath);
-		if (fi.isFile() && fi.size() < 16 * 1024 && QFile::remove(r.recordedPath))
-			obs_log(LOG_INFO, "Removed %s: the recording stopped before its first frame",
+		const bool noFrame = obs_output_get_total_frames(r.output) == 0 && fi.size() < 16 * 1024;
+		if (fi.isFile() && (noFrame || fi.size() < 2048) && QFile::remove(r.recordedPath))
+			obs_log(LOG_INFO, "Removed %s: the recording stopped before its first picture",
 				r.recordedPath.toUtf8().constData());
 	}
 	r.output = nullptr;
@@ -2699,6 +2846,18 @@ void ExternalOutputManager::pollStats()
 	for (size_t i = 0; i < m_retiring.size();) {
 		Retiring &r = m_retiring[i];
 		bool done = !r.output || !obs_output_active(r.output);
+		if (!done && now > r.deadline && isFileWriter(r.output)) {
+			/* Still finishing its file. Stopping it harder doesn't help a recorder, and letting
+			 * go of it would wait for it right here, freezing Tallyfox: keep waiting. */
+			if (!r.lateNoted)
+				obs_log(LOG_WARNING, "Recorder '%s' is still finishing its file 15 s after it was stopped",
+					obs_output_get_name(r.output));
+			r.lateNoted = true;
+			rescueHungWriter(r);
+			r.deadline = now + 2500;
+			i++;
+			continue;
+		}
 		if ((done && now >= r.notBefore) || now > r.deadline) {
 			finishRetiring(r, !done);
 			m_retiring.erase(m_retiring.begin() + (std::ptrdiff_t)i);
@@ -3034,6 +3193,12 @@ void ExternalOutputManager::shutdown()
 		const bool fileWriter = type && (strcmp(type, "ffmpeg_muxer") == 0 || strcmp(type, "replay_buffer") == 0);
 		if (r.output && r.mayStop && !r.wasActive && !fileWriter && !obs_output_active(r.output))
 			obs_output_force_stop(r.output);
+		/* a recorder still finishing its file: letting go of it waits for that. One whose
+		 * process hung (OBS before 31) would never finish, so look for that meanwhile. */
+		while (r.output && isFileWriter(r.output) && obs_output_active(r.output) && rescueHungWriterPossible()) {
+			QThread::msleep(500);
+			rescueHungWriter(r);
+		}
 		finishRetiring(r, true);
 	}
 	m_retiring.clear();

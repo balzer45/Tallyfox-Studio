@@ -161,6 +161,11 @@ public:
 	bool startRecordButton(QString *error = nullptr);
 	void stopRecordButton();
 	QString recordButtonFile(); /* the file the Record button is writing now */
+	/* why a recording isn't running as it should (cut off and being restarted, or stopped by
+	 * itself): "" when all is well. Starting it again clears it. */
+	QString recordingProblem(const QString &id);
+	QString recordButtonProblem();
+	QString multiCorderProblem();
 	QString recordTargetLabel(); /* "Program recording", "OBS recording"...*/
 	/* the same as an id for remote controls: "program", "clean", "input:<key>", "obs", "output:<id>"… */
 	QString recordTargetFeed();
@@ -324,8 +329,12 @@ private:
 		bool mayStop = true;          /* false: it stopped by itself, never stop it again */
 		bool wasActive = false;       /* running when it was let go of (stopped then, if mayStop) */
 		QString recordedPath;         /* a recorder's file: removed if not one frame reached it */
+		bool lateNoted = false;       /* logged that it is taking long to finish its file */
+		int hungPid = 0;              /* its recorder process, as last looked at (OBS before 31) */
+		unsigned long long hungCpu = 0;
 	};
 	void finishRetiring(Retiring &r, bool force);
+	static bool rescueHungWriter(Retiring &r);
 
 	std::vector<std::unique_ptr<ExternalOutput>> m_outputs;
 	/* shared renders and encoders, alive while an output or recorder uses them */

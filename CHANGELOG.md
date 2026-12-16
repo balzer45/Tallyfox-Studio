@@ -3,6 +3,20 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.35.1
+
+### Added
+- **Record and MultiCorder warn on their button** when a recording was cut off or stopped by itself (a full disk, an unplugged drive, a recorder that quit): the button shows ⚠ with an amber border, and its tooltip says what happened. Starting it again clears the warning.
+
+### Fixed
+- **Recordings to FLV came out empty** when they had more than one audio track (FLV holds only one). They now keep the first track, and the Format list says so.
+- **Tallyfox could freeze** a few seconds after recordings were stopped, if one of them was still finishing its file: letting go of it waited on the main window. It now waits in the background.
+- **Linux with OBS older than 31**: OBS's recorder process can hang as it closes a file (an OBS bug, fixed in OBS 31), which froze every output of that picture and could stop OBS from quitting. Tallyfox now spots such a process and ends it, so the picture and the other recordings carry on, and the log says to update OBS. Only the last moments of that one file can be missing.
+- **Pressing Record twice in quick succession** no longer leaves unplayable files of a few hundred bytes behind: a file that didn't get a single picture is removed.
+- **A full disk** stops the recording at once with "the disk is full (folder)" instead of trying five more times.
+- The **file icon** that drops into the Record button when a recording ends was invisible (since the settings gears came). It shows again: click it to open the folder, or right-click it to play the file or copy its path.
+- The processes OBS starts (such as recorders) no longer inherit Tallyfox's web API, tally and PTZ connections, so a leftover process can't keep the API port busy.
+
 ## 0.35.0
 
 ### Added

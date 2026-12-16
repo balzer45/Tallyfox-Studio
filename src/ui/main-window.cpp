@@ -126,12 +126,11 @@ QPushButton#ovBtn { min-height: 18px; padding: 1px 4px; font-size: 11px; text-al
 QScrollArea#switchScroll QScrollBar:vertical { background: #1b1d21; width: 10px; border-radius: 5px; }
 QScrollArea#switchScroll QScrollBar::handle:vertical { background: #6b7280; min-height: 24px; border-radius: 5px; }
 QScrollArea#switchScroll QScrollBar::add-line:vertical, QScrollArea#switchScroll QScrollBar::sub-line:vertical { height: 0; }
-QToolButton#recFileBtn { background: transparent; border: none; padding: 0; }
-QToolButton#recFileBtn:hover { background: rgba(255, 255, 255, 40); border-radius: 3px; }
 QToolButton#chooseBtns { background: transparent; border: none; color: #8b919a; font-size: 11px; }
 QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; font-weight: 600; }
 QPushButton#barBtn { min-width: 84px; font-weight: 600; }
 QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
+QPushButton#barBtn[warn="true"] { border: 2px solid #f59e0b; color: #fcd34d; }
 QToolButton { background: #33373e; border: 1px solid #454a52; border-radius: 4px; padding: 3px; }
 QSpinBox, QDoubleSpinBox, QLineEdit, QComboBox, QPlainTextEdit, QKeySequenceEdit { background: #15171a; border: 1px solid #454a52; border-radius: 3px; padding: 3px; }
 QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QCheckBox:disabled, QLabel:disabled { color: #5a5f68; border-color: #30343a; }
@@ -3171,6 +3170,11 @@ QWidget *OpenMixWindow::buildBottomBar()
 	SettingsGear::attach(m_recBtn);
 	m_recFileBtn = new QToolButton(m_recBtn);
 	m_recFileBtn->setObjectName("recFileBtn");
+	/* its own sheet: the gear pads the Record button's text with a padding-left that would
+	 * otherwise reach this little button too and squeeze its icon out of sight */
+	m_recFileBtn->setStyleSheet(QStringLiteral("QToolButton{background:transparent;border:none;padding:0;}"
+						   "QToolButton:hover{background:rgba(255,255,255,40);"
+						   "border-radius:3px;}"));
 	m_recFileBtn->setFocusPolicy(Qt::NoFocus);
 	m_recFileBtn->setCursor(Qt::PointingHandCursor);
 	m_recFileBtn->setIcon(recordedFileIcon());
@@ -3578,17 +3582,38 @@ void OpenMixWindow::refreshStatus()
 	}
 	setProp(m_recBtn, "active", OUTPUTS->recordButtonActive());
 	{
-		const QString tip = QStringLiteral("Record: %1\nRight-click for the recording settings and to choose "
-						   "the output it records")
-					    .arg(OUTPUTS->recordTargetLabel());
+		/* a recording that was cut off or stopped by itself shows on its button, not only in the log */
+		const QString problem = OUTPUTS->recordButtonProblem();
+		setProp(m_recBtn, "warn", !problem.isEmpty());
+		const QString text = problem.isEmpty() ? QStringLiteral("Record") : QStringLiteral("⚠ Record");
+		if (m_recBtn->text() != text)
+			m_recBtn->setText(text);
+		QString tip = QStringLiteral("Record: %1\nRight-click for the recording settings and to choose "
+					     "the output it records")
+				      .arg(OUTPUTS->recordTargetLabel());
+		if (!problem.isEmpty())
+			tip = "⚠ " + problem + "\n\n" + tip;
 		if (m_recBtn->toolTip() != tip)
 			m_recBtn->setToolTip(tip);
 	}
 	setProp(m_streamBtn, "active", OUTPUTS->streamButtonActive());
 	setProp(m_vcamBtn, "active", obs_frontend_virtualcam_active());
 	setProp(m_extBtn, "active", OUTPUTS->anyActive(ExternalOutputManager::Group::External));
-	if (m_multiBtn)
+	if (m_multiBtn) {
 		setProp(m_multiBtn, "active", OUTPUTS->multiCorderActive());
+		const QString problem = OUTPUTS->multiCorderProblem();
+		setProp(m_multiBtn, "warn", !problem.isEmpty());
+		const QString text = problem.isEmpty() ? QStringLiteral("MultiCorder") : QStringLiteral("⚠ MultiCorder");
+		if (m_multiBtn->text() != text)
+			m_multiBtn->setText(text);
+		QString tip = QStringLiteral("Record everything ticked in MultiCorder at once, each to its own file in "
+					     "one folder: Program and other pictures, outputs, inputs on their own "
+					     "(isolated audio). The gear chooses what it records, where and how.");
+		if (!problem.isEmpty())
+			tip = "⚠ " + problem + "\n\n" + tip;
+		if (m_multiBtn->toolTip() != tip)
+			m_multiBtn->setToolTip(tip);
+	}
 	int n = 0, active = 0, sn = 0, sActive = 0;
 	for (int i = 0; i < OUTPUTS->count(); i++) {
 		ExternalOutput *o = OUTPUTS->at(i);
