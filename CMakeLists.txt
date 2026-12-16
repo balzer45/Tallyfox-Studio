@@ -92,6 +92,8 @@ target_sources(
     src/input-audio-tap.hpp
     src/projects.cpp
     src/projects.hpp
+    src/video-settings.cpp
+    src/video-settings.hpp
     src/zip-store.cpp
     src/zip-store.hpp
     src/updater.cpp

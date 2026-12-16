@@ -6,6 +6,7 @@
 #include "dialogs.hpp"
 #include "obs-display.hpp"
 #include "box-canvas.hpp"
+#include "../video-settings.hpp"
 #include "../engine.hpp"
 #include "../functions.hpp"
 #include "../outputs.hpp"
@@ -414,56 +415,186 @@ static uint32_t busChecksMask(const std::vector<QCheckBox *> &checks)
 	return m;
 }
 
-static QComboBox *makeContainerCombo(QWidget *parent, QLineEdit *target)
+/* ------------------------------------------------------------------ */
+/* RecordFileWidget                                                   */
+
+static const char *const kDateTimeSuffix = " - {date} - {time}";
+static const char *const kTakeWord = " - Take";
+enum AddToName { AddDateTime = 0, AddTake = 1, AddNothing = 2 };
+
+RecordFileWidget::RecordFileWidget(obs_data_t *s, bool fixedName, std::function<QString()> previewName,
+				   QWidget *parent)
+	: QWidget(parent),
+	  m_fixedName(fixedName),
+	  m_previewName(std::move(previewName))
 {
-	auto *c = new QComboBox(parent);
-	c->addItem("Matroska (.mkv) - crash-safe, recommended", "mkv");
-	c->addItem("QuickTime (.mov)", "mov");
-	c->addItem("MP4 (.mp4)", "mp4");
-	c->addItem("MPEG-TS (.ts)", "ts");
-	c->addItem("FLV (.flv)", "flv");
-	int i = c->findData(QFileInfo(target->text()).suffix().toLower());
-	if (i >= 0)
-		c->setCurrentIndex(i);
-	QObject::connect(c, &QComboBox::currentIndexChanged, target, [c, target]() {
-		QString t = target->text();
-		QString ext = QFileInfo(t).suffix();
-		if (!ext.isEmpty())
-			t.chop(ext.size() + 1);
-		target->setText(t + "." + c->currentData().toString());
+	auto *form = new QFormLayout(this);
+	form->setContentsMargins(0, 0, 0, 0);
+
+	m_folder = new QLineEdit(this);
+	auto *browse = new QPushButton("Choose…", this);
+	connect(browse, &QPushButton::clicked, this, [this]() {
+		const QString d = QFileDialog::getExistingDirectory(this, "Save recordings in", m_folder->text());
+		if (!d.isEmpty())
+			m_folder->setText(QDir::toNativeSeparators(d));
 	});
-	return c;
+	auto *frow = new QHBoxLayout();
+	frow->addWidget(m_folder, 1);
+	frow->addWidget(browse);
+	form->addRow("Folder", frow);
+
+	if (!m_fixedName) {
+		m_fileName = new QLineEdit(this);
+		m_fileName->setPlaceholderText("the name of what it records (Program, Camera 1…)");
+		m_fileName->setToolTip("The file name, without the folder or the format. Left empty, the file is named "
+				       "after what it records.");
+		form->addRow("File name", m_fileName);
+	}
+
+	m_addTo = new QComboBox(this);
+	m_addTo->addItem(QStringLiteral("The date and time  (Name - %1)")
+				 .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd - HH.mm.ss")),
+			 AddDateTime);
+	m_addTo->addItem("A take number that counts up  (Name - Take 1, Take 2…)", AddTake);
+	m_addTo->addItem("Nothing  (the same name again gets (2), (3)…)", AddNothing);
+	form->addRow("Add to the name", m_addTo);
+
+	m_takeRow = new QWidget(this);
+	auto *tl = new QHBoxLayout(m_takeRow);
+	tl->setContentsMargins(0, 0, 0, 0);
+	m_take = new QSpinBox(m_takeRow);
+	m_take->setRange(1, 999999999);
+	m_take->setToolTip("Goes up by one after each recording. Numbers already used by a file in the folder "
+			   "are skipped, so nothing is ever recorded over.");
+	tl->addWidget(m_take);
+	tl->addStretch(1);
+	form->addRow("Next take", m_takeRow);
+
+	m_format = new QComboBox(this);
+	m_format->addItem("MKV - survives a crash or power cut (recommended)", "mkv");
+	m_format->addItem("MP4", "mp4");
+	m_format->addItem("MOV (QuickTime)", "mov");
+	m_format->addItem("MPEG-TS", "ts");
+	m_format->addItem("FLV", "flv");
+	m_format->setToolTip("MP4 and MOV files are unreadable if the recording is cut off (a crash, a power "
+			     "cut, a full disk). MKV keeps everything recorded up to that moment; OBS's File > "
+			     "Remux Recordings turns it into MP4 afterwards.");
+	form->addRow("Format", m_format);
+
+	m_next = new QLabel(this);
+	m_next->setWordWrap(true);
+	m_next->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	m_next->setStyleSheet("color:#9aa3ad;");
+	form->addRow("Next file", m_next);
+
+	connect(m_folder, &QLineEdit::textChanged, this, [this]() { refreshPreview(); });
+	if (m_fileName)
+		connect(m_fileName, &QLineEdit::textChanged, this, [this]() { refreshPreview(); });
+	connect(m_addTo, &QComboBox::currentIndexChanged, this, [this]() { refreshPreview(); });
+	connect(m_take, &QSpinBox::valueChanged, this, [this]() { refreshPreview(); });
+	connect(m_format, &QComboBox::currentIndexChanged, this, [this]() { refreshPreview(); });
+	load(s);
 }
 
-
-/* "Number the files" plus a line showing the file the next recording writes */
-static QCheckBox *addFileNamingRows(QFormLayout *form, QWidget *page, QLineEdit *target, obs_data_t *s,
-				    QLineEdit *nameEdit)
+void RecordFileWidget::load(obs_data_t *s)
 {
-	target->setPlaceholderText(QStringLiteral("empty = %1").arg(ExternalOutputManager::defaultRecordTarget()));
-	auto *number = new QCheckBox("Number the files: +1 after each recording (Heat 1, Heat 2, Heat 3…)", page);
-	number->setChecked(obs_data_get_bool(s, "number"));
-	number->setToolTip("The number at the end of the file name goes up by one after each recording, and the "
-			   "File box shows the next one. With no number in the name, \" 1\" is added. Numbers "
-			   "already used by a file in the folder are skipped.");
-	form->addRow("", number);
-	auto *next = new QLabel(page);
-	next->setWordWrap(true);
-	next->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	next->setStyleSheet("color:#9aa3ad;");
-	form->addRow("Next file", next);
-	auto update = [target, number, next, nameEdit]() {
-		OBSDataAutoRelease tmp = obs_data_create();
-		obs_data_set_string(tmp, "target", target->text().toUtf8().constData());
-		obs_data_set_bool(tmp, "number", number->isChecked());
-		next->setText(ExternalOutputManager::previewTarget(tmp, nameEdit ? nameEdit->text() : QString()));
-	};
-	QObject::connect(target, &QLineEdit::textChanged, next, update);
-	QObject::connect(number, &QCheckBox::toggled, next, update);
-	if (nameEdit)
-		QObject::connect(nameEdit, &QLineEdit::textChanged, next, update);
-	update();
-	return number;
+	/* read the template back as folder / name / what is added / format */
+	QString t = QString::fromUtf8(obs_data_get_string(s, "target")).trimmed();
+	if (t.isEmpty())
+		t = ExternalOutputManager::defaultRecordTarget();
+	if (t == "~")
+		t = QDir::homePath() + "/";
+	else if (t.startsWith("~/"))
+		t = QDir::homePath() + t.mid(1);
+	if (t.endsWith('/') || t.endsWith('\\') || QFileInfo(t).isDir())
+		t = QDir(t).absolutePath() + "/" + QLatin1String(ExternalOutputManager::kDefaultFileName) + ".mkv";
+	static const QStringList exts = {"mkv", "mov", "mp4", "ts", "flv"};
+	QFileInfo fi(t);
+	QString ext = fi.suffix().toLower();
+	QString base = fi.fileName();
+	if (exts.contains(ext))
+		base.chop(ext.size() + 1);
+	else
+		ext = "mkv";
+	QString folder = fi.path();
+	if (folder.isEmpty() || folder == "." || QDir::isRelativePath(folder))
+		folder = QDir::isRelativePath(folder) && folder != "." && !folder.isEmpty()
+				 ? ExternalOutputManager::defaultRecordFolder() + "/" + folder
+				 : ExternalOutputManager::defaultRecordFolder();
+	int mode = AddNothing;
+	qint64 take = 1;
+	if (base.endsWith(QLatin1String(kDateTimeSuffix))) {
+		mode = AddDateTime;
+		base.chop((int)strlen(kDateTimeSuffix));
+	} else if (base.contains("{date}") || base.contains("{time}")) {
+		/* a template from before 0.35 ("{name} {date} {time}"): the same idea, said plainly */
+		mode = AddDateTime;
+		base.remove("{date}").remove("{time}");
+		static const QRegularExpression edges(QStringLiteral("^[\\s_-]+|[\\s_-]+$"));
+		base.remove(edges);
+		if (base.isEmpty())
+			base = QStringLiteral("{name}");
+	} else if (obs_data_get_bool(s, "number")) {
+		mode = AddTake;
+		/* "Name - Take 3", or a name numbered before 0.35 ("Heat 3", "Interview #0") */
+		static const QRegularExpression takeRe(QStringLiteral("^(.*) - Take (\\d{1,9})$"));
+		static const QRegularExpression legacyRe(QStringLiteral("^(.*?)[\\s#_-]*(\\d{1,9})$"));
+		QRegularExpressionMatch m = takeRe.match(base);
+		if (!m.hasMatch())
+			m = legacyRe.match(base);
+		if (m.hasMatch() && !m.captured(1).trimmed().isEmpty()) {
+			base = m.captured(1).trimmed();
+			take = std::max<qint64>(1, m.captured(2).toLongLong());
+		}
+	}
+
+	if (m_fileName) {
+		/* the name written out, so this box is the one place it is set */
+		if (base == "{name}" && m_previewName)
+			base = m_previewName().trimmed();
+		m_fileName->setText(base == "{name}" ? QString() : base);
+	}
+	m_folder->setText(QDir::toNativeSeparators(folder));
+	m_addTo->setCurrentIndex(std::max(0, m_addTo->findData(mode)));
+	m_take->setValue((int)std::clamp<qint64>(take, 1, 999999999));
+	m_format->setCurrentIndex(std::max(0, m_format->findData(ext)));
+	refreshPreview();
+}
+
+QString RecordFileWidget::composeTarget() const
+{
+	QString folder = QDir::fromNativeSeparators(m_folder->text().trimmed());
+	if (folder.isEmpty())
+		folder = ExternalOutputManager::defaultRecordFolder();
+	while (folder.size() > 1 && folder.endsWith('/'))
+		folder.chop(1);
+	QString name = m_fileName ? m_fileName->text().trimmed() : QString();
+	/* a name, not a path: no folder separators or characters files can't have */
+	name.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_");
+	if (name.isEmpty())
+		name = QStringLiteral("{name}");
+	const int mode = m_addTo->currentData().toInt();
+	if (mode == AddDateTime)
+		name += QLatin1String(kDateTimeSuffix);
+	else if (mode == AddTake)
+		name += QLatin1String(kTakeWord) + " " + QString::number(m_take->value());
+	return folder + "/" + name + "." + m_format->currentData().toString();
+}
+
+void RecordFileWidget::save(obs_data_t *s) const
+{
+	obs_data_set_string(s, "target", composeTarget().toUtf8().constData());
+	obs_data_set_bool(s, "number", m_addTo->currentData().toInt() == AddTake);
+}
+
+void RecordFileWidget::refreshPreview()
+{
+	if (QFormLayout *f = qobject_cast<QFormLayout *>(layout()))
+		f->setRowVisible(m_takeRow, m_addTo->currentData().toInt() == AddTake);
+	OBSDataAutoRelease tmp = obs_data_create();
+	save(tmp);
+	const QString name = m_previewName ? m_previewName() : QStringLiteral("Program");
+	m_next->setText(QDir::toNativeSeparators(ExternalOutputManager::previewTarget(tmp, name)));
 }
 
 /* ------------------------------------------------------------------ */
@@ -2126,8 +2257,6 @@ OutputsDialog::OutputsDialog(ExternalOutputManager::Group group, QWidget *parent
 	QPushButton *rec = mk("● Record");
 	rec->setToolTip("Record the selected output to its own file (settings on its Recording tab)");
 	QPushButton *stopRec = mk("Stop Rec");
-	QPushButton *multi = mk("MultiCorder");
-	multi->setToolTip("Start / stop recording every output ticked 'Include in MultiCorder'");
 	root->addLayout(row);
 	connect(rec, &QPushButton::clicked, this, [this]() {
 		QString id = selectedId();
@@ -2140,10 +2269,7 @@ OutputsDialog::OutputsDialog(ExternalOutputManager::Group group, QWidget *parent
 		OUTPUTS->stopRecording(selectedId());
 		reload();
 	});
-	connect(multi, &QPushButton::clicked, this, [this]() {
-		OUTPUTS->multiCorderActive() ? OUTPUTS->stopMultiCorder() : OUTPUTS->startMultiCorder();
-		reload();
-	});
+
 
 	connect(edit, &QPushButton::clicked, this, [this]() { editOutput(selectedId()); });
 	connect(del, &QPushButton::clicked, this, [this]() {
@@ -2283,7 +2409,7 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	ExternalOutput *o = OUTPUTS->byId(id);
 	m_kind = o->kind;
 	setWindowTitle("Configure Output - " + ExternalOutputManager::kindLabel(o->kind));
-	resize(640, 600);
+	resize(720, 640);
 	auto *root = new QVBoxLayout(this);
 	auto *tabs = new QTabWidget(this);
 	root->addWidget(tabs, 1);
@@ -2294,6 +2420,9 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	tabs->addTab(general, "General");
 	m_name = new QLineEdit(o->name, this);
 	form->addRow("Name", m_name);
+	/* the Record button's recorder: its file name (File tab) is the only name it has */
+	if (o->kind == "record" && ExternalOutputManager::recorderRole(o) == "button")
+		form->setRowVisible(m_name, false);
 
 	m_feed = new QComboBox(this);
 	m_feed->addItem("Program", "program");
@@ -2305,6 +2434,20 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 	for (int i = 0; i < ENGINE->inputCount(); i++) {
 		Input *in = ENGINE->inputAt(i);
 		m_feed->addItem(QStringLiteral("Input %1: %2 (ISO)").arg(i + 1).arg(in->title), "input:" + in->key);
+	}
+	/* a recorder can record exactly what an output sends */
+	if (o->kind == "record") {
+		bool outSep = false;
+		for (int i = 0; i < OUTPUTS->count(); i++) {
+			ExternalOutput *x = OUTPUTS->at(i);
+			if (!x || x->kind == "record" || x->kind == "replay" || x->id == o->id)
+				continue;
+			if (!outSep) {
+				m_feed->insertSeparator(m_feed->count());
+				outSep = true;
+			}
+			m_feed->addItem(QStringLiteral("Output: %1 (what it sends)").arg(x->name), "output:" + x->id);
+		}
 	}
 	/* any OBS scene or source, so existing OBS setups can be routed too */
 	QString masterUuid = QString::fromUtf8(obs_source_get_uuid(ENGINE->masterSource()));
@@ -2545,6 +2688,8 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 			     "this for an output you re-route during a show; it then renders on its own.");
 	if (o->kind != "display")
 		form->addRow("", m_ownMix);
+	else
+		m_ownMix->hide(); /* a screen always has its own render */
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &OutputEditDialog::accept);
@@ -2700,48 +2845,31 @@ void OutputEditDialog::writeStreamSettings(obs_data_t *s) const
 void OutputEditDialog::buildRecordTab(QTabWidget *tabs, obs_data_t *s)
 {
 	auto *page = new QWidget(tabs);
-	auto *form = new QFormLayout(page);
+	auto *v = new QVBoxLayout(page);
 	tabs->addTab(page, "File");
-	m_target = new QLineEdit(settingStr(s, "target"), page);
-	m_target->setToolTip("{name} {date} {time} are replaced each time the recording starts.");
-	auto *browse = new QPushButton("…", page);
-	connect(browse, &QPushButton::clicked, this, [this]() {
-		QString f = QFileDialog::getSaveFileName(this, "Record to", m_target->text(),
-							 "Video (*.mkv *.mov *.mp4 *.ts *.flv)");
-		if (!f.isEmpty())
-			m_target->setText(f);
-	});
-	auto *trow = new QHBoxLayout();
-	trow->addWidget(m_target, 1);
-	trow->addWidget(browse);
-	form->addRow("File", trow);
-	m_container = new QComboBox(page);
-	m_container->addItem("Matroska (.mkv) - crash-safe, recommended", "mkv");
-	m_container->addItem("QuickTime (.mov)", "mov");
-	m_container->addItem("MP4 (.mp4)", "mp4");
-	m_container->addItem("MPEG-TS (.ts)", "ts");
-	m_container->addItem("FLV (.flv)", "flv");
-	selectData(m_container, QFileInfo(m_target->text()).suffix().toLower());
-	connect(m_container, &QComboBox::currentIndexChanged, this, [this]() {
-		QString t = m_target->text();
-		QString ext = QFileInfo(t).suffix();
-		if (!ext.isEmpty())
-			t.chop(ext.size() + 1);
-		m_target->setText(t + "." + m_container->currentData().toString());
-	});
-	form->addRow("Container", m_container);
-	m_number = addFileNamingRows(form, page, m_target, s, m_name);
+	ExternalOutput *o = OUTPUTS->byId(m_id);
+	const QString role = o ? ExternalOutputManager::recorderRole(o) : QString();
+	/* MultiCorder's recordings are named after what they record, in its one folder */
+	const bool multi = role == "iso" || role == "iso_settings" || role == "extra";
+	QPointer<QLineEdit> nameEdit = m_name;
+	m_file = new RecordFileWidget(s, multi,
+				      [nameEdit]() { return nameEdit ? nameEdit->text() : QStringLiteral("Program"); },
+				      page);
+	v->addWidget(m_file);
+	if (m_name)
+		connect(m_name, &QLineEdit::textChanged, m_file, [this]() { m_file->refreshPreview(); });
+	auto *form = new QFormLayout();
 	m_muxer = new QLineEdit(settingStr(s, "muxer_settings"), page);
-	m_muxer->setPlaceholderText("optional FFmpeg muxer options, e.g. movflags=frag_keyframe+empty_moov");
+	m_muxer->setPlaceholderText("optional, for experts: FFmpeg muxer options, e.g. movflags=frag_keyframe+empty_moov");
 	form->addRow("Muxer options", m_muxer);
-	auto *hint = new QLabel("{name} {date} {time} are filled in each time the recording starts (the time on a "
-				"24-hour clock), so every take gets its own file. Leave it empty for \"output name - "
-				"date - time\" in your Movies folder, or give just a folder. A file that exists is never "
-				"recorded over. MKV survives a crash or power loss; use OBS's File > Remux "
-				"Recordings to make MP4 afterwards.",
+	v->addLayout(form);
+	auto *hint = new QLabel("Every recording gets its own file: a file that is already there is never recorded "
+				"over.",
 				page);
 	hint->setWordWrap(true);
-	form->addRow("", hint);
+	hint->setStyleSheet("color:#9aa1ab;");
+	v->addWidget(hint);
+	v->addStretch(1);
 }
 
 static QStringList kResolutions = {"3840x2160", "2560x1440", "1920x1080", "1600x900",
@@ -3004,18 +3132,16 @@ void OutputEditDialog::buildRecordingTab(QTabWidget *tabs, ExternalOutput *o)
 	tabs->addTab(scroll, "Recording");
 	auto *v = new QVBoxLayout(page);
 
-	auto *intro = new QLabel("Record exactly what this output carries - its feed, its overlays - to its own file, "
-				 "with its own audio buses. Start / stop it from the Outputs window, the MultiCorder "
-				 "button, shortcuts, triggers or the API (StartOutputRecording).",
+	auto *intro = new QLabel("This output's own recording: exactly what it sends, to its own file. Start it with "
+				 "● Record in the Outputs window, automatically below, or choose it for the Record "
+				 "button. To record it together with other things, tick it in MultiCorder instead (that "
+				 "uses MultiCorder's folder and quality).",
 				 page);
 	intro->setWordWrap(true);
 	v->addWidget(intro);
 
 	auto *form = new QFormLayout();
 	v->addLayout(form);
-	m_recMulti = new QCheckBox("Include in MultiCorder", page);
-	m_recMulti->setChecked(obs_data_get_bool(r, "multicorder"));
-	form->addRow("", m_recMulti);
 	m_recAuto = new QCheckBox("Record automatically whenever this output is running", page);
 	m_recAuto->setChecked(obs_data_get_bool(r, "auto"));
 	form->addRow("", m_recAuto);
@@ -3027,23 +3153,11 @@ void OutputEditDialog::buildRecordingTab(QTabWidget *tabs, ExternalOutput *o)
 					"If the stream is not running when recording starts, the settings below are used.");
 		form->addRow("", m_recShared);
 	}
-
-	m_recTarget = new QLineEdit(settingStr(r, "target"), page);
-	m_recTarget->setToolTip("{name} {date} {time} are replaced each time the recording starts.");
-	auto *browse = new QPushButton("…", page);
-	connect(browse, &QPushButton::clicked, this, [this]() {
-		QString f = QFileDialog::getSaveFileName(this, "Record to", m_recTarget->text(),
-							 "Video (*.mkv *.mov *.mp4 *.ts *.flv)");
-		if (!f.isEmpty())
-			m_recTarget->setText(f);
-	});
-	auto *trow = new QHBoxLayout();
-	trow->addWidget(m_recTarget, 1);
-	trow->addWidget(browse);
-	form->addRow("File", trow);
-	m_recContainer = makeContainerCombo(page, m_recTarget);
-	form->addRow("Container", m_recContainer);
-	m_recNumber = addFileNamingRows(form, page, m_recTarget, r, m_name);
+	QPointer<QLineEdit> nameEdit = m_name;
+	m_recFile = new RecordFileWidget(
+		r, false, [nameEdit]() { return nameEdit ? nameEdit->text() : QString(); }, page);
+	form->addRow(m_recFile);
+	connect(m_name, &QLineEdit::textChanged, m_recFile, [this]() { m_recFile->refreshPreview(); });
 	m_recMuxer = new QLineEdit(settingStr(r, "muxer_settings"), page);
 	m_recMuxer->setPlaceholderText("optional FFmpeg muxer options");
 	form->addRow("Muxer options", m_recMuxer);
@@ -3152,7 +3266,7 @@ void RecordSettingsDialog::fillTargets()
 	ExternalOutput *co = OUTPUTS->byId(cur);
 	m_target->blockSignals(true);
 	m_target->clear();
-	m_target->addItem("Tallyfox (choose the picture, sound, file and encoder below)", QString());
+	m_target->addItem("Tallyfox (choose the picture, sound, file and quality below)", QString());
 	m_target->addItem("OBS's own recording (Program, with OBS's recording settings)",
 			  QString::fromLatin1(ExternalOutputManager::kRecordObs));
 	/* any external output or stream: its own recording (its picture and sound, as sent) */
@@ -3160,7 +3274,9 @@ void RecordSettingsDialog::fillTargets()
 	bool sep = false;
 	for (int i = 0; i < OUTPUTS->count(); i++) {
 		ExternalOutput *o = OUTPUTS->at(i);
-		if (!o || o->kind == "record" || o->kind == "replay")
+		/* to record what an output sends, pick it as the picture; an output's own recording
+		   (its Recording tab) is only listed when it is the one chosen (older projects, the API) */
+		if (!o || o->kind == "record" || o->kind == "replay" || o != co)
 			continue;
 		if (!sep) {
 			m_target->insertSeparator(m_target->count());
@@ -3199,8 +3315,8 @@ void RecordSettingsDialog::showTarget(const QString &target)
 		m_note->setText("This output's own recording: its Recording tab (file name, numbering, format, "
 				"encoder, audio tracks). OK saves them.");
 	else
-		m_note->setText("What to record: the picture, its overlays and the audio tracks. File: the name, "
-				"numbering and format. Encoding: the encoder and quality. OK saves them.");
+		m_note->setText("General: what to record (Program, an input, an output…) and its sound. File: the "
+				"folder and file name. Encoding: the quality. OK saves them.");
 	if (!o)
 		return;
 	m_editor = new OutputEditDialog(o->id, m_holder);
@@ -3219,102 +3335,41 @@ void RecordSettingsDialog::showTarget(const QString &target)
 MultiCorderDialog::MultiCorderDialog(QWidget *parent) : QDialog(parent)
 {
 	setWindowTitle("MultiCorder");
-	resize(820, 640);
+	resize(760, 680);
 	auto *root = new QVBoxLayout(this);
-	auto *help = new QLabel("<b>MultiCorder</b> records everything ticked here at once, each to its own file: "
-				"outputs (exactly what each sends), inputs on their own (with their isolated audio) and "
-				"any extra pictures such as Clean or Multiview.",
+	auto *help = new QLabel("<b>MultiCorder</b> records everything ticked here at the same time, each to its own "
+				"file, all in one folder and named after what they record (Program, Camera 1, an "
+				"output's name…).",
 				this);
 	help->setWordWrap(true);
 	root->addWidget(help);
-	m_tabs = new QTabWidget(this);
-	root->addWidget(m_tabs, 1);
+	auto *tabs = new QTabWidget(this);
+	root->addWidget(tabs, 1);
 
-	auto makeTable = [this](const QStringList &headers) {
-		auto *t = new QTableWidget(0, (int)headers.size(), this);
-		t->setHorizontalHeaderLabels(headers);
-		t->setSelectionBehavior(QAbstractItemView::SelectRows);
-		t->setSelectionMode(QAbstractItemView::SingleSelection);
-		t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-		t->verticalHeader()->hide();
-		for (int c = 0; c < (int)headers.size() - 1; c++)
-			t->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
-		t->horizontalHeader()->setSectionResizeMode((int)headers.size() - 1, QHeaderView::Stretch);
-		return t;
-	};
-
-	/* ---- Outputs ---- */
+	/* ---- What to record ---- */
 	{
-		auto *page = new QWidget(m_tabs);
+		auto *page = new QWidget(tabs);
 		auto *v = new QVBoxLayout(page);
-		auto *h = new QLabel("Tick the outputs to record. Each records exactly what it sends, with the file and "
-				     "encoder set on its Recording tab (Recording settings…). Extra recordings record "
-				     "any picture without an output for it.",
-				     page);
-		h->setWordWrap(true);
-		v->addWidget(h);
-		m_outTable = makeTable({"Record", "Output", "Type", "Picture", "Now"});
-		v->addWidget(m_outTable, 1);
-		connect(m_outTable, &QTableWidget::cellDoubleClicked, this, [this](int row) {
-			if (QTableWidgetItem *it = m_outTable->item(row, 1))
-				editOutput(it->data(Qt::UserRole).toString());
+		m_tree = new QTreeWidget(page);
+		m_tree->setColumnCount(3);
+		m_tree->setHeaderLabels({"Record", "Sound", "Now"});
+		m_tree->setRootIsDecorated(false);
+		m_tree->setItemsExpandable(false);
+		m_tree->setSelectionMode(QAbstractItemView::NoSelection);
+		m_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+		m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+		m_tree->header()->setStretchLastSection(true);
+		/* a box you can see when it is empty, on every theme */
+		m_tree->setStyleSheet("QTreeWidget::indicator { width: 13px; height: 13px; border: 1px solid #8a919b; "
+				      "border-radius: 3px; background: #1d1f23; }"
+				      "QTreeWidget::indicator:checked { background: #2f80ed; border-color: #5a9cf5; }");
+		v->addWidget(m_tree, 1);
+		connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int col) {
+			if (col == 0 && !m_filling)
+				itemToggled(it);
 		});
 		auto *row = new QHBoxLayout();
-		auto *edit = new QPushButton("Recording settings…", page);
-		connect(edit, &QPushButton::clicked, this, [this]() {
-			QTableWidgetItem *it = m_outTable->item(m_outTable->currentRow(), 1);
-			if (it)
-				editOutput(it->data(Qt::UserRole).toString());
-		});
-		auto *addExtra = new QPushButton("Add an extra recording ▾", page);
-		auto *menu = new QMenu(addExtra);
-		for (const char *f : {"program", "clean", "preview", "multiview", "overlays"})
-			menu->addAction(ExternalOutputManager::feedLabel(QLatin1String(f)), this, [this, f]() {
-				const QString feed = QLatin1String(f);
-				OUTPUTS->addExtraRecording(feed, ExternalOutputManager::feedLabel(feed));
-				reload();
-			});
-		addExtra->setMenu(menu);
-		m_removeExtra = new QPushButton("Remove", page);
-		m_removeExtra->setToolTip("Remove the selected extra recording");
-		connect(m_removeExtra, &QPushButton::clicked, this, [this]() {
-			QTableWidgetItem *it = m_outTable->item(m_outTable->currentRow(), 1);
-			ExternalOutput *o = it ? OUTPUTS->byId(it->data(Qt::UserRole).toString()) : nullptr;
-			if (!o || ExternalOutputManager::recorderRole(o) != "extra")
-				return;
-			if (OUTPUTS->isRecording(o->id))
-				OUTPUTS->stopRecording(o->id);
-			OUTPUTS->remove(o->id);
-			reload();
-		});
-		connect(m_outTable, &QTableWidget::currentCellChanged, this, [this](int r) {
-			QTableWidgetItem *it = m_outTable->item(r, 1);
-			ExternalOutput *o = it ? OUTPUTS->byId(it->data(Qt::UserRole).toString()) : nullptr;
-			m_removeExtra->setEnabled(o && ExternalOutputManager::recorderRole(o) == "extra");
-		});
-		m_removeExtra->setEnabled(false);
-		row->addWidget(edit);
-		row->addWidget(addExtra);
-		row->addWidget(m_removeExtra);
-		row->addStretch(1);
-		v->addLayout(row);
-		m_tabs->addTab(page, "Outputs");
-	}
-
-	/* ---- Inputs ---- */
-	{
-		auto *page = new QWidget(m_tabs);
-		auto *v = new QVBoxLayout(page);
-		auto *h = new QLabel("Tick the inputs to record on their own (ISO): each gets its own file with its "
-				     "clean picture (no overlays) and its own audio, isolated, taken before its fader so "
-				     "it is always there. File and encoder: the Recording settings tab. Every input "
-				     "recorded is one more encoder: keep an eye on the CPU / GPU.",
-				     page);
-		h->setWordWrap(true);
-		v->addWidget(h);
-		m_inTable = makeTable({"Record", "#", "Input", "Audio", "Now"});
-		v->addWidget(m_inTable, 1);
-		auto *row = new QHBoxLayout();
+		row->addWidget(new QLabel("Inputs:", page));
 		auto *all = new QPushButton("All", page);
 		auto *none = new QPushButton("None", page);
 		connect(all, &QPushButton::clicked, this, [this]() { setAllInputs(true); });
@@ -3323,31 +3378,64 @@ MultiCorderDialog::MultiCorderDialog(QWidget *parent) : QDialog(parent)
 		row->addWidget(none);
 		row->addStretch(1);
 		v->addLayout(row);
-		m_tabs->addTab(page, "Inputs");
-	}
-
-	/* ---- Recording settings (the input recordings) ---- */
-	{
-		auto *page = new QWidget(m_tabs);
-		auto *v = new QVBoxLayout(page);
-		auto *h = new QLabel("How the input recordings are made: the file name, numbering, format and "
-				     "encoder, the same for every input. {name} is the input's name, so the default "
-				     "makes \"Camera 1 - date - time.mkv\". An output's own recording has its settings "
-				     "on the Outputs tab (Recording settings…).",
+		auto *h = new QLabel("Ticking something while MultiCorder records starts its file straight away. "
+				     "Every thing recorded is one more encoder: keep an eye on the CPU / GPU.",
 				     page);
 		h->setWordWrap(true);
+		h->setStyleSheet("color:#9aa1ab;");
 		v->addWidget(h);
-		m_isoEditor = new OutputEditDialog(OUTPUTS->isoSettingsId(), page);
-		m_isoEditor->setWindowFlags(Qt::Widget);
-		m_isoEditor->hideButtons();
-		v->addWidget(m_isoEditor, 1);
-		m_isoEditor->show();
-		m_tabs->addTab(page, "Recording settings");
+		tabs->addTab(page, "What to record");
 	}
 
+	/* ---- Files and quality: one set for everything MultiCorder records ---- */
+	{
+		auto *scroll = new QScrollArea(tabs);
+		scroll->setWidgetResizable(true);
+		scroll->setFrameShape(QFrame::NoFrame);
+		auto *page = new QWidget(scroll);
+		scroll->setWidget(page);
+		auto *v = new QVBoxLayout(page);
+		ExternalOutput *t = OUTPUTS->byId(OUTPUTS->isoSettingsId());
+		obs_data_t *st = t ? t->settings.Get() : nullptr;
+		OBSDataAutoRelease empty = obs_data_create();
+		if (!st)
+			st = empty;
+		auto *fbox = new QGroupBox("Files", page);
+		auto *fl = new QVBoxLayout(fbox);
+		m_files = new RecordFileWidget(st, true, []() { return QStringLiteral("Camera 1"); }, fbox);
+		fl->addWidget(m_files);
+		v->addWidget(fbox);
+		m_enc = new EncodingPanel(st, page);
+		v->addWidget(m_enc);
+		auto *h = new QLabel("Sound: Program, Clean, Preview and Multiview record the Master bus; an output "
+				     "records its own sound; an input records its own sound, isolated and taken before "
+				     "its fader. Changes apply from the next start.",
+				     page);
+		h->setWordWrap(true);
+		h->setStyleSheet("color:#9aa1ab;");
+		v->addWidget(h);
+		scroll->setMinimumHeight(200);
+		tabs->addTab(scroll, "Files and quality");
+	}
+
+	auto *bottom = new QHBoxLayout();
+	m_status = new QLabel(this);
+	m_status->setWordWrap(true);
+	bottom->addWidget(m_status, 1);
+	m_startBtn = new QPushButton(this);
+	connect(m_startBtn, &QPushButton::clicked, this, [this]() {
+		saveFiles();
+		FUNCTIONS.execute("StartStopMultiCorder");
+		/* a take number has moved on */
+		if (ExternalOutput *t = OUTPUTS->byId(OUTPUTS->isoSettingsId()))
+			m_files->load(t->settings);
+		refreshStatus();
+	});
+	bottom->addWidget(m_startBtn);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &MultiCorderDialog::reject);
-	root->addWidget(buttons);
+	bottom->addWidget(buttons);
+	root->addLayout(bottom);
 
 	connect(OUTPUTS, &ExternalOutputManager::outputsChanged, this, &MultiCorderDialog::reload);
 	connect(ENGINE, &OpenMixEngine::inputsChanged, this, &MultiCorderDialog::reload);
@@ -3359,24 +3447,22 @@ MultiCorderDialog::MultiCorderDialog(QWidget *parent) : QDialog(parent)
 	reload();
 }
 
-void MultiCorderDialog::reject()
+void MultiCorderDialog::saveFiles()
 {
-	/* Close keeps the input recordings' settings, like OK */
-	if (m_isoEditor)
-		m_isoEditor->accept();
-	QDialog::reject();
+	ExternalOutput *t = OUTPUTS->byId(OUTPUTS->isoSettingsId());
+	if (!t || !m_files || !m_enc)
+		return;
+	m_files->save(t->settings);
+	m_enc->save(t->settings);
+	obs_data_set_bool(t->settings, "files_set", true);
+	OUTPUTS->syncMultiRecorders();
 }
 
-void MultiCorderDialog::editOutput(const QString &id)
+void MultiCorderDialog::reject()
 {
-	ExternalOutput *o = OUTPUTS->byId(id);
-	if (!o)
-		return;
-	OutputEditDialog dlg(id, this);
-	if (o->kind != "record")
-		dlg.showRecordingTab();
-	dlg.exec();
-	reload();
+	/* Close keeps the files and quality, like OK */
+	saveFiles();
+	QDialog::reject();
 }
 
 void MultiCorderDialog::setAllInputs(bool on)
@@ -3385,16 +3471,32 @@ void MultiCorderDialog::setAllInputs(bool on)
 	for (int i = 0; i < ENGINE->inputCount(); i++)
 		keys << ENGINE->inputAt(i)->key;
 	for (const QString &k : keys)
-		setInput(k, on);
+		if ((OUTPUTS->isoRecorderFor(k) != nullptr) != on)
+			OUTPUTS->setInputIso(k, on); /* with MultiCorder running, it starts / stops now */
 	reload();
 }
 
-void MultiCorderDialog::setInput(const QString &key, bool on)
+void MultiCorderDialog::itemToggled(QTreeWidgetItem *it)
 {
-	const bool had = OUTPUTS->isoRecorderFor(key) != nullptr;
-	if (had == on)
+	const QString key = it->data(0, Qt::UserRole).toString();
+	if (key.isEmpty())
 		return;
-	OUTPUTS->setInputIso(key, on); /* with MultiCorder running, it starts / stops now */
+	const bool on = it->checkState(0) == Qt::Checked;
+	/* after this slot: a change rebuilds parts of the list */
+	QTimer::singleShot(0, this, [this, key, on]() {
+		if (!OUTPUTS->multiCorderActive())
+			saveFiles(); /* a new recorder starts from the settings shown here */
+		if (key.startsWith("feed:")) {
+			const QString feed = key.mid(5);
+			OUTPUTS->setFeedInMultiCorder(feed, ExternalOutputManager::feedLabel(feed), on);
+		} else if (key.startsWith("rec:") || key.startsWith("out:")) {
+			OUTPUTS->setInMultiCorder(key.mid(4), on);
+		} else if (key.startsWith("in:")) {
+			if ((OUTPUTS->isoRecorderFor(key.mid(3)) != nullptr) != on)
+				OUTPUTS->setInputIso(key.mid(3), on);
+		}
+		reload();
+	});
 }
 
 static QString nowText(const QString &id)
@@ -3411,75 +3513,142 @@ static QString nowText(const QString &id)
 		.arg(o ? QFileInfo(o->recPath).fileName() : QString());
 }
 
+/* the recorder behind a row, if it has one yet */
+static ExternalOutput *rowRecorder(const QString &key)
+{
+	if (key.startsWith("feed:"))
+		return OUTPUTS->multiRecorderFor(key.mid(5));
+	if (key.startsWith("rec:"))
+		return OUTPUTS->byId(key.mid(4));
+	if (key.startsWith("out:"))
+		return OUTPUTS->multiRecorderFor("output:" + key.mid(4));
+	if (key.startsWith("in:"))
+		return OUTPUTS->isoRecorderFor(key.mid(3));
+	return nullptr;
+}
+
+static bool rowTicked(const QString &key)
+{
+	if (key.startsWith("feed:"))
+		return OUTPUTS->feedInMultiCorder(key.mid(5));
+	if (key.startsWith("in:"))
+		return OUTPUTS->isoRecorderFor(key.mid(3)) != nullptr;
+	ExternalOutput *o = rowRecorder(key);
+	return o && OUTPUTS->inMultiCorder(o);
+}
+
 void MultiCorderDialog::reload()
 {
-	/* outputs: the external ones, then the extra recordings */
-	std::vector<ExternalOutput *> outs;
-	for (int i = 0; i < OUTPUTS->count(); i++)
-		if (ExternalOutput *o = OUTPUTS->at(i); o && o->kind != "replay")
-			outs.push_back(o);
-	for (ExternalOutput *o : OUTPUTS->recorders("extra"))
-		outs.push_back(o);
-	const int keepRow = m_outTable->currentRow();
-	m_outTable->setRowCount((int)outs.size());
-	for (int r = 0; r < (int)outs.size(); r++) {
-		ExternalOutput *o = outs[r];
-		const bool extra = o->kind == "record";
-		auto *cb = new QCheckBox(m_outTable);
-		cb->setChecked(OUTPUTS->inMultiCorder(o));
-		cb->setStyleSheet("margin-left: 12px;");
-		const QString id = o->id;
-		connect(cb, &QCheckBox::toggled, this, [this, id](bool on) {
-			QTimer::singleShot(0, this, [id, on]() { OUTPUTS->setInMultiCorder(id, on); });
-		});
-		m_outTable->setCellWidget(r, 0, cb);
-		auto *name = new QTableWidgetItem(o->name);
-		name->setData(Qt::UserRole, o->id);
-		m_outTable->setItem(r, 1, name);
-		m_outTable->setItem(r, 2, new QTableWidgetItem(extra ? QStringLiteral("Extra recording")
-								     : ExternalOutputManager::kindLabel(o->kind)));
-		m_outTable->setItem(r, 3, new QTableWidgetItem(ExternalOutputManager::feedLabel(o->feed)));
-		m_outTable->setItem(r, 4, new QTableWidgetItem(nowText(o->id)));
+	struct Row {
+		QString key, label, sound;
+		bool header = false;
+	};
+	std::vector<Row> rows;
+	rows.push_back({QString(), "Pictures", QString(), true});
+	static const char *const pictures[] = {"program", "clean", "preview", "multiview"};
+	for (const char *f : pictures) {
+		const QString feed = QLatin1String(f);
+		rows.push_back({"feed:" + feed, ExternalOutputManager::feedLabel(feed), "Master"});
 	}
-	if (keepRow >= 0 && keepRow < m_outTable->rowCount())
-		m_outTable->selectRow(keepRow);
-
-	m_inTable->setRowCount(ENGINE->inputCount());
+	/* recordings made before (an OBS scene, overlays only…) */
+	for (ExternalOutput *o : OUTPUTS->recorders("extra")) {
+		if (o->feed.startsWith("output:"))
+			continue;
+		bool standard = false;
+		for (const char *f : pictures)
+			standard = standard || o->feed == QLatin1String(f);
+		if (!standard || OUTPUTS->multiRecorderFor(o->feed) != o)
+			rows.push_back({"rec:" + o->id,
+					o->name == ExternalOutputManager::feedLabel(o->feed)
+						? QStringLiteral("%1 (another recording of it)").arg(o->name)
+						: QStringLiteral("%1  (%2)").arg(o->name, ExternalOutputManager::feedLabel(o->feed)),
+					"Master"});
+	}
+	bool anyOut = false;
+	for (int i = 0; i < OUTPUTS->count(); i++) {
+		ExternalOutput *o = OUTPUTS->at(i);
+		if (!o || o->kind == "record" || o->kind == "replay")
+			continue;
+		if (!anyOut)
+			rows.push_back({QString(), "Outputs (exactly what each sends)", QString(), true});
+		anyOut = true;
+		rows.push_back({"out:" + o->id,
+				QStringLiteral("%1  (%2)").arg(o->name, ExternalOutputManager::isStreamKind(o->kind)
+										? QStringLiteral("stream")
+										: ExternalOutputManager::kindLabel(o->kind)),
+				ExternalOutputManager::supportsAudio(o->kind) || ExternalOutputManager::isStreamKind(o->kind)
+					? ExternalOutputManager::audioLabel(o)
+					: QStringLiteral("Master")});
+	}
+	if (ENGINE->inputCount() > 0)
+		rows.push_back({QString(), "Inputs on their own (clean picture, isolated sound)", QString(), true});
 	for (int i = 0; i < ENGINE->inputCount(); i++) {
 		Input *in = ENGINE->inputAt(i);
-		ExternalOutput *iso = OUTPUTS->isoRecorderFor(in->key);
-		auto *cb = new QCheckBox(m_inTable);
-		cb->setChecked(iso != nullptr);
-		cb->setStyleSheet("margin-left: 12px;");
-		const QString key = in->key;
-		connect(cb, &QCheckBox::toggled, this, [this, key](bool on) {
-			/* after this slot: setting it up changes the outputs, which rebuilds this table */
-			QTimer::singleShot(0, this, [this, key, on]() { setInput(key, on); });
-		});
-		m_inTable->setCellWidget(i, 0, cb);
-		m_inTable->setItem(i, 1, new QTableWidgetItem(QString::number(i + 1)));
-		auto *name = new QTableWidgetItem(in->title);
-		name->setData(Qt::UserRole, in->key);
-		m_inTable->setItem(i, 2, name);
 		const bool audio = in->source && (obs_source_get_output_flags(in->source) & OBS_SOURCE_AUDIO);
-		m_inTable->setItem(i, 3, new QTableWidgetItem(audio ? QStringLiteral("Its own (isolated)")
-								    : QStringLiteral("None (silent track)")));
-		m_inTable->setItem(i, 4, new QTableWidgetItem(iso ? nowText(iso->id) : QString()));
+		rows.push_back({"in:" + in->key, QStringLiteral("%1  %2").arg(i + 1).arg(in->title),
+				audio ? QStringLiteral("Its own") : QStringLiteral("None")});
 	}
+
+	QStringList keys;
+	for (const Row &r : rows)
+		keys << (r.header ? "#" + r.label : r.key) + "|" + r.label + "|" + r.sound;
+	m_filling = true;
+	if (keys != m_rowKeys) {
+		/* rebuilt only when the rows change, so a click is never lost to a rebuild */
+		m_rowKeys = keys;
+		m_tree->clear();
+		for (const Row &r : rows) {
+			auto *it = new QTreeWidgetItem(m_tree);
+			it->setText(0, r.label);
+			if (r.header) {
+				QFont f = it->font(0);
+				f.setBold(true);
+				it->setFont(0, f);
+				it->setFlags(Qt::ItemIsEnabled);
+				it->setFirstColumnSpanned(true);
+				continue;
+			}
+			it->setData(0, Qt::UserRole, r.key);
+			it->setText(1, r.sound);
+			it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+		}
+	}
+	for (int i = 0; i < m_tree->topLevelItemCount(); i++) {
+		QTreeWidgetItem *it = m_tree->topLevelItem(i);
+		const QString key = it->data(0, Qt::UserRole).toString();
+		if (!key.isEmpty())
+			it->setCheckState(0, rowTicked(key) ? Qt::Checked : Qt::Unchecked);
+	}
+	m_filling = false;
+	refreshStatus();
 }
 
 void MultiCorderDialog::refreshStatus()
 {
-	for (int r = 0; r < m_outTable->rowCount(); r++)
-		if (QTableWidgetItem *it = m_outTable->item(r, 1))
-			if (QTableWidgetItem *now = m_outTable->item(r, 4))
-				now->setText(nowText(it->data(Qt::UserRole).toString()));
-	for (int r = 0; r < m_inTable->rowCount(); r++)
-		if (QTableWidgetItem *it = m_inTable->item(r, 2)) {
-			ExternalOutput *iso = OUTPUTS->isoRecorderFor(it->data(Qt::UserRole).toString());
-			if (QTableWidgetItem *now = m_inTable->item(r, 4))
-				now->setText(iso ? nowText(iso->id) : QString());
-		}
+	int ticked = 0, recording = 0;
+	for (int i = 0; i < m_tree->topLevelItemCount(); i++) {
+		QTreeWidgetItem *it = m_tree->topLevelItem(i);
+		const QString key = it->data(0, Qt::UserRole).toString();
+		if (key.isEmpty())
+			continue;
+		ExternalOutput *o = rowRecorder(key);
+		const QString now = o ? nowText(o->id) : QString();
+		if (it->text(2) != now)
+			it->setText(2, now);
+		if (it->checkState(0) == Qt::Checked)
+			ticked++;
+		if (o && OUTPUTS->isRecording(o->id))
+			recording++;
+	}
+	const bool active = OUTPUTS->multiCorderActive();
+	m_startBtn->setText(active ? "■ Stop MultiCorder" : "● Start MultiCorder");
+	m_startBtn->setEnabled(active || ticked > 0);
+	if (active)
+		m_status->setText(QStringLiteral("Recording %1 file(s).").arg(recording));
+	else if (ticked == 0)
+		m_status->setText("Nothing ticked yet.");
+	else
+		m_status->setText(QStringLiteral("%1 thing(s) ticked.").arg(ticked));
 }
 
 void OutputEditDialog::accept()
@@ -3554,9 +3723,8 @@ void OutputEditDialog::accept()
 		obs_data_set_int(s, "retry_delay", m_retryDelay->value());
 		obs_data_set_int(s, "max_retries", m_maxRetries->value());
 	}
-	if (m_container) {
-		obs_data_set_string(s, "target", m_target->text().toUtf8().constData());
-		obs_data_set_bool(s, "number", m_number && m_number->isChecked());
+	if (m_file) {
+		m_file->save(s);
 		obs_data_set_string(s, "muxer_settings", m_muxer->text().trimmed().toUtf8().constData());
 	}
 	if (m_enc)
@@ -3582,14 +3750,12 @@ void OutputEditDialog::accept()
 				break;
 			}
 	}
-	if (m_recTarget) {
+	if (m_recFile) {
 		ExternalOutputManager::ensureRecDefaults(o);
 		obs_data_t *r = o->rec();
-		obs_data_set_bool(r, "multicorder", m_recMulti->isChecked());
 		obs_data_set_bool(r, "auto", m_recAuto->isChecked());
 		obs_data_set_bool(r, "shared", m_recShared && m_recShared->isChecked());
-		obs_data_set_string(r, "target", m_recTarget->text().toUtf8().constData());
-		obs_data_set_bool(r, "number", m_recNumber && m_recNumber->isChecked());
+		m_recFile->save(r);
 		obs_data_set_string(r, "muxer_settings", m_recMuxer->text().trimmed().toUtf8().constData());
 		uint32_t m = busChecksMask(m_recBusChecks);
 		obs_data_set_int(r, "audio_buses", m ? m : 1);
@@ -4562,15 +4728,8 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	gf->addRow("", m_openOnStartup);
 	gf->addRow("", m_takeOver);
 	gf->addRow("", m_hideObs);
-	obs_video_info ovi = {};
-	obs_get_video_info(&ovi);
-	gf->addRow("Video format",
-		   new QLabel(QStringLiteral("%1x%2 @ %3 fps (change in OBS Settings > Video)")
-				      .arg(ovi.base_width)
-				      .arg(ovi.base_height)
-				      .arg(ovi.fps_den ? (double)ovi.fps_num / ovi.fps_den : 0.0, 0, 'f', 2),
-			      gen));
 	tabs->addTab(gen, "General");
+	tabs->addTab(buildVideoPage(tabs), "Video");
 
 	/* audio: OBS's own devices (Desktop Audio, Mic/Aux) */
 	auto *aud = new QWidget(tabs);
@@ -4836,8 +4995,196 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 	root->addWidget(buttons);
 }
 
+/* ---- Video: OBS's own video settings (see video-settings.hpp) ---- */
+
+static bool parseSize(const QString &text, uint32_t &w, uint32_t &h)
+{
+	static const QRegularExpression re(QStringLiteral("^\\s*(\\d+)\\s*[xX\u00d7*]\\s*(\\d+)"));
+	const QRegularExpressionMatch m = re.match(text);
+	if (!m.hasMatch())
+		return false;
+	w = m.captured(1).toUInt();
+	h = m.captured(2).toUInt();
+	return true;
+}
+
+static QString sizeText(uint32_t w, uint32_t h)
+{
+	return QStringLiteral("%1x%2").arg(w).arg(h);
+}
+
+QWidget *SettingsDialog::buildVideoPage(QWidget *parent)
+{
+	const VideoSettings::Format f = VideoSettings::current();
+	auto *page = new QWidget(parent);
+	auto *form = new QFormLayout(page);
+
+	m_vidBase = new QComboBox(page);
+	m_vidBase->setEditable(true);
+	const QList<QPair<QString, QString>> bases = {{"3840x2160", "3840x2160 (4K UHD)"},
+						      {"2560x1440", "2560x1440 (1440p)"},
+						      {"1920x1080", "1920x1080 (1080p HD)"},
+						      {"1280x720", "1280x720 (720p)"},
+						      {"1080x1920", "1080x1920 (vertical)"},
+						      {"1080x1080", "1080x1080 (square)"}};
+	for (const auto &b : bases)
+		m_vidBase->addItem(b.second, b.first);
+	auto selectSize = [](QComboBox *c, uint32_t w, uint32_t h) {
+		const int i = c->findData(sizeText(w, h));
+		if (i >= 0)
+			c->setCurrentIndex(i);
+		else
+			c->setEditText(sizeText(w, h));
+	};
+	selectSize(m_vidBase, f.baseW, f.baseH);
+	m_vidBase->setToolTip("The size Tallyfox mixes at (OBS's base canvas). Type any size as WIDTHxHEIGHT.");
+	form->addRow("Canvas resolution", m_vidBase);
+
+	m_vidOut = new QComboBox(page);
+	m_vidOut->setEditable(true);
+	m_vidOut->setToolTip("The size OBS's own stream and recording are scaled to. Tallyfox's outputs "
+			     "(Stream button streams, External outputs, Record, MultiCorder) have their own size in "
+			     "their settings.");
+	form->addRow("OBS output (scaled) resolution", m_vidOut);
+
+	m_vidScale = new QComboBox(page);
+	m_vidScale->addItem("Bilinear (fastest, softest)", "bilinear");
+	m_vidScale->addItem("Area (sharp, for big reductions)", "area");
+	m_vidScale->addItem("Bicubic (sharpened, 16 samples)", "bicubic");
+	m_vidScale->addItem("Lanczos (sharpest, 36 samples)", "lanczos");
+	m_vidScale->setCurrentIndex(std::max(0, m_vidScale->findData(f.scale)));
+	form->addRow("Downscale filter", m_vidScale);
+
+	/* the output sizes follow the canvas: same size, then common scaled-down ones */
+	auto fillOut = [this](uint32_t bw, uint32_t bh, uint32_t keepW, uint32_t keepH) {
+		const QSignalBlocker block(m_vidOut);
+		m_vidOut->clear();
+		m_vidOut->addItem(sizeText(bw, bh) + " (same as canvas)", sizeText(bw, bh));
+		for (double k : {1.5, 2.0, 3.0}) {
+			const uint32_t w = (uint32_t)(bw / k) & ~1u, h = (uint32_t)(bh / k) & ~1u;
+			if (w >= 32 && h >= 32)
+				m_vidOut->addItem(sizeText(w, h), sizeText(w, h));
+		}
+		const int i = m_vidOut->findData(sizeText(keepW, keepH));
+		if (i >= 0)
+			m_vidOut->setCurrentIndex(i);
+		else
+			m_vidOut->setEditText(sizeText(keepW, keepH));
+	};
+	fillOut(f.baseW, f.baseH, f.outW, f.outH);
+	auto scaleEnabled = [this]() {
+		uint32_t bw = 0, bh = 0, ow = 0, oh = 0;
+		parseSize(m_vidBase->currentText(), bw, bh);
+		parseSize(m_vidOut->currentText(), ow, oh);
+		m_vidScale->setEnabled(bw != ow || bh != oh);
+	};
+	connect(m_vidBase, &QComboBox::currentTextChanged, this, [fillOut, scaleEnabled](const QString &t) {
+		uint32_t w = 0, h = 0;
+		if (parseSize(t, w, h) && w >= 32 && h >= 32)
+			fillOut(w, h, w, h); /* a new canvas: OBS's output follows it */
+		scaleEnabled();
+	});
+	connect(m_vidOut, &QComboBox::currentTextChanged, this, [scaleEnabled]() { scaleEnabled(); });
+	scaleEnabled();
+
+	m_vidFps = new QComboBox(page);
+	const QList<QPair<QString, QPair<int, int>>> rates = {
+		{"23.976", {24000, 1001}}, {"24", {24, 1}}, {"25 (PAL)", {25, 1}},      {"29.97 (NTSC)", {30000, 1001}},
+		{"30", {30, 1}},           {"48", {48, 1}}, {"50 (PAL)", {50, 1}},      {"59.94 (NTSC)", {60000, 1001}},
+		{"60", {60, 1}}};
+	int fi = -1;
+	for (const auto &r : rates) {
+		m_vidFps->addItem(r.first + " fps", QStringLiteral("%1/%2").arg(r.second.first).arg(r.second.second));
+		if ((uint64_t)r.second.first * f.fpsDen == (uint64_t)f.fpsNum * (uint64_t)r.second.second)
+			fi = m_vidFps->count() - 1;
+	}
+	if (fi < 0) {
+		m_vidFps->addItem(VideoSettings::fpsText(f.fpsNum, f.fpsDen) + " fps",
+				  QStringLiteral("%1/%2").arg(f.fpsNum).arg(f.fpsDen));
+		fi = m_vidFps->count() - 1;
+	}
+	m_vidFps->setCurrentIndex(fi);
+	form->addRow("Frame rate", m_vidFps);
+
+	m_vidBusy = new QLabel(page);
+	m_vidBusy->setWordWrap(true);
+	form->addRow(m_vidBusy);
+	refreshVideoBusy();
+	auto *busyTimer = new QTimer(page);
+	connect(busyTimer, &QTimer::timeout, this, &SettingsDialog::refreshVideoBusy);
+	busyTimer->start(1000);
+
+	auto *note = new QLabel(
+		"These are OBS's own video settings (the same as OBS Settings > Video), kept in the OBS "
+		"profile, so they apply to every project you open in it. Tallyfox project files remember the "
+		"format they were saved in and offer to switch to it when you open one.\n\n"
+		"When the canvas changes size, inputs, layers, overlays and the multiview are fitted to it "
+		"(their positions are kept as a share of the frame). Titles keep their design and are "
+		"scaled to fit.",
+		page);
+	note->setWordWrap(true);
+	note->setStyleSheet("color:#9aa1ab;");
+	form->addRow(note);
+	return page;
+}
+
+void SettingsDialog::refreshVideoBusy()
+{
+	if (!m_vidBusy)
+		return;
+	QStringList replays;
+	const QStringList why = VideoSettings::busy(&replays);
+	if (why.isEmpty()) {
+		m_vidBusy->setText(replays.isEmpty()
+					   ? QStringLiteral("Changes apply when you click OK.")
+					   : QStringLiteral("Changes apply when you click OK. Instant replay buffers (%1) "
+							    "restart, so the seconds they hold are cleared.")
+						     .arg(replays.join(", ")));
+		m_vidBusy->setStyleSheet("color:#8fd6a8;");
+	} else {
+		m_vidBusy->setText("Video settings can only change while nothing is using OBS's video. "
+				   "Stop first: " +
+				   why.join(", ") + ".");
+		m_vidBusy->setStyleSheet("color:#f2cc3d;");
+	}
+}
+
+bool SettingsDialog::applyVideo()
+{
+	VideoSettings::Format f = VideoSettings::current();
+	const VideoSettings::Format was = f;
+	uint32_t w = 0, h = 0;
+	/* "1920x1080 (1080p HD)" or a typed size: the size comes first either way */
+	if (!parseSize(m_vidBase->currentText(), w, h)) {
+		QMessageBox::warning(this, "Video", "Type the canvas resolution as WIDTHxHEIGHT, e.g. 1920x1080.");
+		return false;
+	}
+	f.baseW = w;
+	f.baseH = h;
+	if (!parseSize(m_vidOut->currentText(), w, h)) {
+		QMessageBox::warning(this, "Video", "Type the output resolution as WIDTHxHEIGHT, e.g. 1280x720.");
+		return false;
+	}
+	f.outW = w;
+	f.outH = h;
+	f.scale = m_vidScale->currentData().toString();
+	const QStringList fps = m_vidFps->currentData().toString().split('/');
+	f.fpsNum = fps.value(0).toUInt();
+	f.fpsDen = std::max(1u, fps.value(1).toUInt());
+	if (f == was)
+		return true;
+	QString err;
+	if (!VideoSettings::apply(f, &err)) {
+		QMessageBox::warning(this, "Video", err);
+		return false;
+	}
+	return true;
+}
+
 void SettingsDialog::accept()
 {
+	if (!applyVideo())
+		return; /* stay open: nothing else is applied either */
 	ENGINE->setOverlayChannelCount(m_overlayCount->value());
 	ENGINE->setFtbDuration(m_ftbDuration->value());
 	auto &st = OpenMixSettings::get();

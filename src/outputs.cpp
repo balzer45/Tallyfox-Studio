@@ -4,6 +4,7 @@
  */
 #include "outputs.hpp"
 #include <obs-frontend-api.h>
+#include <cstring>
 #include "ui/screen-cover.hpp"
 #include "engine.hpp"
 #include "input-audio-tap.hpp"
@@ -401,23 +402,99 @@ bool ExternalOutputManager::inMultiCorder(const ExternalOutput *o) const
 		const QString r = recorderRole(o);
 		return r == "iso" || (r == "extra" && obs_data_get_bool(o->settings, "multicorder"));
 	}
-	return obs_data_get_bool(o->rec(), "multicorder");
+	return feedInMultiCorder("output:" + o->id);
 }
 
 void ExternalOutputManager::setInMultiCorder(const QString &id, bool on)
 {
 	ExternalOutput *o = byId(id);
-	if (!o)
+	if (!o || o->kind == "replay")
 		return;
-	ensureRecDefaults(o);
+	if (o->kind != "record") {
+		setFeedInMultiCorder("output:" + id, o->name, on);
+		return;
+	}
 	const bool running = multiCorderActive();
-	obs_data_set_bool(o->kind == "record" ? o->settings.Get() : o->rec(), "multicorder", on);
+	obs_data_set_bool(o->settings, "multicorder", on);
 	emit outputsChanged();
 	/* MultiCorder is recording: this one starts or stops with it now */
-	if (running && on && !isRecording(id))
+	if (running && on && !isRecording(id)) {
+		syncExtraRecorder(o);
 		startRecording(id);
-	else if (running && !on && isRecording(id))
+	} else if (running && !on && isRecording(id)) {
 		stopRecording(id);
+	}
+}
+
+ExternalOutput *ExternalOutputManager::multiRecorderFor(const QString &feed) const
+{
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && o->feed == feed && recorderRole(o.get()) == "extra")
+			return o.get();
+	return nullptr;
+}
+
+bool ExternalOutputManager::feedInMultiCorder(const QString &feed) const
+{
+	ExternalOutput *o = multiRecorderFor(feed);
+	return o && obs_data_get_bool(o->settings, "multicorder");
+}
+
+void ExternalOutputManager::setFeedInMultiCorder(const QString &feed, const QString &name, bool on)
+{
+	ExternalOutput *o = multiRecorderFor(feed);
+	if (!o) {
+		if (!on)
+			return;
+		const QString id = add("record", name);
+		if (!(o = byId(id)))
+			return;
+		setRole(o, "extra");
+		setFeed(id, feed);
+		obs_data_set_bool(o->settings, "multicorder", false);
+		syncExtraRecorder(o);
+	}
+	setInMultiCorder(o->id, on);
+}
+
+void ExternalOutputManager::syncExtraRecorder(ExternalOutput *o)
+{
+	if (!o || o->kind != "record" || recorderRole(o) != "extra" || isRecording(o->id))
+		return;
+	ExternalOutput *t = byId(isoSettingsId());
+	if (!t)
+		return;
+	ExternalOutput *src = o->feed.startsWith("output:") ? byId(o->feed.mid(7)) : nullptr;
+	/* the file is named after what it records: the output's name, "Program"... */
+	o->name = src ? src->name : feedLabel(o->feed);
+	const bool ticked = obs_data_get_bool(o->settings, "multicorder");
+	OBSDataAutoRelease copy = obs_data_create();
+	obs_data_apply(copy, t->settings);
+	obs_data_set_string(copy, "role", "extra");
+	obs_data_set_bool(copy, "multicorder", ticked);
+	obs_data_set_string(copy, "last_path", obs_data_get_string(o->settings, "last_path"));
+	if (src) {
+		/* exactly what the output sends: its sound too */
+		obs_data_set_string(copy, "audio_input", obs_data_get_string(src->settings, "audio_input"));
+		obs_data_set_bool(copy, "audio_input_follow", obs_data_get_bool(src->settings, "audio_input_follow"));
+		obs_data_set_int(copy, "audio_bus", obs_data_get_int(src->settings, "audio_bus"));
+		obs_data_set_int(copy, "audio_buses", std::max<long long>(1, obs_data_get_int(src->settings, "audio_buses")));
+	}
+	o->settings = copy.Get();
+	o->autoStart = false;
+}
+
+void ExternalOutputManager::syncMultiRecorders()
+{
+	for (auto &o : m_outputs) {
+		if (o->kind != "record")
+			continue;
+		const QString r = recorderRole(o.get());
+		if (r == "iso")
+			syncIsoRecorder(o.get());
+		else if (r == "extra")
+			syncExtraRecorder(o.get());
+	}
 }
 
 /* Before 0.24 recorders were outputs in the External Outputs list. The Record button's one
@@ -443,6 +520,40 @@ void ExternalOutputManager::migrateRecorders()
 	ExternalOutput *t = byId(m_recordTarget);
 	if (t && t->kind == "record")
 		m_recordTarget.clear(); /* its recorder: the default target */
+
+	/* Before 0.35 an output was ticked for MultiCorder on its own Recording tab and recorded
+	 * with that tab's file settings. Now MultiCorder has one set of settings for everything it
+	 * records: the output gets a MultiCorder recorder of what it sends, and when MultiCorder's
+	 * files were never set, they go to the folder that output recorded to. */
+	QStringList ticked;
+	for (auto &o : m_outputs)
+		if (o->kind != "record" && o->kind != "replay" && obs_data_get_bool(o->rec(), "multicorder"))
+			ticked << o->id;
+	for (const QString &id : ticked) {
+		ExternalOutput *o = byId(id);
+		if (!o)
+			continue;
+		obs_data_set_bool(o->rec(), "multicorder", false);
+		ExternalOutput *shared = byId(isoSettingsId());
+		const QString own = QString::fromUtf8(obs_data_get_string(o->rec(), "target")).trimmed();
+		if (shared && !obs_data_get_bool(shared->settings, "files_set") && !own.isEmpty() && !own.contains("://")) {
+			const QString dir = QFileInfo(own).path();
+			if (!dir.isEmpty() && dir != ".") {
+				const QString t2 = dir + "/" + QLatin1String(kDefaultFileName) + ".mkv";
+				obs_data_set_string(shared->settings, "target", t2.toUtf8().constData());
+				obs_data_set_bool(shared->settings, "files_set", true);
+			}
+		}
+		setFeedInMultiCorder("output:" + id, o->name, true);
+	}
+	/* an output that is gone takes its MultiCorder recorder with it */
+	QStringList orphans;
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && o->feed.startsWith("output:") && recorderRole(o.get()) == "extra" &&
+		    !byId(o->feed.mid(7)))
+			orphans << o->id;
+	for (const QString &id : orphans)
+		remove(id);
 }
 
 ExternalOutput *ExternalOutputManager::resolve(const QString &ref)
@@ -770,7 +881,8 @@ void ExternalOutputManager::rearmSrtListener(const QString &id, OBSWeakOutput wh
 	QTimer::singleShot(attempt == 0 ? 100 : 500, this, [this, id, which, attempt]() {
 		ExternalOutput *o = byId(id);
 		/* stopped, removed or restarted by the user meanwhile: leave it */
-		if (!o || !o->output || !obs_weak_output_references_output(which, o->output))
+		OBSOutputAutoRelease same = obs_weak_output_get_output(which);
+		if (!o || !o->output || !same || same.Get() != o->output.Get())
 			return;
 		o->srtRoundStartMs = QDateTime::currentMSecsSinceEpoch();
 		if (obs_output_start(o->output)) {
@@ -1179,6 +1291,11 @@ QString ExternalOutputManager::add(const QString &kind, const QString &name)
 
 void ExternalOutputManager::remove(const QString &id)
 {
+	if (ExternalOutput *mc = multiRecorderFor("output:" + id)) {
+		const QString mcId = mc->id;
+		if (mcId != id)
+			remove(mcId);
+	}
 	for (size_t i = 0; i < m_outputs.size(); i++) {
 		if (m_outputs[i]->id == id) {
 			teardown(m_outputs[i].get(), true);
@@ -1736,9 +1853,14 @@ void ExternalOutputManager::outputStopped(void *data, calldata_t *cd)
 	QMetaObject::invokeMethod(
 		self,
 		[self, keep, code, err]() {
+			/* Gone by now: it was let go of after it stopped, and a new output may have been
+			 * made at the same address (a restart), which a pointer comparison can't tell from it. */
+			OBSOutputAutoRelease stopped = obs_weak_output_get_output(keep);
+			if (!stopped)
+				return;
 			for (auto &o : self->m_outputs) {
-				bool isMain = o->output && obs_weak_output_references_output(keep, o->output);
-				bool isRec = o->recOutput && obs_weak_output_references_output(keep, o->recOutput);
+				bool isMain = o->output && o->output.Get() == stopped.Get();
+				bool isRec = o->recOutput && o->recOutput.Get() == stopped.Get();
 				if (!isMain && !isRec)
 					continue;
 				QString proto = isMain && o->kind == "stream"
@@ -2290,39 +2412,37 @@ QString ExternalOutputManager::recordingStatusText(const QString &id)
 
 void ExternalOutputManager::startMultiCorder()
 {
+	/* every item is a recorder with the shared settings: give them those first */
+	syncMultiRecorders();
 	QStringList ids;
-	for (auto &o : m_outputs) {
-		ensureRecDefaults(o.get());
-		if (inMultiCorder(o.get()) && !isRecording(o->id))
+	for (auto &o : m_outputs)
+		if (o->kind == "record" && inMultiCorder(o.get()) && !isRecording(o->id))
 			ids << o->id;
-	}
-	QString firstIso;
+	QString first;
 	for (const QString &id : ids) {
 		ExternalOutput *o = byId(id);
 		if (!o)
 			continue;
-		if (recorderRole(o) == "iso") {
-			if (!ENGINE->inputByKey(QString::fromUtf8(obs_data_get_string(o->settings, "iso_input"))))
-				continue;
-			syncIsoRecorder(o);
-			if (startRecording(id) && firstIso.isEmpty())
-				firstIso = id;
-		} else {
-			startRecording(id);
-		}
+		if (recorderRole(o) == "iso" &&
+		    !ENGINE->inputByKey(QString::fromUtf8(obs_data_get_string(o->settings, "iso_input"))))
+			continue;
+		if (o->feed.startsWith("output:") && !byId(o->feed.mid(7)))
+			continue;
+		if (startRecording(id) && first.isEmpty())
+			first = id;
 	}
-	/* numbered files: the shared settings move on to the next number too */
-	ExternalOutput *first = byId(firstIso), *t = recorders("iso_settings").empty() ? nullptr
-										   : recorders("iso_settings").front();
-	if (first && t && obs_data_get_bool(t->settings, "number"))
-		obs_data_set_string(t->settings, "target", obs_data_get_string(first->settings, "target"));
+	/* numbered files ("Camera 1 - Take 3"): the shared settings move on to the next take too */
+	ExternalOutput *f = byId(first), *t = recorders("iso_settings").empty() ? nullptr
+										: recorders("iso_settings").front();
+	if (f && t && obs_data_get_bool(t->settings, "number"))
+		obs_data_set_string(t->settings, "target", obs_data_get_string(f->settings, "target"));
 }
 
 void ExternalOutputManager::stopMultiCorder()
 {
 	QStringList ids;
 	for (auto &o : m_outputs)
-		if (inMultiCorder(o.get()) && isRecording(o->id))
+		if (o->kind == "record" && inMultiCorder(o.get()) && isRecording(o->id))
 			ids << o->id;
 	for (const QString &id : ids)
 		stopRecording(id);
@@ -2331,7 +2451,7 @@ void ExternalOutputManager::stopMultiCorder()
 bool ExternalOutputManager::multiCorderActive()
 {
 	for (auto &o : m_outputs)
-		if (inMultiCorder(o.get()) && (o->kind == "record" ? isActive(o->id) : o->recOutput != nullptr))
+		if (o->kind == "record" && inMultiCorder(o.get()) && isActive(o->id))
 			return true;
 	return false;
 }
@@ -2477,6 +2597,7 @@ void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> en
 	r.recordedPath = recordedPath;
 	output = nullptr;
 	qint64 now = QDateTime::currentMSecsSinceEpoch();
+	r.wasActive = obs_output_active(r.output);
 	if (stopIt && obs_output_active(r.output)) {
 		if (graceful)
 			obs_output_stop(r.output); /* recorders finalise their file, streams flush */
@@ -2862,14 +2983,56 @@ void ExternalOutputManager::applySettings(const QString &id)
 	emit outputsChanged();
 }
 
+QStringList ExternalOutputManager::videoUsers(QStringList *replays) const
+{
+	QStringList names;
+	for (const auto &o : m_outputs) {
+		if (!(o->output || o->recOutput || o->mix || o->window))
+			continue;
+		if (o->kind == "replay" && replays)
+			*replays << o->name;
+		else
+			names << o->name;
+	}
+	if (!m_retiring.empty())
+		names << QStringLiteral("%1 stopping output(s) (a few seconds)").arg(m_retiring.size());
+	return names;
+}
+
+QStringList ExternalOutputManager::pauseReplays()
+{
+	QStringList ids;
+	for (auto &o : m_outputs)
+		if (o->kind == "replay" && (o->output || o->mix)) {
+			ids << o->id;
+			teardown(o.get(), false);
+		}
+	/* let go of them now: nothing else is retiring (videoUsers() was empty) */
+	for (auto &r : m_retiring)
+		finishRetiring(r, true);
+	m_retiring.clear();
+	return ids;
+}
+
+void ExternalOutputManager::resumeReplays(const QStringList &ids)
+{
+	for (const QString &id : ids)
+		start(id);
+	emit outputsChanged();
+}
+
 void ExternalOutputManager::shutdown()
 {
 	for (auto &o : m_outputs)
 		teardown(o.get(), false);
 	for (auto &r : m_retiring) {
 		/* An output that is still connecting (a WHIP call return, a stream) isn't "active" yet, so
-		 * nothing above stopped it. Stop it now so it lets go of its encoders before OBS quits. */
-		if (r.output && r.mayStop && !obs_output_active(r.output))
+		 * nothing above stopped it. Stop it now so it lets go of its encoders before OBS quits.
+		 * Never one that already ran and stopped, nor a file recorder: stopping one of those
+		 * again makes OBS wait, as it is released, for a stop that never comes. */
+		const char *type = r.output ? obs_output_get_id(r.output) : nullptr;
+		const bool fileWriter = type && (strcmp(type, "ffmpeg_muxer") == 0 || strcmp(type, "replay_buffer") == 0);
+		if (r.output && r.mayStop && !r.wasActive && !fileWriter && !obs_output_active(r.output))
 			obs_output_force_stop(r.output);
 		finishRetiring(r, true);
 	}

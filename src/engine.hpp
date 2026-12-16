@@ -148,6 +148,8 @@ public:
 	/* lifecycle */
 	void initialize();                 /* builds master scene etc. */
 	void shutdown();                   /* releases all OBS objects */
+	/* OBS's canvas changed size: fit inputs, layers, overlays, transitions and the multiview */
+	void refitCanvas();
 	bool isInitialized() const { return m_initialized; }
 	void load(obs_data_t *data);       /* from scene collection */
 	void save(obs_data_t *data) const; /* into scene collection */

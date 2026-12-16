@@ -3,6 +3,21 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.35.0
+
+### Added
+- **Video settings in Tallyfox**: Settings → **Video** sets the canvas size (4K, 1440p, 1080p, 720p, vertical, square or any size), the output size, the downscale filter and the frame rate. These are OBS's own video settings, kept in the OBS profile, so they apply to every project. They change while nothing is streaming or recording; instant replay buffers restart by themselves. Inputs, layers, overlays and the multiview are fitted to the new size. A project remembers the format it was made in and, when opened in a different one, offers to switch.
+
+### Changed
+- **MultiCorder is one window with one list.** Its ⚙ (or right-click) opens **What to record**: a tick box for each picture (Program, Clean, Preview, Multiview), each output (exactly what it sends) and each input on its own (ISO). Ticking really does start and stop what is recorded, straight away while it runs. **Files and quality** holds one folder, one way of naming, one format and one encoder for everything MultiCorder records, and each file is named after what it records. A **Start MultiCorder** button sits in the window. The scattered pieces are gone: "Include in MultiCorder" on an output's Recording tab, the MultiCorder button in the Outputs window, Add an extra recording and per-recording settings. Older projects keep what they had ticked, and MultiCorder's folder becomes the one the ticked output recorded to.
+- **File names and folders, the same everywhere** (Record, MultiCorder, an output's own recording): a **Folder** with a Choose… button, a **File name**, what to **add to the name** (the date and time, a **take number** that counts up, "Interview - Take 1", "Take 2"…, or nothing) and the **Format**, with the next file shown. No more `{name} {date} {time}` codes to type; older names are read back as the same choice.
+- The Record button can record exactly what an output sends: pick the output as its picture.
+
+### Fixed
+- OBS could hang while quitting if a recording had been stopped in the last few seconds.
+- An output restarted right after it was let go of (for example an instant replay buffer after a video change) could be reported as failed and stopped.
+- An HDMI / display output's settings showed a stray "Own render" checkbox in the corner.
+
 ## 0.34.1
 
 ### Changed

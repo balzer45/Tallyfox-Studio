@@ -527,6 +527,44 @@ void OpenMixEngine::shutdown()
 	emit tallyChanged();
 }
 
+void OpenMixEngine::refitCanvas()
+{
+	if (!m_initialized)
+		return;
+	uint32_t cx, cy;
+	canvasSize(cx, cy);
+	for (TransitionSlot &t : m_transitions)
+		if (t.source)
+			obs_transition_set_size(t.source, cx, cy);
+	if (m_ftbTransition)
+		obs_transition_set_size(m_ftbTransition, cx, cy);
+	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
+		OverlayChannel &o = m_overlays[ch];
+		if (o.source)
+			obs_transition_set_size(o.source, cx, cy);
+		if (o.item)
+			applyOverlayTransform(o.item, ch);
+		if (o.ovItem)
+			applyOverlayTransform(o.ovItem, ch);
+	}
+	if (m_black) {
+		OBSDataAutoRelease s = obs_data_create();
+		obs_data_set_int(s, "width", cx);
+		obs_data_set_int(s, "height", cy);
+		obs_source_update(m_black, s);
+	}
+	for (auto &in : m_inputs) {
+		applyMainTransform(in.get());
+		for (int i = 0; i < kMaxLayers; i++)
+			if (!in->layers[i].inputKey.isEmpty())
+				applyLayer(in.get(), i);
+	}
+	rebuildCustomMixes();
+	rebuildMultiview();
+	obs_log(LOG_INFO, "Fitted inputs, layers and overlays to the %ux%u canvas", cx, cy);
+	emit inputsChanged();
+}
+
 void OpenMixEngine::takeOverProgram()
 {
 	if (!m_master)

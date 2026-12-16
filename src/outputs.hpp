@@ -128,6 +128,13 @@ public:
 	bool start(const QString &id);
 	void stop(const QString &id);
 	bool isActive(const QString &id);
+	/* outputs that hold OBS's video (running, recording, keeping a mix, or still stopping):
+	 * OBS's video settings can only change while this is empty. Instant replay buffers are
+	 * listed in replays instead: pauseReplays() can let go of them for the change. */
+	QStringList videoUsers(QStringList *replays = nullptr) const;
+	/* stops every running replay buffer and releases it now; returns their ids */
+	QStringList pauseReplays();
+	void resumeReplays(const QStringList &ids);
 	bool isReconnecting(const QString &id);
 
 	/* recording of each output (its own mix, encoder and audio buses) */
@@ -169,9 +176,17 @@ public:
 	void setInputIso(const QString &inputKey, bool on);
 	QString isoSettingsId(); /* created when first needed */
 	QString addExtraRecording(const QString &feed, const QString &name);
-	/* MultiCorder: an output's own recording, an extra recording (input recordings always are) */
+	/* MultiCorder: every item is a recorder using its one set of file and quality settings
+	 * (the "iso_settings" recorder): inputs ("iso"), pictures and outputs ("extra", feed
+	 * "program", "clean"... or "output:<id>"). For an external output, "in MultiCorder" means
+	 * its output:<id> recorder is ticked. */
 	bool inMultiCorder(const ExternalOutput *o) const;
 	void setInMultiCorder(const QString &id, bool on);
+	ExternalOutput *multiRecorderFor(const QString &feed) const; /* the extra recorder for a feed */
+	bool feedInMultiCorder(const QString &feed) const;
+	void setFeedInMultiCorder(const QString &feed, const QString &name, bool on);
+	/* gives every MultiCorder recorder that isn't recording the shared settings now */
+	void syncMultiRecorders();
 	static bool supportsAudio(const QString &kind);
 	uint32_t busesInUse() const; /* buses whose audio an output carries (bit 0 = Master) */
 	/* the input whose audio an output carries alone, or "" for a bus */
@@ -260,6 +275,7 @@ private:
 	bool m_streamUsesObs = true;
 	bool m_streamWasActive = false;
 	void syncIsoRecorder(ExternalOutput *o); /* name and settings from the input and iso_settings */
+	void syncExtraRecorder(ExternalOutput *o); /* settings from iso_settings, audio from its output */
 	void migrateRecorders();
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
@@ -306,6 +322,7 @@ private:
 		qint64 deadline = 0;          /* force-stop after this */
 		qint64 notBefore = 0;         /* never release sooner: output threads may still be finishing */
 		bool mayStop = true;          /* false: it stopped by itself, never stop it again */
+		bool wasActive = false;       /* running when it was let go of (stopped then, if mayStop) */
 		QString recordedPath;         /* a recorder's file: removed if not one frame reached it */
 	};
 	void finishRetiring(Retiring &r, bool force);

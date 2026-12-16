@@ -11,6 +11,7 @@
 #include <QVector>
 #include "../triggers.hpp"
 #include <obs.hpp>
+#include <functional>
 #include <vector>
 
 struct ExternalOutput;
@@ -197,6 +198,32 @@ private:
 	bool m_reloading = false;
 };
 
+/* Where a recording goes and what its file is called, the same everywhere a recording is set
+ * up: a folder, a name, what is added to the name (the date and time, a take number that counts
+ * up, or nothing) and the format, with the next file shown. Kept as the recorder's "target"
+ * template and "number" flag. fixedName: every file is named after what it records (Program,
+ * Camera 1, an output's name) - MultiCorder. */
+class RecordFileWidget : public QWidget {
+public:
+	RecordFileWidget(obs_data_t *s, bool fixedName, std::function<QString()> previewName,
+			 QWidget *parent = nullptr);
+	void load(obs_data_t *s);
+	void save(obs_data_t *s) const;
+	void refreshPreview();
+
+private:
+	QString composeTarget() const;
+	bool m_fixedName = false;
+	std::function<QString()> m_previewName;
+	QLineEdit *m_folder = nullptr;
+	QLineEdit *m_fileName = nullptr;
+	QComboBox *m_addTo = nullptr;
+	QSpinBox *m_take = nullptr;
+	QWidget *m_takeRow = nullptr;
+	QComboBox *m_format = nullptr;
+	QLabel *m_next = nullptr;
+};
+
 /* video + audio encoder settings (used for streams, recorders and each output's own recording) */
 class EncodingPanel : public QWidget {
 	Q_OBJECT
@@ -263,9 +290,8 @@ private:
 	QLineEdit *m_target = nullptr;
 	QComboBox *m_format = nullptr;
 	QSpinBox *m_ffBitrate = nullptr;
-	QComboBox *m_container = nullptr;
+	RecordFileWidget *m_file = nullptr; /* a recorder's file */
 	QLineEdit *m_muxer = nullptr;
-	QCheckBox *m_number = nullptr;
 	/* stream destination */
 	QComboBox *m_protocol = nullptr;
 	QLineEdit *m_server = nullptr;
@@ -290,13 +316,10 @@ private:
 	std::vector<QCheckBox *> m_busChecks; /* recorder outputs: one track per bus */
 	/* this output's own recording */
 	void buildRecordingTab(class QTabWidget *tabs, ExternalOutput *o);
-	QCheckBox *m_recMulti = nullptr;
 	QCheckBox *m_recAuto = nullptr;
 	QCheckBox *m_recShared = nullptr;
-	QLineEdit *m_recTarget = nullptr;
-	QComboBox *m_recContainer = nullptr;
+	RecordFileWidget *m_recFile = nullptr;
 	QLineEdit *m_recMuxer = nullptr;
-	QCheckBox *m_recNumber = nullptr;
 	std::vector<QCheckBox *> m_recBusChecks;
 	EncodingPanel *m_recEnc = nullptr;
 };
@@ -318,7 +341,8 @@ private:
 	class QDialogButtonBox *m_obsButtons = nullptr;
 };
 
-/* MultiCorder (right-click the MultiCorder button): Outputs, Inputs (ISO), Recording settings */
+/* MultiCorder (the gear on the MultiCorder button): what it records (pictures, outputs, inputs)
+ * and its one folder, naming and quality for all of them */
 class MultiCorderDialog : public QDialog {
 	Q_OBJECT
 public:
@@ -328,14 +352,16 @@ public:
 private:
 	void reload();
 	void refreshStatus();
-	void editOutput(const QString &id);
-	void setInput(const QString &key, bool on);
+	void saveFiles();
+	void itemToggled(class QTreeWidgetItem *it);
 	void setAllInputs(bool on);
-	class QTabWidget *m_tabs = nullptr;
-	QTableWidget *m_outTable = nullptr;
-	QTableWidget *m_inTable = nullptr;
-	QPushButton *m_removeExtra = nullptr;
-	QPointer<OutputEditDialog> m_isoEditor;
+	QTreeWidget *m_tree = nullptr;
+	QStringList m_rowKeys; /* the rows shown, to update them in place */
+	QLabel *m_status = nullptr;
+	class QPushButton *m_startBtn = nullptr;
+	RecordFileWidget *m_files = nullptr;
+	EncodingPanel *m_enc = nullptr;
+	bool m_filling = false;
 };
 
 /* ---- Triggers ---- */
@@ -424,6 +450,15 @@ private:
 	QCheckBox *m_openOnStartup;
 	QCheckBox *m_takeOver;
 	QCheckBox *m_hideObs;
+	/* Video tab: OBS's video settings */
+	QComboBox *m_vidBase = nullptr;
+	QComboBox *m_vidOut = nullptr;
+	QComboBox *m_vidScale = nullptr;
+	QComboBox *m_vidFps = nullptr;
+	QLabel *m_vidBusy = nullptr;
+	QWidget *buildVideoPage(QWidget *parent);
+	void refreshVideoBusy();
+	bool applyVideo(); /* false: stay open (the change was refused) */
 	QComboBox *m_thumbFps;
 	QCheckBox *m_pauseHidden;
 	QCheckBox *m_pauseCovered;

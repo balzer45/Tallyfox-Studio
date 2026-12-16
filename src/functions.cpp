@@ -2762,7 +2762,7 @@ void FunctionRegistry::registerAll()
 		    return FunctionResult::success();
 	    });
 	add("SetMultiCorderOutput", X,
-	    "Include an output's recording in the MultiCorder. Value = output #/name,on|off|toggle", false,
+	    "Record an output (exactly what it sends) in the MultiCorder. Value = output #/name,on|off|toggle", false,
 	    "output,on/off", [onOffToggle](const FunctionCall &c) {
 		    const qsizetype comma = c.value.lastIndexOf(',');
 		    const QString name = comma < 0 ? c.value : c.value.left(comma);

@@ -1,4 +1,5 @@
 #include "projects.hpp"
+#include "video-settings.hpp"
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
@@ -336,18 +337,38 @@ void checkCanvas(QWidget *parent, const QJsonObject &doc)
 	const int num = canvas.value("fps_num").toInt(), den = qMax(1, canvas.value("fps_den").toInt());
 	if (w == (int)ovi.base_width && h == (int)ovi.base_height && (qint64)num * ovi.fps_den == (qint64)ovi.fps_num * den)
 		return;
-	auto fps = [](int n, int d) { return QString::number(double(n) / qMax(1, d), 'g', 4); };
-	QMessageBox::information(
-		parent, "Tallyfox Studio",
-		QStringLiteral("This project was made at %1x%2, %3 fps. OBS is set to %4x%5, %6 fps.\n\n"
-			       "Layer and overlay positions scale with the canvas, but for the same picture "
-			       "change OBS's Settings > Video to match.")
+	const QString text =
+		QStringLiteral("This project was made at %1x%2, %3 fps. Tallyfox is set to %4x%5, %6 fps.\n\n"
+			       "Layer and overlay positions scale with the canvas either way.")
 			.arg(w)
 			.arg(h)
-			.arg(fps(num, den))
+			.arg(VideoSettings::fpsText((uint32_t)num, (uint32_t)den))
 			.arg(ovi.base_width)
 			.arg(ovi.base_height)
-			.arg(fps((int)ovi.fps_num, (int)ovi.fps_den)));
+			.arg(VideoSettings::fpsText(ovi.fps_num, ovi.fps_den));
+	QMessageBox box(QMessageBox::Question, "Tallyfox Studio", text, QMessageBox::NoButton, parent);
+	QPushButton *use = box.addButton(QStringLiteral("Switch to %1x%2, %3 fps")
+						 .arg(w)
+						 .arg(h)
+						 .arg(VideoSettings::fpsText((uint32_t)num, (uint32_t)den)),
+					 QMessageBox::AcceptRole);
+	box.addButton("Keep the current format", QMessageBox::RejectRole);
+	box.setDefaultButton(use);
+	box.exec();
+	if (box.clickedButton() != use)
+		return;
+	VideoSettings::Format f = VideoSettings::current();
+	/* OBS's own output keeps its share of the canvas (same size stays same size) */
+	const double k = f.baseW ? double(f.outW) / f.baseW : 1.0;
+	f.baseW = (uint32_t)w;
+	f.baseH = (uint32_t)h;
+	f.outW = std::max(32u, (uint32_t)(w * k) & ~1u);
+	f.outH = std::max(32u, (uint32_t)(h * k) & ~1u);
+	f.fpsNum = (uint32_t)num;
+	f.fpsDen = (uint32_t)den;
+	QString err;
+	if (!VideoSettings::apply(f, &err))
+		QMessageBox::warning(parent, "Tallyfox Studio", err + "\n\nYou can switch later in Settings > Video.");
 }
 
 bool confirmLeave(QWidget *parent, const QString &what)

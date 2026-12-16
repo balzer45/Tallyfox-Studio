@@ -3205,9 +3205,9 @@ QWidget *OpenMixWindow::buildBottomBar()
 	connect(m_extBtn, &QPushButton::customContextMenuRequested, this, &OpenMixWindow::showOutputs);
 	SettingsGear::attach(m_extBtn);
 	m_multiBtn = mk("MultiCorder");
-	m_multiBtn->setToolTip("Record everything ticked in MultiCorder at once, each to its own file: outputs, "
-			       "inputs on their own (isolated audio) and extra pictures. Right-click to choose "
-			       "what it records and how.");
+	m_multiBtn->setToolTip("Record everything ticked in MultiCorder at once, each to its own file in one "
+			       "folder: Program and other pictures, outputs, inputs on their own (isolated "
+			       "audio). The gear chooses what it records, where and how.");
 	m_multiBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(m_multiBtn, &QPushButton::clicked, this, []() { FUNCTIONS.execute("StartStopMultiCorder"); });
 	connect(m_multiBtn, &QPushButton::customContextMenuRequested, this, [this]() {
