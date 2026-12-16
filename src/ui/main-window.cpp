@@ -177,7 +177,9 @@ QCheckBox#chBox::indicator { width: 11px; height: 11px; }
 QCheckBox#chBox[off="true"]::indicator { border: 1px solid #b05050; }
 QCheckBox#autoGain:checked { color: #8fd6a8; font-weight: 600; }
 QWidget#pgMedia { background: #1f2227; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
-QPushButton#muteBtn:checked { background: #b3261e; border-color: #e5484d; }
+QPushButton#muteBtn:checked { background: #33373e; border-color: #454a52; }
+QPushButton#muteBtn:checked:hover { background: #3d424a; }
+QPushButton#muteBtn[live="true"] { background: #1f7a4d; border-color: #34b37a; }
 QPushButton#afvBtn:checked { background: #c9a20c; border-color: #f2cc3d; color: #15171a; font-weight: 700; }
 QFrame#strip[hiddenStrip="true"] { background: #1b1d21; border: 1px dashed #4a505a; }
 QLabel#mixerTitle { font-size: 10px; font-weight: 700; color: #8a919c; letter-spacing: 1px; }
@@ -1281,18 +1283,23 @@ static void showPeak(QLabel *l, const LevelMeter *m, int decimals = 1)
 	setProp(l, "clip", m->clipped());
 }
 
-/* the mute button's speaker: 0 grey (not heard), 1 green (heard, sound playing), 2 muted */
+/* the mute button's speaker: 0 white (not heard), 1 white on a green button (heard, sound
+ * playing), 2 red and crossed out (muted, on the plain grey button) */
 static QIcon speakerIcon(int state)
 {
 	static QIcon cache[3];
 	if (!cache[state].isNull())
 		return cache[state];
-	const int S = 32; /* 16 px, drawn at 2x */
+	const int S = 36; /* 18 px, drawn at 2x */
 	QPixmap pm(S, S);
 	pm.fill(Qt::transparent);
 	QPainter p(&pm);
 	p.setRenderHint(QPainter::Antialiasing);
-	const QColor c = state == 1 ? QColor(64, 214, 120) : state == 2 ? QColor(255, 255, 255) : QColor(170, 176, 186);
+	/* the drawing below is on a 32-unit grid: centre it and let it fill the button's icon */
+	p.translate(S / 2.0, S / 2.0);
+	p.scale(S / 32.0 * 1.14, S / 32.0 * 1.14);
+	p.translate(-16.5, -16.0);
+	const QColor c = state == 2 ? QColor(240, 72, 72) : QColor(255, 255, 255);
 	QPainterPath body;
 	body.moveTo(4, 12);
 	body.lineTo(10, 12);
@@ -1326,6 +1333,7 @@ static void setSpeaker(QPushButton *b, int state, int &shown)
 		return;
 	shown = state;
 	b->setIcon(speakerIcon(state));
+	setProp(b, "live", state == 1); /* green button while heard */
 }
 
 MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_key(key)
@@ -1473,9 +1481,9 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_mute = new QPushButton(this);
 	m_mute->setObjectName("muteBtn");
 	m_mute->setCheckable(true);
-	m_mute->setIconSize(QSize(16, 16));
-	m_mute->setToolTip("Mute. The speaker is green while this input is heard and playing sound, grey when "
-			   "it is not heard (off air with AFV, or silent), red and crossed out when muted.");
+	m_mute->setIconSize(QSize(18, 18));
+	m_mute->setToolTip("Mute. The button turns green while this input is heard and playing sound, and "
+			   "the speaker turns red and crossed out when muted.");
 	m_afv = new QPushButton("AFV", this);
 	m_afv->setObjectName("afvBtn");
 	m_afv->setCheckable(true);
@@ -2247,8 +2255,8 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m->setObjectName("muteBtn");
 			m->setCheckable(true);
 			m->setFocusPolicy(Qt::NoFocus);
-			m->setIconSize(QSize(16, 16));
-			m->setToolTip(QStringLiteral("Mute %1. The speaker is green while it carries sound.")
+			m->setIconSize(QSize(18, 18));
+			m->setToolTip(QStringLiteral("Mute %1. The button turns green while it carries sound.")
 					      .arg(OpenMixEngine::busLongName(b)));
 			connect(m, &QPushButton::clicked, this, [b](bool on) { ENGINE->setBusMuted(b, on); });
 		}

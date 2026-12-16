@@ -3,6 +3,11 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.34.1
+
+### Changed
+- Mixer mute buttons: the button turns **green** with a white speaker while the input (or bus) is heard and playing sound. When muted, the speaker turns **red** and crossed out on the plain grey button. The speaker icons are also a little bigger.
+
 ## 0.34.0
 
 ### Added
