@@ -85,6 +85,7 @@ struct ExternalOutput {
 	OBSEncoder recVideoEncoder;
 	std::vector<OBSEncoder> recAudioEncoders;
 	QString recPath;          /* the file being recorded (recorder outputs too) */
+	QString renameTo;         /* a new name for that file, given while it records: applied when it ends */
 	qint64 recStartMs = 0;
 	QString recError;
 	/* a recording that stopped by itself restarts into a new file (see recoverRecording) */
@@ -165,6 +166,11 @@ public:
 	 * itself): "" when all is well. Starting it again clears it. */
 	QString recordingProblem(const QString &id);
 	QString recordButtonProblem();
+	/* a new name (no folder, no extension) for the file the Record button is recording, given
+	 * while it records and applied the moment the file is finished. "" = keep the name. */
+	bool setRecordButtonName(const QString &name);
+	QString recordButtonName();
+	void obsRecordingEvent(bool started); /* OBS's own recording started / stopped */
 	QString multiCorderProblem();
 	QString recordTargetLabel(); /* "Program recording", "OBS recording"...*/
 	/* the same as an id for remote controls: "program", "clean", "input:<key>", "obs", "output:<id>"… */
@@ -274,9 +280,13 @@ signals:
 	void replaySaved(const QString &id, const QString &path);
 	void outputsChanged();
 	void outputStateChanged(const QString &id);
+	void recordingRenamed(const QString &from, const QString &to);
 
 private:
 	QString m_recordTarget;
+	QString m_obsRenameTo; /* setRecordButtonName for OBS's own recording */
+	bool renameFinished(QString &path, const QString &name);
+	void renameObsRecording(QString path, const QString &name, int tries);
 	bool m_streamUsesObs = true;
 	bool m_streamWasActive = false;
 	void syncIsoRecorder(ExternalOutput *o); /* name and settings from the input and iso_settings */
@@ -304,7 +314,7 @@ private:
 	void failRec(ExternalOutput *o, const QString &error);
 	void retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service, bool graceful,
 		    std::shared_ptr<MixView> mix, bool stopIt = true, std::shared_ptr<InputAudioTap> tap = nullptr,
-		    const QString &recordedPath = QString());
+		    const QString &recordedPath = QString(), const QString &renameTo = QString());
 	void pollStats();
 	struct RecordTarget {
 		QString path;
@@ -329,6 +339,8 @@ private:
 		bool mayStop = true;          /* false: it stopped by itself, never stop it again */
 		bool wasActive = false;       /* running when it was let go of (stopped then, if mayStop) */
 		QString recordedPath;         /* a recorder's file: removed if not one frame reached it */
+		QString renameTo;             /* new name for that file, once it is finished */
+		int renameTries = 0;
 		bool lateNoted = false;       /* logged that it is taking long to finish its file */
 		int hungPid = 0;              /* its recorder process, as last looked at (OBS before 31) */
 		unsigned long long hungCpu = 0;

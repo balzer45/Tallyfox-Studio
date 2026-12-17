@@ -92,6 +92,9 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
+#include <QLineEdit>
+#include <QRegularExpressionValidator>
+#include <algorithm>
 #include <cmath>
 #include "title-studio.hpp"
 #include "data-sources-dialog.hpp"
@@ -131,6 +134,12 @@ QPushButton#ovBtn[active="true"] { background: #d97706; border-color: #f59e0b; c
 QPushButton#barBtn { min-width: 84px; font-weight: 600; }
 QPushButton#barBtn[active="true"] { background: #b3261e; border-color: #e5484d; }
 QPushButton#barBtn[warn="true"] { border: 2px solid #f59e0b; color: #fcd34d; }
+QFrame#recNameBox { background: #24272c; border: 1px solid #b3261e; border-radius: 6px; }
+QLabel#recNameCaption { color: #e5e7eb; font-size: 11px; font-weight: 600; }
+QLabel#recNameExt { color: #8b919a; }
+QLineEdit#recName[renamed="true"] { border-color: #f59e0b; }
+QToolButton#recNameClose { background: transparent; border: none; color: #8b919a; padding: 0 2px; }
+QToolButton#recNameClose:hover { color: #e5e7eb; }
 QToolButton { background: #33373e; border: 1px solid #454a52; border-radius: 4px; padding: 3px; }
 QSpinBox, QDoubleSpinBox, QLineEdit, QComboBox, QPlainTextEdit, QKeySequenceEdit { background: #15171a; border: 1px solid #454a52; border-radius: 3px; padding: 3px; }
 QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled, QCheckBox:disabled, QLabel:disabled { color: #5a5f68; border-color: #30343a; }
@@ -3201,6 +3210,7 @@ QWidget *OpenMixWindow::buildBottomBar()
 		m.exec(m_recFileBtn->mapToGlobal(p));
 	});
 	m_recBtn->installEventFilter(this);
+	buildRecNameBox();
 	m_extBtn = mk("External");
 	m_extBtn->setToolTip("Start/stop the external outputs: SDI / HDMI (Blackmagic), screens and NDI. "
 			     "Right-click to configure. Streams are on the Stream button.");
@@ -3565,6 +3575,168 @@ void OpenMixWindow::showRecordedFile()
 	group->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
+void OpenMixWindow::buildRecNameBox()
+{
+	m_recNameBox = new QFrame(this);
+	m_recNameBox->setObjectName("recNameBox");
+	auto *v = new QVBoxLayout(m_recNameBox);
+	v->setContentsMargins(8, 4, 4, 7);
+	v->setSpacing(3);
+	auto *top = new QHBoxLayout;
+	top->setSpacing(6);
+	/* "Recording to", or once a new name is typed, when that name is given */
+	m_recNameHint = new QLabel(m_recNameBox);
+	m_recNameHint->setObjectName("recNameCaption");
+	auto *close = new QToolButton(m_recNameBox);
+	close->setObjectName("recNameClose");
+	close->setText(QStringLiteral("✕"));
+	close->setFocusPolicy(Qt::NoFocus);
+	close->setCursor(Qt::PointingHandCursor);
+	close->setToolTip("Hide this box until the next recording (a name you typed is still used)");
+	top->addWidget(m_recNameHint, 1);
+	top->addWidget(close);
+	auto *row = new QHBoxLayout;
+	row->setSpacing(4);
+	row->setContentsMargins(0, 0, 4, 0);
+	m_recName = new QLineEdit(m_recNameBox);
+	m_recName->setObjectName("recName");
+	m_recName->setMaxLength(150);
+	/* characters no file name may hold can't be typed */
+	m_recName->setValidator(
+		new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[^\\\\/:*?\"<>|]*")), m_recName));
+	m_recName->setToolTip("The file being recorded. Type a new name to rename it: the file gets the new "
+			      "name the moment the recording stops (same folder and format; \" (2)\" is added if "
+			      "that name is taken).\nEnter: done. Esc: back to the original name.");
+	m_recNameExt = new QLabel(m_recNameBox);
+	m_recNameExt->setObjectName("recNameExt");
+	row->addWidget(m_recName, 1);
+	row->addWidget(m_recNameExt);
+	v->addLayout(top);
+	v->addLayout(row);
+	m_recNameBox->hide();
+	m_recName->installEventFilter(this);
+
+	connect(m_recName, &QLineEdit::textEdited, this, [this](const QString &text) {
+		const QString t = text.trimmed();
+		const QString base = QFileInfo(m_recNameFile).completeBaseName();
+		OUTPUTS->setRecordButtonName(t.isEmpty() || t == base ? QString() : t);
+		updateRecNameBox();
+	});
+	connect(m_recName, &QLineEdit::returnPressed, this, [this]() {
+		if (m_recName->text().trimmed().isEmpty())
+			revertRecName();
+		m_recName->clearFocus();
+	});
+	connect(close, &QToolButton::clicked, this, [this]() {
+		m_recNameDismissed = m_recNameFile;
+		m_recName->clearFocus();
+		m_recNameBox->hide();
+	});
+	/* the file icon in the Record button opens the file under its new name */
+	connect(OUTPUTS, &ExternalOutputManager::recordingRenamed, this, [this](const QString &from, const QString &to) {
+		if (m_recLastFile != from)
+			return;
+		m_recLastFile = to;
+		if (m_recFileBtn)
+			m_recFileBtn->setToolTip(QStringLiteral("Recorded: %1\nClick to open the recordings folder. "
+								"Right-click for more.")
+							 .arg(QFileInfo(to).fileName()));
+	});
+}
+
+void OpenMixWindow::revertRecName()
+{
+	OUTPUTS->setRecordButtonName(QString());
+	m_recName->setText(QFileInfo(m_recNameFile).completeBaseName());
+	m_recName->clearFocus();
+	updateRecNameBox();
+}
+
+void OpenMixWindow::placeRecNameBox()
+{
+	if (!m_recNameBox || !m_recBtn || !m_recNameBox->isVisible())
+		return;
+	const QPoint at = m_recBtn->mapTo(this, QPoint(0, 0));
+	const int w = std::max(300, m_recBtn->width());
+	m_recNameBox->setFixedWidth(w);
+	m_recNameBox->adjustSize();
+	const int x = std::clamp(at.x(), 4, std::max(4, width() - w - 4));
+	const QPoint pos(x, at.y() - m_recNameBox->height() - 6);
+	if (m_recNameBox->pos() != pos)
+		m_recNameBox->move(pos);
+	m_recNameBox->raise();
+}
+
+/* shown while the Record button records a file (not a stream URL, not after ✕ for this file) */
+void OpenMixWindow::updateRecNameBox()
+{
+	if (!m_recNameBox)
+		return;
+	const QString file = OUTPUTS->recordButtonActive() ? OUTPUTS->recordButtonFile() : QString();
+	if (file.isEmpty() || file.contains("://")) {
+		if (m_recNameBox->isVisible()) {
+			m_recName->clearFocus();
+			m_recNameBox->hide();
+		}
+		m_recNameFile.clear();
+		m_recNameDismissed.clear();
+		return;
+	}
+	const QFileInfo fi(file);
+	const QString base = fi.completeBaseName();
+	if (file != m_recNameFile) { /* a new file (or the recording carried on in one after a problem) */
+		m_recNameFile = file;
+		m_recNameExt->setText(fi.suffix().isEmpty() ? QString() : "." + fi.suffix());
+	}
+	const QString pending = OUTPUTS->recordButtonName();
+	if (!m_recName->hasFocus()) {
+		const QString want = pending.isEmpty() ? base : pending;
+		if (m_recName->text() != want)
+			m_recName->setText(want);
+	}
+	const bool renamed = !pending.isEmpty() && pending != base;
+	if (m_recName->property("renamed").toBool() != renamed) {
+		m_recName->setProperty("renamed", renamed);
+		m_recName->style()->unpolish(m_recName);
+		m_recName->style()->polish(m_recName);
+	}
+	m_recNameHint->setText(renamed ? QStringLiteral("<span style='color:#e5484d'>●</span> "
+							 "<span style='color:#fcd34d'>Gets this name when it stops</span>")
+				       : QStringLiteral("<span style='color:#e5484d'>●</span> Recording to"));
+	m_recNameHint->setToolTip(renamed ? QStringLiteral("Recording to %1 now; renamed to %2%3 when it stops")
+						    .arg(fi.fileName(), pending, m_recNameExt->text())
+					  : QString());
+	if (m_recNameDismissed == file)
+		return;
+	if (m_recNameBox->isVisible()) {
+		placeRecNameBox();
+		return;
+	}
+	/* pops up out of the Record button */
+	m_recNameBox->show();
+	placeRecNameBox();
+	const QPoint end = m_recNameBox->pos();
+	auto *effect = new QGraphicsOpacityEffect(m_recNameBox);
+	m_recNameBox->setGraphicsEffect(effect);
+	auto *group = new QParallelAnimationGroup(m_recNameBox);
+	auto *move = new QPropertyAnimation(m_recNameBox, "pos", group);
+	move->setDuration(220);
+	move->setStartValue(end + QPoint(0, 12));
+	move->setEndValue(end);
+	move->setEasingCurve(QEasingCurve::OutCubic);
+	auto *fade = new QPropertyAnimation(effect, "opacity", group);
+	fade->setDuration(180);
+	fade->setStartValue(0.0);
+	fade->setEndValue(1.0);
+	group->addAnimation(move);
+	group->addAnimation(fade);
+	connect(group, &QAbstractAnimation::finished, m_recNameBox, [this]() {
+		m_recNameBox->setGraphicsEffect(nullptr);
+		placeRecNameBox();
+	});
+	group->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 void OpenMixWindow::refreshStatus()
 {
 	{
@@ -3579,6 +3751,7 @@ void OpenMixWindow::refreshStatus()
 			showRecordedFile();
 		}
 		m_recWasActive = recActive;
+		updateRecNameBox();
 	}
 	setProp(m_recBtn, "active", OUTPUTS->recordButtonActive());
 	{
@@ -3953,6 +4126,7 @@ static constexpr int kStripMin = 72, kStripMax = 150;
 void OpenMixWindow::resizeEvent(QResizeEvent *ev)
 {
 	QMainWindow::resizeEvent(ev);
+	placeRecNameBox();
 	if (m_scaleTimer)
 		m_scaleTimer->start();
 }
@@ -4034,8 +4208,26 @@ bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 	}
 	else if (obj == m_inputScroll && ev->type() == QEvent::Resize)
 		layoutTiles();
-	else if (obj == m_recBtn && ev->type() == QEvent::Resize)
+	else if (obj == m_recBtn && ev->type() == QEvent::Resize) {
 		placeRecFileBtn();
+		placeRecNameBox();
+	} else if (obj == m_recBtn && ev->type() == QEvent::Move)
+		placeRecNameBox();
+	else if (obj == m_recName && ev->type() == QEvent::ShortcutOverride) {
+		/* Enter and Esc belong to the name box, not to a shortcut on those keys (a Cut on Enter) */
+		const int k = static_cast<QKeyEvent *>(ev)->key();
+		if (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Escape) {
+			ev->accept();
+			return true;
+		}
+	} else if (obj == m_recName && ev->type() == QEvent::KeyPress &&
+		   static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Escape) {
+		revertRecName();
+		return true;
+	} else if (obj == m_recName && ev->type() == QEvent::FocusOut) {
+		if (m_recName->text().trimmed().isEmpty())
+			revertRecName();
+	}
 	else if (ev->type() == QEvent::Wheel && m_switchScroll && qobject_cast<QSpinBox *>(obj) &&
 		 !static_cast<QWidget *>(obj)->hasFocus()) {
 		/* a transition's duration box under the pointer: scroll the panel instead */

@@ -260,6 +260,8 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
 	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
 	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+		if (event == OBS_FRONTEND_EVENT_RECORDING_STARTED || event == OBS_FRONTEND_EVENT_RECORDING_STOPPED)
+			OUTPUTS->obsRecordingEvent(event == OBS_FRONTEND_EVENT_RECORDING_STARTED);
 		TRIGGERS->onFrontendEvent(event);
 		if (g_window)
 			g_window->refreshStatus();

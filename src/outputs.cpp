@@ -2058,6 +2058,8 @@ bool ExternalOutputManager::start(const QString &id)
 		}
 	}
 	o->srtStartPending = false;
+	if (o->kind == "record" && !o->mainRecoverPending)
+		o->renameTo.clear(); /* a new recording keeps its own name; one carrying on keeps the new name */
 	o->mainRecoverPending = false;
 	teardownMain(o, false);
 	ensureRecDefaults(o);
@@ -2314,6 +2316,8 @@ bool ExternalOutputManager::startRecording(const QString &id)
 	}
 	if (o->kind == "replay")
 		return false; /* it keeps its seconds in memory; replays are saved from the Replay input */
+	if (!o->recRecoverPending)
+		o->renameTo.clear();
 	o->recRecoverPending = false;
 	ensureRecDefaults(o);
 	if (!ENGINE->isInitialized()) {
@@ -2591,6 +2595,97 @@ QString ExternalOutputManager::multiCorderProblem()
 	return lines.join('\n');
 }
 
+/* The finished file gets the name typed while it recorded, in the same folder and format;
+ * a name already taken gets " (2)". false: it couldn't be renamed (yet). */
+bool ExternalOutputManager::renameFinished(QString &path, const QString &wanted)
+{
+	static const QRegularExpression bad(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f]"));
+	const QFileInfo fi(path);
+	const QString ext = fi.suffix();
+	const QString dot = ext.isEmpty() ? QString() : "." + ext;
+	QString name = wanted;
+	name.replace(bad, QStringLiteral("_"));
+	name = name.trimmed();
+	if (!dot.isEmpty() && name.endsWith(dot, Qt::CaseInsensitive))
+		name.chop(dot.size()); /* typed with the extension */
+	while (name.endsWith('.') || name.endsWith(' ')) /* Windows doesn't allow these at the end */
+		name.chop(1);
+	if (name.isEmpty() || !fi.isFile() || name == fi.completeBaseName())
+		return true;
+	const QString dir = fi.absolutePath();
+	QString to = dir + "/" + name + dot;
+	const bool caseOnly = to.compare(fi.absoluteFilePath(), Qt::CaseInsensitive) == 0;
+	for (int n = 2; !caseOnly && targetTaken(to) && n < 10000; n++)
+		to = QStringLiteral("%1/%2 (%3)%4").arg(dir, name, QString::number(n), dot);
+	if (!QFile::rename(path, to))
+		return false;
+	const QString from = path;
+	path = to;
+	obs_log(LOG_INFO, "Renamed %s to %s, as typed while it recorded", from.toUtf8().constData(),
+		QFileInfo(to).fileName().toUtf8().constData());
+	const QByteArray f = from.toUtf8(), t = to.toUtf8();
+	for (auto &o : m_outputs) /* "the last file" stays this file */
+		for (obs_data_t *d : {(obs_data_t *)o->settings, o->rec()})
+			if (d && f == obs_data_get_string(d, "last_path"))
+				obs_data_set_string(d, "last_path", t.constData());
+	emit recordingRenamed(from, to);
+	return true;
+}
+
+bool ExternalOutputManager::setRecordButtonName(const QString &name)
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs) {
+		if (!obs_frontend_recording_active())
+			return false;
+		m_obsRenameTo = name.trimmed();
+		return true;
+	}
+	ExternalOutput *o = t.isEmpty() ? nullptr : byId(t);
+	if (!o || !isRecording(t))
+		return false;
+	o->renameTo = name.trimmed();
+	return true;
+}
+
+QString ExternalOutputManager::recordButtonName()
+{
+	const QString t = resolveRecordTarget(false);
+	if (t == kRecordObs)
+		return obs_frontend_recording_active() ? m_obsRenameTo : QString();
+	ExternalOutput *o = t.isEmpty() ? nullptr : byId(t);
+	return o && isRecording(t) ? o->renameTo : QString();
+}
+
+void ExternalOutputManager::obsRecordingEvent(bool started)
+{
+	if (started || m_obsRenameTo.isEmpty()) {
+		m_obsRenameTo.clear();
+		return;
+	}
+	char *last = obs_frontend_get_last_recording();
+	const QString path = QString::fromUtf8(last ? last : "");
+	bfree(last);
+	const QString name = m_obsRenameTo;
+	m_obsRenameTo.clear();
+	if (path.isEmpty())
+		return;
+	renameObsRecording(path, name, 0);
+}
+
+/* OBS has closed the file by now; a player or virus scanner may hold it for a moment */
+void ExternalOutputManager::renameObsRecording(QString path, const QString &name, int tries)
+{
+	if (renameFinished(path, name))
+		return;
+	if (tries >= 20) {
+		obs_log(LOG_WARNING, "Could not rename %s to '%s': the file stays as it is", path.toUtf8().constData(),
+			name.toUtf8().constData());
+		return;
+	}
+	QTimer::singleShot(500, this, [this, path, name, tries]() { renameObsRecording(path, name, tries + 1); });
+}
+
 QString ExternalOutputManager::recordTargetLabel()
 {
 	const QString t = resolveRecordTarget(false);
@@ -2720,6 +2815,9 @@ void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 				r.recordedPath.toUtf8().constData());
 	}
 	r.output = nullptr;
+	if (!r.renameTo.isEmpty()) /* not renamed yet (OBS quitting): the file is finished now */
+		renameFinished(r.recordedPath, r.renameTo);
+	r.renameTo.clear();
 	r.encoders.clear(); /* encoders before the mix and audio they read from */
 	r.service = nullptr;
 	r.mix.reset();
@@ -2728,7 +2826,7 @@ void ExternalOutputManager::finishRetiring(Retiring &r, bool force)
 
 void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> encoders, OBSService service,
 				   bool graceful, std::shared_ptr<MixView> mix, bool stopIt, std::shared_ptr<InputAudioTap> tap,
-				   const QString &recordedPath)
+				   const QString &recordedPath, const QString &renameTo)
 {
 	if (!output) {
 		encoders.clear();
@@ -2742,6 +2840,7 @@ void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> en
 	r.mix = std::move(mix);
 	r.tap = std::move(tap);
 	r.recordedPath = recordedPath;
+	r.renameTo = recordedPath.isEmpty() ? QString() : renameTo;
 	output = nullptr;
 	qint64 now = QDateTime::currentMSecsSinceEpoch();
 	r.wasActive = obs_output_active(r.output);
@@ -2780,7 +2879,7 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 	}
 	const bool hadOutput = o->output != nullptr;
 	retire(o->output, std::move(enc), o->service, graceful, o->mix, stopIt, std::move(o->audioTap),
-	       o->kind == "record" ? o->recPath : QString());
+	       o->kind == "record" ? o->recPath : QString(), o->kind == "record" ? o->renameTo : QString());
 	/* letting go of it any sooner would wait for that thread on this one */
 	if (hadOutput && listenerBusyUntil && !m_retiring.empty())
 		m_retiring.back().notBefore = std::max(m_retiring.back().notBefore, listenerBusyUntil);
@@ -2799,7 +2898,7 @@ void ExternalOutputManager::teardownRec(ExternalOutput *o, bool graceful, bool s
 	if (o->recVideoEncoder)
 		enc.push_back(o->recVideoEncoder);
 	retire(o->recOutput, std::move(enc), nullptr, graceful, o->mix, stopIt, nullptr,
-	       o->recOutput ? o->recPath : QString());
+	       o->recOutput ? o->recPath : QString(), o->recOutput ? o->renameTo : QString());
 	o->recOutput = nullptr;
 	o->recVideoEncoder = nullptr;
 	o->recAudioEncoders.clear();
@@ -2846,6 +2945,14 @@ void ExternalOutputManager::pollStats()
 	for (size_t i = 0; i < m_retiring.size();) {
 		Retiring &r = m_retiring[i];
 		bool done = !r.output || !obs_output_active(r.output);
+		/* the file is finished: give it the name typed while it recorded (a player or a virus
+		 * scanner can hold it for a moment: tried again for 10 s) */
+		if (done && !r.renameTo.isEmpty() && (renameFinished(r.recordedPath, r.renameTo) || ++r.renameTries >= 20)) {
+			if (r.renameTries >= 20)
+				obs_log(LOG_WARNING, "Could not rename %s to '%s': the file stays as it is",
+					r.recordedPath.toUtf8().constData(), r.renameTo.toUtf8().constData());
+			r.renameTo.clear();
+		}
 		if (!done && now > r.deadline && isFileWriter(r.output)) {
 			/* Still finishing its file. Stopping it harder doesn't help a recorder, and letting
 			 * go of it would wait for it right here, freezing Tallyfox: keep waiting. */

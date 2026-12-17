@@ -2,6 +2,7 @@
  * Tallyfox Studio - triggers implementation
  */
 #include "triggers.hpp"
+#include "shortcuts.hpp"
 #include "playlist.hpp"
 #include "engine.hpp"
 #include "outputs.hpp"
@@ -309,7 +310,12 @@ static void hotkeyCallback(void *data, obs_hotkey_id, obs_hotkey_t *, bool press
 		return;
 	QString id = static_cast<Trigger *>(data)->id;
 	QMetaObject::invokeMethod(
-		TRIGGERS, [id]() { TRIGGERS->fire(id); }, Qt::QueuedConnection);
+		TRIGGERS,
+		[id]() {
+			if (!typingIntoText()) /* a key typed into a text field isn't a hotkey */
+				TRIGGERS->fire(id);
+		},
+		Qt::QueuedConnection);
 }
 
 void TriggerManager::arm(Trigger *t)

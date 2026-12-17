@@ -20,6 +20,10 @@ struct Shortcut {
 	QString duration;
 };
 
+/* true while someone types into a text field of OBS or Tallyfox (OBS's hotkeys read the keyboard
+ * directly, so a key typed there would also fire one) */
+bool typingIntoText();
+
 class ShortcutManager : public QObject {
 	Q_OBJECT
 public:

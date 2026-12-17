@@ -14,6 +14,7 @@
 #include <memory>
 
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QToolButton;
 class QSlider;
@@ -339,6 +340,17 @@ private:
 	bool m_recWasActive = false;
 	void showRecordedFile();
 	void placeRecFileBtn();
+	/* while the Record button records: its file name, which can be typed over (applied when it stops) */
+	QFrame *m_recNameBox = nullptr;
+	QLineEdit *m_recName = nullptr;
+	QLabel *m_recNameExt = nullptr;
+	QLabel *m_recNameHint = nullptr;
+	QString m_recNameFile;      /* the file it shows */
+	QString m_recNameDismissed; /* closed with × for this file */
+	void buildRecNameBox();
+	void updateRecNameBox();
+	void placeRecNameBox();
+	void revertRecName();
 	QLabel *m_stats;
 	class ClickLabel *m_clock;
 	QTimer m_timer;

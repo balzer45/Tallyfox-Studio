@@ -2374,6 +2374,14 @@ void FunctionRegistry::registerAll()
 		obs_frontend_recording_start();
 		return FunctionResult::success();
 	});
+	add("SetRecordingName", X,
+	    "Rename the file the Record button is recording now. The new name is given the moment the "
+	    "recording stops (same folder and format; \" (2)\" if it is taken). Value = the name, or empty "
+	    "to keep the original",
+	    false, "file name", [](const FunctionCall &c) {
+		    return OUTPUTS->setRecordButtonName(c.value) ? FunctionResult::success()
+								  : FunctionResult::fail("Not recording");
+	    });
 	add("StopRecording", X, "Stop the Record button's recording", false, "", [](const FunctionCall &) {
 		OUTPUTS->stopRecordButton();
 		return FunctionResult::success();

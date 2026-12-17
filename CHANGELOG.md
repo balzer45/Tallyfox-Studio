@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.35.2
+
+### Added
+- **Rename a recording while it records.** While the Record button records, a box above it shows the file's name. Type a new name and the file gets it the moment the recording stops (same folder and format, " (2)" if the name is taken). The caption turns amber while a new name is waiting. Esc goes back to the original name, and ✕ hides the box for this recording. Works for OBS's own recording too.
+- **`SetRecordingName`** function (Value = the new name, or empty to keep the original) does the same from Companion, the web controller or a trigger.
+
+### Fixed
+- **OBS hotkeys no longer fire while you type in a text field.** An OBS hotkey bound to a typing key (for example Enter = Cut) fired even while a text box had focus, and right after Enter closed it.
+
 ## 0.35.1
 
 ### Added

@@ -75,6 +75,17 @@ static bool typingInto(QWidget *w)
 	return cb && cb->isEditable();
 }
 
+/* when a key last went into a text field: Enter there often ends the typing (a dialog closes,
+ * the box lets go of the focus) before OBS's hotkey for that same key press arrives */
+static qint64 g_lastTypedMs = 0;
+
+bool typingIntoText()
+{
+	if (QDateTime::currentMSecsSinceEpoch() - g_lastTypedMs < 500)
+		return true;
+	return QApplication::activeWindow() && typingInto(QApplication::focusWidget());
+}
+
 class HotkeyForwarder : public QObject {
 public:
 	using QObject::QObject;
@@ -89,6 +100,8 @@ public:
 		QWidget *focus = QApplication::focusWidget();
 		if (focus ? w != focus : !w->isWindow())
 			return false;
+		if (typingInto(focus))
+			g_lastTypedMs = QDateTime::currentMSecsSinceEpoch();
 		QWidget *win = w->window();
 		if (!win || !(win->inherits("OpenMixWindow") || win->inherits("MonitorWindow")))
 			return false;
@@ -254,7 +267,13 @@ static void obsHotkeyCallback(void *data, obs_hotkey_id, obs_hotkey_t *, bool pr
 	if (!pressed)
 		return;
 	int index = (int)(intptr_t)data;
-	QMetaObject::invokeMethod(SHORTCUTS, [index]() { runHotkey(index); }, Qt::QueuedConnection);
+	QMetaObject::invokeMethod(
+		SHORTCUTS,
+		[index]() {
+			if (!typingIntoText()) /* Enter typed into a name box must not Cut */
+				runHotkey(index);
+		},
+		Qt::QueuedConnection);
 }
 
 void ShortcutManager::registerObsHotkeys()
