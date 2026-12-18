@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.36.0
+
+### Added
+- **HDMI / display outputs carry sound.** Under **Sound** in the output's settings, pick where its audio plays: usually the HDMI screen itself (or a wireless HDMI sender), which the computer lists as a sound device. **Audio** picks what plays there (a bus, or one input on its own), always as proper stereo. Your headphones stay on the headphone device, so you no longer need to point the headphone monitor at the HDMI port, which could leave only the left channel playing.
+- **Screen format** for HDMI / display outputs (macOS and Windows): keep the system's setting, **Match the project** (for example 1920×1080 at 29.97 or 59.94 Hz), or pick any format the screen offers. The screen is switched while the output runs, and the system's setting comes back when it stops or OBS quits. Use it when a wireless HDMI link or broadcast gear flickers or keeps re-syncing: the computer then sends one steady, standard format instead of whatever the desktop picked.
+
+### Fixed
+- **A display output whose screen is unplugged** (or whose wireless link drops) now steps aside instead of being moved onto another screen, where it could cover the Tallyfox window. It shows "Waiting for its screen to come back", then returns by itself with its sound and screen format. It also refits the screen when the screen's resolution changes.
+
 ## 0.35.2
 
 ### Added

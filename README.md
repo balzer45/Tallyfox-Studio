@@ -73,7 +73,7 @@ and in Tallyfox's update window).
 | **Instant replay** | ✅ Add Input → **Instant replay**: Tallyfox keeps the last 5–600 s of Program, clean Program or any input in memory. Press **Replay** (right-click menu, web controller, hotkey "Tallyfox: Instant replay", Companion `Replay`) and the last few seconds (3–30 s, your choice) play again, in slow motion if you like (100 / 75 / 50 / 33 / 25%), go on air by themselves and cut back to the shot that was on air when they end. **Again** plays it once more. Each replay is also saved in **Videos (Movies on a Mac) / Tallyfox Replays**. Functions `Replay` (Value = seconds), `ReplayAgain`, `ReplaySpeed`, `ReplayLength` |
 | **Scoreboard** | ✅ Add Input → **Scoreboard**: team names, scores, period (1st, Q1, Half 1…) and a game clock, as a designed title you can restyle. Score from the input's right-click menu, the web controller (big +1 / +2 / +3 / −1 buttons, period ◀ ▶, clock start / pause), hotkeys ("Scoreboard home +1") or Companion: `ScoreAdd` (Value = `team,points`), `SetScore`, `SetTeamName`, `NextPeriod`, `SetPeriod`, `ResetScoreboard`, and the countdown functions for the clock |
 | **Jingle pad** | ✅ Add Input → **Jingle pad**: 16 pads for stings, sound effects and short videos (fill them from a folder, drop files on a pad, or right-click a pad). Press a pad in its window, the web controller, a hotkey ("Tallyfox: Jingle 1" to 12) or Companion (`PlayJingle`, Value = number or name) and it plays through the pad's own fader, whether or not its picture is on air; a new pad cuts the one playing, pressing it again stops it. `StopJingles`, `SetJingle` |
-| HDMI / DisplayPort out | ✅ Full-screen, frameless output on any display the computer drives (the Mac's HDMI port, USB-C / Thunderbolt adapters, projectors, LED processors) |
+| HDMI / DisplayPort out | ✅ Full-screen, frameless output on any display the computer drives (the Mac's HDMI port, USB-C / Thunderbolt adapters, projectors, LED processors, wireless HDMI senders). **Sound:** play the output's audio (a bus, or one input on its own) on a sound device of its own, usually the HDMI screen itself, always as stereo. Your headphones stay on the headphone device. **Screen format:** keep the system's setting, or switch the screen to the project's format (or a chosen resolution and refresh rate) while the output runs. Wireless links and broadcast gear want one steady standard format; the system's setting comes back when the output stops or OBS quits (macOS and Windows). If the screen is unplugged or its link drops, the output steps aside, so it never covers the Tallyfox window, and comes back with its sound when the screen returns |
 | NDI outputs | ✅ Unlimited (DistroAV) |
 | **SRT / RTMP / RTMPS / RIST per output** | ✅ Each stream output has its own encoder: hardware (Apple VideoToolbox, NVENC, QSV, AMF) or x264, **CBR** / VBR / ABR / CRF / CQP, bitrate, max bitrate, VBV buffer, keyframe interval (GOP), profile, preset, tune, B-frames, output resolution, audio codec and bitrate, plus any raw encoder option. SRT caller / listener / rendezvous, latency, AES-128/192/256 passphrase and stream ID. Auto-reconnect. Live bitrate and dropped-frame stats |
 | **MultiCorder** (record many things at once) | ✅ One window (the ⚙ or right-click on **MultiCorder**), two tabs. **What to record**: one list with a tick box per thing: **pictures** (Program, Clean, Preview, Multiview), every **output** (exactly what it sends: its feed, overlays and sound) and every **input on its own** (ISO: its clean picture and **its own isolated audio**, taken before its fader so it's always there; All / None for the inputs). Ticking something while MultiCorder runs starts it straight away. **Files and quality**: one folder, one way of naming, one format and one encoder for everything MultiCorder records; each file is named after what it records ("Camera 1 - 2026-12-16 - 14.05.30.mkv", or with take numbers "Camera 1 - Take 3.mkv", the same take number on every file). **● Start MultiCorder** right in the window. Recordings restart by themselves into a new file if they stop unexpectedly (see below). (Projects from before 0.35: an output ticked on its own Recording tab is ticked in the list, and MultiCorder's folder becomes that output's.) |
@@ -250,7 +250,10 @@ engines:
   Apple). It installs into your user's OBS plugin folder, and the built-in updater keeps
   it current from then on.
 * **Display outputs:** an HDMI / USB-C / Thunderbolt screen works as a Tallyfox display
-  output; set it to *Extend* (not Mirror) in System Settings → Displays.
+  output; set it to *Extend* (not Mirror) in System Settings → Displays. Pick the screen's
+  own sound device under **Sound** in the output's settings to send its audio over HDMI.
+  If the picture flickers or a wireless HDMI link keeps re-syncing, set **Screen format**
+  to **Match the project**: the Mac then sends one fixed, standard format.
 
 Menu shortcuts written here with Ctrl use ⌘ on a Mac (for example ⌘S saves the project).
 
@@ -260,8 +263,9 @@ Menu shortcuts written here with Ctrl use ⌘ on a Mac (for example ⌘S saves t
 > opened). They change while nothing is streaming or recording (instant replay buffers restart).
 > Blackmagic outputs start only when the device mode's frame rate matches it (for example,
 > 1080p29.97 in OBS → "1080p29.97" mode on the card). For HDMI / display outputs, set
-> the display to Extended (not Mirrored) in System Settings → Displays and match its
-> refresh rate to the OBS frame rate.
+> the display to Extended (not Mirrored) in System Settings → Displays; the output's
+> **Screen format → Match the project** sets its resolution and refresh rate for you (macOS
+> and Windows) while the output runs.
 
 ## Building
 
@@ -668,11 +672,11 @@ Not yet tested here, because the build machine has no hardware or Mac:
 * dragging files in from Finder and Explorer (tested with X11 drag and drop on Linux,
   which goes through the same Qt code).
 
-Notes: a display (HDMI / DisplayPort) output carries video only; for sound on that
-screen, route the Mac's audio output to it (for example, a macOS Multi-Output
-Device). Use a Blackmagic HDMI output when you need embedded audio. The
-display output's own recording does include audio (pick its buses on the
-Recording tab).
+Notes: a display (HDMI / DisplayPort) output plays its sound on the device chosen under
+**Sound** (usually the screen itself), separately from the headphone device. Like OBS's own
+monitoring, the sound runs slightly behind the picture. Use a Blackmagic HDMI output when
+sound and picture must be locked together. The display output's own recording includes audio
+(pick its buses on the Recording tab).
 
 Headphones: several sources can be heard at once (each 🎧 adds one, like routing to a bus);
 the monitor-wall bus buttons still pick just one.

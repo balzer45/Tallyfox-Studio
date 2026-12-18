@@ -347,6 +347,10 @@ static QString stateSection()
 			     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "aenc"))));
 		if (ExternalOutputManager::supportsAudio(o->kind))
 			line("     audio source: " + ExternalOutputManager::audioLabel(o));
+		if (o->kind == "display")
+			line(QStringLiteral("     sound device: %1, screen format: %2")
+				     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "audio_device_name")),
+					  QString::fromUtf8(obs_data_get_string(o->settings, "screen_mode"))));
 	}
 	return r;
 }

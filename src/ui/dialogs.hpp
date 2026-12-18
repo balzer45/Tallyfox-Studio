@@ -283,6 +283,10 @@ private:
 	QComboBox *m_keyer = nullptr;
 	/* display */
 	QComboBox *m_screen = nullptr;
+	QComboBox *m_screenMode = nullptr;  /* "" = the system's, "project", or a mode key */
+	QComboBox *m_soundDevice = nullptr; /* "" = no sound */
+	QLabel *m_modeHint = nullptr;
+	void fillScreenModes();
 	/* ndi */
 	QLineEdit *m_ndiName = nullptr;
 	QLineEdit *m_ndiGroups = nullptr;

@@ -28,9 +28,11 @@
 #include <memory>
 
 class QWidget;
+class QScreen;
 
 /* the GPU mix an output (and its recorder) renders from; destroyed with the last user */
 class InputAudioTap;
+class DeviceAudioOut;
 
 /* Outputs (and recorders) showing the same picture share one MixView: the picture is
  * rendered, converted and read back once however many outputs use it. key = the picture
@@ -71,6 +73,16 @@ struct ExternalOutput {
 	QString mixMinusOf; /* call return feed: the guest left out of audioTap's private mix */
 	OBSService service;
 	QPointer<QWidget> window; /* display kind */
+	/* display kind: its sound on a device of its own ("audio_device"), the screen format it
+	 * switched to ("screen_mode") and whether its screen is disconnected right now */
+	std::unique_ptr<DeviceAudioOut> deviceAudio;
+	QString soundNote;  /* why there is no sound now, "" when it plays or none was asked for */
+	qint64 soundCheckMs = 0;
+	QString modeScreen; /* the screen whose format it holds (ScreenMode::acquire) */
+	QString modeNote;   /* the screen format couldn't be set, or only nearly */
+	bool screenGone = false;
+	ExternalOutput();
+	~ExternalOutput();
 	QString lastError;
 	uint64_t lastBytes = 0;
 	qint64 lastStatsMs = 0;
@@ -199,6 +211,8 @@ public:
 	/* gives every MultiCorder recorder that isn't recording the shared settings now */
 	void syncMultiRecorders();
 	static bool supportsAudio(const QString &kind);
+	/* the output sends sound now / when started (a display output only with a sound device) */
+	static bool carriesAudio(const ExternalOutput *o);
 	uint32_t busesInUse() const; /* buses whose audio an output carries (bit 0 = Master) */
 	/* the input whose audio an output carries alone, or "" for a bus */
 	static QString audioInputKey(const ExternalOutput *o);
@@ -295,6 +309,12 @@ private:
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
 	bool startDisplay(ExternalOutput *o);
+	QScreen *displayScreen(const ExternalOutput *o) const;
+	void startDisplaySound(ExternalOutput *o);
+	void applyScreenMode(ExternalOutput *o, QScreen *screen);
+	void releaseScreenMode(ExternalOutput *o);
+	void followScreens(); /* screens added / removed / changed: display outputs follow theirs */
+	void checkDisplaySound(qint64 now);
 	bool ensureMix(ExternalOutput *o, QString &error);
 	/* the picture an output shows, as a sharing key (see MixView) */
 	QString mixKey(const ExternalOutput *o);

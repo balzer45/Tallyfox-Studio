@@ -13,6 +13,8 @@
 #include "whip-sender.hpp"
 #include "calls.hpp"
 #include "global-audio.hpp"
+#include "device-audio.hpp"
+#include "ui/screen-mode.hpp"
 
 #include <algorithm>
 #include <QCursor>
@@ -69,8 +71,25 @@ void ExternalOutputManager::destroyInstance()
 
 static void refreshMixMinus(ExternalOutput *o);
 
+ExternalOutput::ExternalOutput() = default;
+ExternalOutput::~ExternalOutput() = default;
+
 ExternalOutputManager::ExternalOutputManager()
 {
+	/* display outputs follow their screen: away when it is unplugged (or a wireless link
+	 * drops), back when it returns, resized when its format changes */
+	auto watchScreen = [this](QScreen *s) {
+		connect(s, &QScreen::geometryChanged, this, &ExternalOutputManager::followScreens);
+	};
+	for (QScreen *s : QGuiApplication::screens())
+		watchScreen(s);
+	connect(qApp, &QGuiApplication::screenAdded, this, [this, watchScreen](QScreen *s) {
+		watchScreen(s);
+		/* Qt finishes setting a new screen up after telling: look once it has */
+		QTimer::singleShot(300, this, &ExternalOutputManager::followScreens);
+	});
+	connect(qApp, &QGuiApplication::screenRemoved, this,
+		[this]() { QTimer::singleShot(0, this, &ExternalOutputManager::followScreens); });
 	/* keep "preview" / per-input outputs pointed at the right thing */
 	connect(ENGINE, &OpenMixEngine::tallyChanged, this, &ExternalOutputManager::refreshFeeds);
 	/* the Stream button's state (triggers, show timer) follows its stream outputs too */
@@ -936,9 +955,18 @@ obs_data_t *ExternalOutput::rec() const
 	return r.Get(); /* still owned by settings */
 }
 
-bool ExternalOutputManager::supportsAudio(const QString &kind)
+bool ExternalOutputManager::supportsAudio(const QString &)
 {
-	return kind != "display";
+	return true; /* a display output plays its sound on a device chosen for it */
+}
+
+bool ExternalOutputManager::carriesAudio(const ExternalOutput *o)
+{
+	if (!o)
+		return false;
+	if (o->kind == "display")
+		return obs_data_get_string(o->settings, "audio_device")[0] != '\0';
+	return supportsAudio(o->kind);
 }
 
 QString ExternalOutputManager::audioInputKey(const ExternalOutput *o)
@@ -996,7 +1024,7 @@ uint32_t ExternalOutputManager::busesInUse() const
 {
 	uint32_t mask = 0;
 	for (const auto &o : m_outputs) {
-		if (!o || !supportsAudio(o->kind))
+		if (!o || !carriesAudio(o.get()))
 			continue;
 		if (o->kind == "record") {
 			const QString r = recorderRole(o.get());
@@ -1013,6 +1041,8 @@ QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 {
 	if (!o || !supportsAudio(o->kind))
 		return QStringLiteral("-");
+	if (!carriesAudio(o))
+		return QStringLiteral("No sound");
 	if (o->kind == "record" && recorderRole(o) == "iso")
 		return QStringLiteral("The input's own audio (isolated)");
 	if (o->kind == "record")
@@ -1542,32 +1572,44 @@ protected:
 };
 } // namespace
 
-bool ExternalOutputManager::startDisplay(ExternalOutput *o)
+QScreen *ExternalOutputManager::displayScreen(const ExternalOutput *o) const
 {
-	QList<QScreen *> screens = QGuiApplication::screens();
-	QString name = QString::fromUtf8(obs_data_get_string(o->settings, "screen_name"));
-	int index = (int)obs_data_get_int(o->settings, "screen_index");
-	QScreen *screen = nullptr;
+	const QList<QScreen *> screens = QGuiApplication::screens();
+	const QString name = QString::fromUtf8(obs_data_get_string(o->settings, "screen_name"));
+	const int index = (int)obs_data_get_int(o->settings, "screen_index");
 	for (QScreen *s : screens)
 		if (!name.isEmpty() && s->name() == name)
-			screen = s;
-	if (!screen && name.isEmpty() && index >= 0 && index < screens.size())
-		screen = screens[index];
+			return s;
+	if (name.isEmpty() && index >= 0 && index < screens.size())
+		return screens[index];
+	return nullptr;
+}
+
+bool ExternalOutputManager::startDisplay(ExternalOutput *o)
+{
+	QScreen *screen = displayScreen(o);
 	if (!screen) {
-		fail(o, QStringLiteral("Display \"%1\" is not connected.").arg(name));
+		fail(o, QStringLiteral("Display \"%1\" is not connected.")
+				.arg(QString::fromUtf8(obs_data_get_string(o->settings, "screen_name"))));
 		return false;
 	}
 
+	applyScreenMode(o, screen); /* before the window, so it opens at the new size */
 	auto *w = new DisplayOutputWindow();
 	w->setWindowTitle("Tallyfox Output - " + o->name);
 	w->display->setSource(sourceFor(o));
 	w->setAttribute(Qt::WA_ShowWithoutActivating); /* the Tallyfox window keeps the keyboard */
 	ScreenCover::cover(w, screen);
 	o->window = w;
+	o->screenGone = false;
 	QString id = o->id;
 	connect(w, &QObject::destroyed, this, [this, id]() {
 		ExternalOutput *out = byId(id);
 		if (out && out->window.isNull()) {
+			/* closed on the screen itself (Shift+Esc): sound and screen format go too */
+			out->deviceAudio.reset();
+			out->audioTap.reset();
+			releaseScreenMode(out);
 			releaseMixIfIdle(out);
 			emit outputStateChanged(out->id);
 		}
@@ -1575,8 +1617,151 @@ bool ExternalOutputManager::startDisplay(ExternalOutput *o)
 	o->lastError.clear();
 	obs_log(LOG_INFO, "Display output '%s' on %s", o->name.toUtf8().constData(),
 		screen->name().toUtf8().constData());
+	startDisplaySound(o);
 	emit outputStateChanged(o->id);
 	return true;
+}
+
+void ExternalOutputManager::applyScreenMode(ExternalOutput *o, QScreen *screen)
+{
+	releaseScreenMode(o);
+	o->modeNote.clear();
+	const QString setting = QString::fromUtf8(obs_data_get_string(o->settings, "screen_mode"));
+	if (setting.isEmpty() || !ScreenMode::supported())
+		return;
+	ScreenMode::Mode mode;
+	QString why;
+	if (!ScreenMode::resolve(screen, setting, mode, why)) {
+		o->modeNote = why + " - the screen keeps its own format";
+		obs_log(LOG_WARNING, "Display output '%s': %s", o->name.toUtf8().constData(),
+			o->modeNote.toUtf8().constData());
+		return;
+	}
+	const QString err = ScreenMode::acquire(screen, mode);
+	if (!err.isEmpty()) {
+		o->modeNote = err;
+		obs_log(LOG_WARNING, "Display output '%s': screen format %s not set: %s", o->name.toUtf8().constData(),
+			mode.label().toUtf8().constData(), err.toUtf8().constData());
+		return;
+	}
+	o->modeScreen = screen->name();
+	o->modeNote = why; /* "using the nearest" or nothing */
+}
+
+void ExternalOutputManager::releaseScreenMode(ExternalOutput *o)
+{
+	if (o->modeScreen.isEmpty())
+		return;
+	ScreenMode::release(o->modeScreen);
+	o->modeScreen.clear();
+}
+
+void ExternalOutputManager::startDisplaySound(ExternalOutput *o)
+{
+	o->deviceAudio.reset(); /* before the tap it listens to */
+	o->audioTap.reset();
+	o->soundNote.clear();
+	o->soundCheckMs = QDateTime::currentMSecsSinceEpoch();
+	const QString dev = QString::fromUtf8(obs_data_get_string(o->settings, "audio_device"));
+	if (dev.isEmpty() || !o->window)
+		return;
+	if (!DeviceAudioOut::deviceExists(dev)) {
+		o->soundNote = QStringLiteral("waiting for the sound device \"%1\"")
+				       .arg(QString::fromUtf8(obs_data_get_string(o->settings, "audio_device_name")));
+		return;
+	}
+	QString err;
+	audio_t *audio = obs_get_audio();
+	size_t mix = (size_t)std::clamp((int)obs_data_get_int(o->settings, "audio_bus"), 0, kAudioBuses - 1);
+	const QString key = audioInputKey(o);
+	if (!key.isEmpty()) {
+		Input *in = ENGINE->inputByKey(key);
+		if (!in)
+			err = "the input chosen for its sound no longer exists";
+		else
+			o->audioTap = InputAudioTap::create(in->source, obs_data_get_bool(o->settings, "audio_input_follow"),
+							    o->name + " / " + in->title, err);
+		if (o->audioTap) {
+			o->audioTap->setGate(ENGINE->isAudible(key));
+			audio = o->audioTap->audio();
+			mix = 0;
+		}
+	}
+	if (err.isEmpty())
+		o->deviceAudio = DeviceAudioOut::open(audio, mix, dev, err);
+	if (!o->deviceAudio) {
+		o->audioTap.reset();
+		o->soundNote = "no sound: " + err;
+		obs_log(LOG_WARNING, "Display output '%s': %s", o->name.toUtf8().constData(),
+			o->soundNote.toUtf8().constData());
+		return;
+	}
+	obs_log(LOG_INFO, "Display output '%s': sound (%s) on %s", o->name.toUtf8().constData(),
+		audioLabel(o).toUtf8().constData(), DeviceAudioOut::deviceName(dev).toUtf8().constData());
+}
+
+/* every second while a display output should have sound: notice a device that went away (an HDMI
+ * screen turned off, a wireless link dropped) and pick it up again when it is back */
+void ExternalOutputManager::checkDisplaySound(qint64 now)
+{
+	for (auto &u : m_outputs) {
+		ExternalOutput *o = u.get();
+		if (o->kind != "display" || !o->window || o->screenGone || !carriesAudio(o) ||
+		    now - o->soundCheckMs < 1000)
+			continue;
+		o->soundCheckMs = now;
+		const QString dev = QString::fromUtf8(obs_data_get_string(o->settings, "audio_device"));
+		const bool present = DeviceAudioOut::deviceExists(dev);
+		if (o->deviceAudio && o->deviceAudio->alive() && present)
+			continue;
+		if (o->deviceAudio) {
+			obs_log(LOG_WARNING, "Display output '%s': the sound device went away", o->name.toUtf8().constData());
+			o->deviceAudio.reset();
+			o->audioTap.reset();
+			o->soundNote = QStringLiteral("waiting for the sound device \"%1\"")
+					       .arg(QString::fromUtf8(obs_data_get_string(o->settings, "audio_device_name")));
+			emit outputStateChanged(o->id);
+		}
+		if (present) {
+			startDisplaySound(o);
+			emit outputStateChanged(o->id);
+		}
+	}
+}
+
+void ExternalOutputManager::followScreens()
+{
+	for (auto &u : m_outputs) {
+		ExternalOutput *o = u.get();
+		if (o->kind != "display" || !o->window)
+			continue;
+		QWidget *w = o->window;
+		QScreen *screen = displayScreen(o);
+		if (!screen) {
+			if (!o->screenGone) {
+				/* never left on another screen (it would cover the Tallyfox window) */
+				o->screenGone = true;
+				w->hide();
+				o->deviceAudio.reset();
+				o->audioTap.reset();
+				releaseScreenMode(o);
+				obs_log(LOG_WARNING, "Display output '%s': its screen was disconnected; it comes back when "
+						     "the screen does", o->name.toUtf8().constData());
+				emit outputStateChanged(o->id);
+			}
+			continue;
+		}
+		if (o->screenGone) {
+			o->screenGone = false;
+			obs_log(LOG_INFO, "Display output '%s': its screen is back", o->name.toUtf8().constData());
+			applyScreenMode(o, screen);
+			ScreenCover::cover(w, screen);
+			startDisplaySound(o);
+			emit outputStateChanged(o->id);
+		} else if (w->geometry() != screen->geometry()) {
+			ScreenCover::cover(w, screen); /* its format changed: fill it again */
+		}
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -2860,6 +3045,10 @@ void ExternalOutputManager::retire(OBSOutput &output, std::vector<OBSEncoder> en
 
 void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool stopIt)
 {
+	o->deviceAudio.reset(); /* stops listening before the tap below goes */
+	o->soundNote.clear();
+	releaseScreenMode(o);
+	o->screenGone = false;
 	if (o->window) {
 		QWidget *w = o->window;
 		o->window = nullptr;
@@ -2942,6 +3131,7 @@ void ExternalOutputManager::pollStats()
 	for (auto &o : m_outputs) /* OBS audio devices change buses without telling anyone */
 		if (!o->mixMinusOf.isNull())
 			refreshMixMinus(o.get());
+	checkDisplaySound(now);
 	for (size_t i = 0; i < m_retiring.size();) {
 		Retiring &r = m_retiring[i];
 		bool done = !r.output || !obs_output_active(r.output);
@@ -3036,8 +3226,18 @@ QString ExternalOutputManager::statusText(const QString &id)
 	ExternalOutput *o = byId(id);
 	if (!o)
 		return QString();
-	if (o->kind == "display")
-		return o->window ? QStringLiteral("● Live") : (o->lastError.isEmpty() ? "Stopped" : o->lastError);
+	if (o->kind == "display") {
+		if (!o->window)
+			return o->lastError.isEmpty() ? "Stopped" : o->lastError;
+		if (o->screenGone)
+			return QStringLiteral("Waiting for its screen to come back");
+		QStringList notes;
+		if (!o->soundNote.isEmpty())
+			notes << o->soundNote;
+		if (!o->modeNote.isEmpty())
+			notes << o->modeNote;
+		return notes.isEmpty() ? QStringLiteral("● Live") : "● Live - " + notes.join("; ");
+	}
 	if (o->srtStartPending)
 		return "Starting… (waiting for the port to free up)";
 	if (!isActive(id))

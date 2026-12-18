@@ -30,7 +30,8 @@ set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUT
 
 if(WIN32)
   # winmm: MIDI controllers (midi.cpp)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winmm)
+  # ole32: the display output's sound (WASAPI, device-audio.cpp)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winmm ole32)
   # keep <windows.h> from defining min/max macros (they break std::min / std::max)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX)
 endif()
@@ -62,11 +63,13 @@ endif()
 if(APPLE)
   # CGWindowList: see another program's fullscreen window (pause covered previews)
   # CoreMIDI: MIDI controllers (midi.cpp)
+  # AudioToolbox: the display output's sound (device-audio.cpp); CoreGraphics also sets its screen format
   target_link_libraries(
     ${CMAKE_PROJECT_NAME}
     PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics>"
             "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>"
             "$<LINK_LIBRARY:FRAMEWORK,CoreMIDI>"
+            "$<LINK_LIBRARY:FRAMEWORK,AudioToolbox>"
   )
 endif()
 
@@ -86,6 +89,8 @@ target_sources(
     src/outputs.hpp
     src/audio-monitor.cpp
     src/audio-monitor.hpp
+    src/device-audio.cpp
+    src/device-audio.hpp
     src/global-audio.cpp
     src/global-audio.hpp
     src/input-audio-tap.cpp
@@ -168,11 +173,13 @@ target_sources(
     src/jingles.cpp
     src/thirdparty/qrcodegen.cpp
     src/ui/screen-cover.cpp
+    src/ui/screen-mode.cpp
     src/ui/click-guard.cpp
     src/ui/settings-gear.cpp
     src/ui/prod-clock-window.cpp
     src/ui/click-guard.hpp
     src/ui/screen-cover.hpp
+    src/ui/screen-mode.hpp
     src/ui/main-window.hpp
     src/ui/dialogs.cpp
     src/ui/dialogs.hpp

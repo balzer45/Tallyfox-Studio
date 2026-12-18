@@ -43,6 +43,8 @@
 #include "../production-clock.hpp"
 #include "prod-clock-window.hpp"
 #include "../jingles.hpp"
+#include "../device-audio.hpp"
+#include "screen-mode.hpp"
 #include "jingle-pad.hpp"
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -2595,15 +2597,54 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 		}
 		selectData(m_screen, settingStr(o->settings, "screen_name"));
 		form->addRow("Screen", m_screen);
-		auto *hint = new QLabel(
-			"Any display connected to the computer: the HDMI port, DisplayPort / USB-C / Thunderbolt adapters, "
-			"projectors or LED processors. Set it to <b>Extended</b> (not Mirrored) in the system display "
-			"settings and match its refresh rate to the OBS frame rate. The output is frameless and full "
-			"screen; Shift+Esc on it closes it. Video only - route the computer's sound to the display separately, "
-			"or use a Blackmagic HDMI output for embedded audio.",
-			this);
+		auto *hint = new QLabel("Any display connected to the computer: the HDMI port, DisplayPort / USB-C / "
+					"Thunderbolt adapters, projectors, LED processors or a wireless HDMI sender. "
+					"Set it to <b>Extended</b> (not Mirrored) in the system's display settings. The "
+					"output is frameless and fills the screen; Shift+Esc on it closes it. If the "
+					"screen is disconnected, the output waits for it and comes back by itself.",
+					this);
 		hint->setWordWrap(true);
 		form->addRow("", hint);
+
+		if (ScreenMode::supported()) {
+			m_screenMode = new QComboBox(this);
+			m_screenMode->setToolTip(
+				"Broadcast gear and wireless HDMI links want one standard, steady format. Tallyfox "
+				"switches the screen to it while the output runs and puts the system's setting "
+				"back when it stops (and if OBS quits).");
+			m_screenMode->setProperty("wanted", settingStr(o->settings, "screen_mode"));
+			form->addRow("Screen format", m_screenMode);
+			m_modeHint = new QLabel(this);
+			m_modeHint->setWordWrap(true);
+			m_modeHint->setStyleSheet("color:#9aa1ab;");
+			form->addRow("", m_modeHint);
+			connect(m_screen, &QComboBox::currentIndexChanged, this, &OutputEditDialog::fillScreenModes);
+			connect(m_screenMode, &QComboBox::currentIndexChanged, this, [this]() {
+				if (m_screenMode->currentIndex() >= 0)
+					m_screenMode->setProperty("wanted", m_screenMode->currentData());
+				fillScreenModes();
+			});
+			fillScreenModes();
+		}
+
+		/* the HDMI port's sound is a device of its own: OBS's monitoring device stays the headphones */
+		m_soundDevice = new QComboBox(this);
+		m_soundDevice->addItem("No sound", QString());
+		const QString savedDev = settingStr(o->settings, "audio_device");
+		const QString screenName = m_screen->currentData().toString();
+		for (const DeviceAudioOut::Device &d : DeviceAudioOut::devices()) {
+			QString label = d.name;
+			if (!screenName.isEmpty() && d.name.compare(screenName, Qt::CaseInsensitive) == 0)
+				label += "  (this screen's sound)";
+			m_soundDevice->addItem(label, d.id);
+		}
+		if (!savedDev.isEmpty() && m_soundDevice->findData(savedDev) < 0)
+			m_soundDevice->addItem(settingStr(o->settings, "audio_device_name") + "  (not connected)", savedDev);
+		selectData(m_soundDevice, savedDev);
+		m_soundDevice->setToolTip("Where this output's sound plays: usually the HDMI screen itself (or the "
+					  "wireless sender's), which the computer lists as a sound device. Always stereo. "
+					  "Your headphones stay on the headphone device.");
+		form->addRow("Sound", m_soundDevice);
 	} else if (o->kind == "ndi") {
 		m_ndiName = new QLineEdit(settingStr(o->settings, "ndi_name"), this);
 		m_ndiGroups = new QLineEdit(settingStr(o->settings, "ndi_groups"), this);
@@ -2673,6 +2714,17 @@ OutputEditDialog::OutputEditDialog(const QString &id, QWidget *parent) : QDialog
 		};
 		connect(m_audioBus, &QComboBox::currentIndexChanged, this, syncFollow);
 		syncFollow();
+		if (m_soundDevice) { /* a display output: which audio, only once it has a device */
+			auto syncSound = [this, form, syncFollow]() {
+				const bool on = !m_soundDevice->currentData().toString().isEmpty();
+				form->setRowVisible(m_audioBus, on);
+				form->setRowVisible(m_audioFollow, on);
+				if (on)
+					syncFollow();
+			};
+			connect(m_soundDevice, &QComboBox::currentIndexChanged, this, syncSound);
+			syncSound();
+		}
 	} else {
 		form->addRow("Audio", new QLabel("Video only (record it with audio on the Recording tab)", this));
 	}
@@ -3705,6 +3757,17 @@ void OutputEditDialog::accept()
 	if (m_screen) {
 		obs_data_set_string(s, "screen_name", m_screen->currentData().toString().toUtf8().constData());
 		obs_data_set_int(s, "screen_index", m_screen->currentIndex());
+		if (m_screenMode)
+			obs_data_set_string(s, "screen_mode", m_screenMode->currentData().toString().toUtf8().constData());
+		if (m_soundDevice) {
+			const QString dev = m_soundDevice->currentData().toString();
+			obs_data_set_string(s, "audio_device", dev.toUtf8().constData());
+			QString name = m_soundDevice->currentText();
+			for (const char *tail : {"  (this screen's sound)", "  (not connected)"})
+				if (name.endsWith(QLatin1String(tail)))
+					name.chop((int)strlen(tail));
+			obs_data_set_string(s, "audio_device_name", dev.isEmpty() ? "" : name.toUtf8().constData());
+		}
 	}
 	if (m_ndiName) {
 		obs_data_set_string(s, "ndi_name", m_ndiName->text().toUtf8().constData());
@@ -5357,4 +5420,44 @@ void PastePropertiesDialog::accept()
 	for (const QString &k : keys)
 		InputProps::paste(k, parts, m_replace->isChecked());
 	QDialog::accept();
+}
+
+/* the screen format list for the chosen screen; keeps the choice when the screen changes */
+void OutputEditDialog::fillScreenModes()
+{
+	if (!m_screenMode || !m_screen)
+		return;
+	QScreen *screen = nullptr;
+	for (QScreen *sc : QGuiApplication::screens())
+		if (sc->name() == m_screen->currentData().toString())
+			screen = sc;
+	const QString wanted = m_screenMode->property("wanted").toString();
+	const ScreenMode::Mode proj = ScreenMode::project();
+	{
+		QSignalBlocker block(m_screenMode);
+		m_screenMode->clear();
+		m_screenMode->addItem("Keep the system's setting", QString());
+		m_screenMode->addItem(QStringLiteral("Match the project (%1)").arg(proj.label()), QStringLiteral("project"));
+		const QList<ScreenMode::Mode> list = ScreenMode::modes(screen);
+		if (!list.isEmpty())
+			m_screenMode->insertSeparator(m_screenMode->count());
+		for (const ScreenMode::Mode &m : list)
+			m_screenMode->addItem(m.label(), m.key());
+		if (!wanted.isEmpty() && m_screenMode->findData(wanted) < 0) /* not on this screen */
+			m_screenMode->addItem(ScreenMode::Mode::fromKey(wanted).label() + "  (not on this screen)", wanted);
+		m_screenMode->setCurrentIndex(std::max(0, m_screenMode->findData(wanted)));
+	}
+	const ScreenMode::Mode now = ScreenMode::current(screen);
+	ScreenMode::Mode mode;
+	QString why;
+	if (wanted.isEmpty())
+		m_modeHint->setText(now.valid() ? QStringLiteral("Now %1, as set in the system's display settings.").arg(now.label())
+						: QString());
+	else if (!screen)
+		m_modeHint->setText("This screen is not connected.");
+	else if (ScreenMode::resolve(screen, wanted, mode, why))
+		m_modeHint->setText(QStringLiteral("Switched to <b>%1</b> while the output runs (now %2).%3")
+					    .arg(mode.label(), now.label(), why.isEmpty() ? QString() : "<br>" + why));
+	else
+		m_modeHint->setText(why + ": the screen keeps its own format.");
 }
