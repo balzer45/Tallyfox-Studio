@@ -6,6 +6,7 @@
 #include <QTime>
 #include "engine.hpp"
 #include "outputs.hpp"
+#include "device-audio.hpp"
 #include "calls.hpp"
 #include "api-server.hpp"
 #include "global-audio.hpp"
@@ -351,6 +352,8 @@ static QString stateSection()
 			line(QStringLiteral("     sound device: %1, screen format: %2")
 				     .arg(QString::fromUtf8(obs_data_get_string(o->settings, "audio_device_name")),
 					  QString::fromUtf8(obs_data_get_string(o->settings, "screen_mode"))));
+		if (o->deviceAudio)
+			line("     sound: " + o->deviceAudio->stats());
 	}
 	return r;
 }

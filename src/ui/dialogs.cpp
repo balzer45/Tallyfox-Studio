@@ -3561,7 +3561,7 @@ static QString nowText(const QString &id)
 	ExternalOutput *o = OUTPUTS->byId(id);
 	const qint64 ms = o ? QDateTime::currentMSecsSinceEpoch() - o->recStartMs : 0;
 	return QStringLiteral("● REC %1  %2")
-		.arg(QTime(0, 0).addMSecs((int)std::clamp<qint64>(ms, 0, 86399000)).toString("HH:mm:ss"))
+		.arg(elapsedText(ms))
 		.arg(o ? QFileInfo(o->recPath).fileName() : QString());
 }
 

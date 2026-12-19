@@ -32,6 +32,11 @@ struct Mode {
 };
 
 bool supported();
+/* Windows: keep the system and its displays from going idle for the next while (call it every
+ * 30 s or so while outputs run). Windows keeps one awake setting per thread, which OBS's own
+ * keep-awake also sets and clears on the same thread: this nudge never clears OBS's, nor OBS
+ * ours. Elsewhere it does nothing (libobs' sleep inhibitor is used instead). */
+void nudgeAwake();
 /* every format the screen offers, largest first */
 QList<Mode> modes(QScreen *screen);
 Mode current(QScreen *screen);

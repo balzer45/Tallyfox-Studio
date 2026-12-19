@@ -456,4 +456,11 @@ void release(const QString &screenName)
 	g_held.erase(it);
 }
 
+void nudgeAwake()
+{
+#if defined(_WIN32)
+	SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED); /* resets the idle timers */
+#endif
+}
+
 } // namespace ScreenMode

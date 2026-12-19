@@ -4,8 +4,10 @@
 #include "device-audio.hpp"
 
 #include <obs-module.h>
+#include <util/platform.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <future>
 #include <thread>
@@ -91,34 +93,127 @@ void DeviceAudioOut::push(const float *in, uint32_t frames)
 		tail = (tail + run) % cap;
 	}
 	m_frames += frames;
-	/* the device plays a little slower than OBS sends: drop the oldest so the delay stays short */
-	if (m_frames > m_maxFrames) {
-		const size_t drop = m_frames - m_keepFrames;
+	/* How unevenly OBS hands audio over: normally a block every ~21 ms, but on a busy computer
+	 * OBS's audio thread (which also feeds every audio encoder) falls behind and then catches
+	 * up in a burst. The buffer must bridge the longest recent wait, so it grows to cover it
+	 * (at most 200 ms) and shrinks back by 0.5 ms a second once delivery is even again. A wait
+	 * of over 250 ms is a hiccup, not unevenness: it is not followed. */
+	const uint64_t now = os_gettime_ns();
+	if (m_lastPushNs && now > m_lastPushNs) {
+		const double gapMs = (double)(now - m_lastPushNs) / 1e6;
+		m_peakGapMs = std::max(m_peakGapMs - gapMs * 0.0005, gapMs < 250.0 ? gapMs : 0.0);
+		const double targetMs = std::clamp(m_peakGapMs + 15.0, 45.0, 200.0);
+		m_target = (uint32_t)(targetMs * (double)m_rate / 1000.0);
+	}
+	m_lastPushNs = now;
+	if (m_frames > m_target + m_rate / 10) { /* far too full (the device stalled): skip ahead */
+		const size_t drop = m_frames - m_target;
 		m_head = (m_head + drop) % cap;
 		m_frames -= drop;
+		m_avgFill = -1.0;
+		if (!m_priming) /* not while the device is still starting */
+			m_skipCount++;
 	}
+}
+
+int DeviceAudioOut::heldBackMs()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return (int)((uint64_t)m_target * 1000 / m_rate);
+}
+
+QString DeviceAudioOut::stats()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return QStringLiteral("buffer %1 ms (aiming for %2 ms), clock offset %3 ppm, ran dry %4x, skipped ahead %5x")
+		.arg(QString::number((m_avgFill < 0.0 ? (double)m_frames : m_avgFill) * 1000.0 / (double)m_rate, 'f', 1),
+		     QString::number((double)m_target * 1000.0 / (double)m_rate, 'f', 0),
+		     QString::number(m_drift * 1e6, 'f', 1), QString::number(m_dryCount),
+		     QString::number(m_skipCount));
 }
 
 void DeviceAudioOut::pull(float *out, uint32_t frames)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	const size_t cap = m_ring.size() / kChannels;
-	if (m_priming && m_frames < m_primeFrames) {
+	if (m_priming && m_frames < m_target) {
 		std::fill(out, out + (size_t)frames * kChannels, 0.0f);
 		return;
 	}
-	m_priming = false;
-	const size_t take = std::min<size_t>(frames, m_frames);
-	for (size_t i = 0; i < take;) {
-		const size_t run = std::min(take - i, cap - m_head);
-		std::memcpy(out + i * kChannels, m_ring.data() + m_head * kChannels, run * kChannels * sizeof(float));
-		i += run;
-		m_head = (m_head + run) % cap;
+	if (m_priming) {
+		m_priming = false;
+		m_avgFill = -1.0;
 	}
-	m_frames -= take;
-	if (take < frames) { /* ran dry: silence, then wait for a little audio before playing on */
-		std::fill(out + take * kChannels, out + (size_t)frames * kChannels, 0.0f);
-		m_priming = true;
+	/* Keep the buffer at its target level by playing a tiny bit faster when it fills up (the
+	 * device is slower than OBS) and slower when it empties. The level is smoothed over ~2 s
+	 * (OBS hands audio over in ~21 ms blocks, so it saw-tooths). A slow, critically damped
+	 * control loop (settles in a few minutes) learns the real speed difference of the two
+	 * clocks (m_drift) and keeps it, so the speed never wobbles audibly. */
+	const double fill = (double)m_frames;
+	if (m_avgFill < 0.0) {
+		m_avgFill = fill;
+		m_learnHold = m_rate * 5; /* just (re)started: let the level settle before learning */
+	}
+	const double dt = (double)frames / (double)m_rate;
+	m_avgFill += (fill - m_avgFill) * std::min(1.0, dt / 2.0);
+	if (m_avgFill > (double)m_target + 0.06 * (double)m_rate && m_frames > m_target) {
+		/* well over 60 ms behind for a while (the computer was too busy to feed the device):
+		 * catch up at once rather than play a whole minute that much late */
+		const size_t drop = m_frames - m_target;
+		m_head = (m_head + drop) % cap;
+		m_frames -= drop;
+		m_avgFill = (double)m_frames;
+		m_learnHold = m_rate * 5;
+		m_skipCount++;
+	}
+	const double errorSec = (m_avgFill - (double)m_target) / (double)m_rate;
+	/* The steady part of the error is the clocks' speed difference: learned slowly. A hiccup
+	 * (OBS or the device held up for a moment) is no clock: learning pauses for a few seconds
+	 * after one, and a large error counts no more than 10 ms, so it can never be learned as a
+	 * big speed difference (at most 1 ppm per second). */
+	if (m_target > m_learnTarget + m_rate / 1000 || m_target + m_rate / 1000 < m_learnTarget) {
+		/* the level aimed for moved by over 1 ms (OBS's delivery got more or less even): the
+		 * difference is no clock either, and reaching the new level takes about a minute */
+		m_learnTarget = m_target;
+		m_learnHold = std::max(m_learnHold, m_rate * 60);
+	}
+	if (m_learnHold > 0)
+		m_learnHold -= std::min<uint32_t>(m_learnHold, frames);
+	else
+		m_drift = std::clamp(m_drift + 1e-4 * std::clamp(errorSec, -0.01, 0.01) * dt, -0.002, 0.002);
+	m_ratio = std::clamp(1.0 + m_drift + 0.02 * errorSec, 0.998, 1.002);
+
+	/* 4-point Hermite interpolation between m_prev, [head], [head+1], [head+2] */
+	uint32_t n = 0;
+	while (n < frames) {
+		if (m_frames < 3) { /* ran dry: silence, then wait for a little audio before playing on */
+			std::fill(out + (size_t)n * kChannels, out + (size_t)frames * kChannels, 0.0f);
+			m_priming = true;
+			m_dryCount++;
+			m_pos = 0.0;
+			m_prev[0] = m_prev[1] = 0.0f;
+			break;
+		}
+		const float *x0 = m_ring.data() + m_head * kChannels;
+		const float *x1 = m_ring.data() + ((m_head + 1) % cap) * kChannels;
+		const float *x2 = m_ring.data() + ((m_head + 2) % cap) * kChannels;
+		const float t = (float)m_pos;
+		for (uint32_t c = 0; c < kChannels; c++) {
+			const float xm = m_prev[c];
+			const float c1 = 0.5f * (x1[c] - xm);
+			const float c2 = xm - 2.5f * x0[c] + 2.0f * x1[c] - 0.5f * x2[c];
+			const float c3 = 0.5f * (x2[c] - xm) + 1.5f * (x0[c] - x1[c]);
+			out[(size_t)n * kChannels + c] = ((c3 * t + c2) * t + c1) * t + x0[c];
+		}
+		n++;
+		m_pos += m_ratio;
+		while (m_pos >= 1.0 && m_frames >= 3) {
+			m_pos -= 1.0;
+			m_prev[0] = m_ring[m_head * kChannels];
+			m_prev[1] = m_ring[m_head * kChannels + 1];
+			m_head = (m_head + 1) % cap;
+			m_frames--;
+		}
 	}
 }
 
@@ -414,9 +509,7 @@ std::unique_ptr<DeviceAudioOut> DeviceAudioOut::open(audio_t *audio, size_t mixI
 	if (d->m_rate == 0)
 		d->m_rate = 48000;
 	/* OBS hands over audio in blocks of 1024 frames (21 ms at 48 kHz) */
-	d->m_primeFrames = d->m_rate * 45 / 1000;
-	d->m_maxFrames = d->m_rate * 250 / 1000;
-	d->m_keepFrames = d->m_rate * 60 / 1000;
+	d->m_target = d->m_rate * 45 / 1000;
 	d->m_ring.assign((size_t)d->m_rate * kChannels, 0.0f); /* 1 s */
 	d->m_backend = std::make_unique<Backend>();
 	error = d->m_backend->start(d.get(), deviceId, d->m_rate);

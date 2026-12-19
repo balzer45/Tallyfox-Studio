@@ -19,6 +19,7 @@
 #pragma once
 
 #include <obs.hpp>
+#include <util/platform.h>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -78,6 +79,8 @@ struct ExternalOutput {
 	std::unique_ptr<DeviceAudioOut> deviceAudio;
 	QString soundNote;  /* why there is no sound now, "" when it plays or none was asked for */
 	qint64 soundCheckMs = 0;
+	QString soundLagNote; /* the sound plays noticeably late (OBS delivers unevenly) */
+	qint64 soundStatsMs = 0; /* debug mode: last logged how the sound keeps up */
 	QString modeScreen; /* the screen whose format it holds (ScreenMode::acquire) */
 	QString modeNote;   /* the screen format couldn't be set, or only nearly */
 	bool screenGone = false;
@@ -376,6 +379,22 @@ private:
 	std::vector<Retiring> m_retiring;
 	qint64 m_lastDiskCheckMs = 0;
 	QTimer m_statsTimer;
+	/* while any output runs: no display or system sleep, and no App Nap on macOS */
+	void keepAwake(bool on);
+	os_inhibit_t *m_sleepInhibit = nullptr;
+	os_performance_token_t *m_perfToken = nullptr;
+	bool m_keepingAwake = false;
+	qint64 m_lastAwakeNudgeMs = 0;
 };
 
 #define OUTPUTS (ExternalOutputManager::instance())
+
+/* a recording's running time, HH:mm:ss (and past 24 hours too, as 25:03:10) */
+inline QString elapsedText(qint64 ms)
+{
+	const qint64 s = ms > 0 ? ms / 1000 : 0;
+	return QStringLiteral("%1:%2:%3")
+		.arg(s / 3600, 2, 10, QLatin1Char('0'))
+		.arg((s / 60) % 60, 2, 10, QLatin1Char('0'))
+		.arg(s % 60, 2, 10, QLatin1Char('0'));
+}

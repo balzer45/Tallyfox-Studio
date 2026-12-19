@@ -15,6 +15,7 @@
 #include "global-audio.hpp"
 #include "device-audio.hpp"
 #include "ui/screen-mode.hpp"
+#include "activity-log.hpp"
 
 #include <algorithm>
 #include <QCursor>
@@ -1661,6 +1662,7 @@ void ExternalOutputManager::startDisplaySound(ExternalOutput *o)
 	o->deviceAudio.reset(); /* before the tap it listens to */
 	o->audioTap.reset();
 	o->soundNote.clear();
+	o->soundLagNote.clear();
 	o->soundCheckMs = QDateTime::currentMSecsSinceEpoch();
 	const QString dev = QString::fromUtf8(obs_data_get_string(o->settings, "audio_device"));
 	if (dev.isEmpty() || !o->window)
@@ -1710,14 +1712,32 @@ void ExternalOutputManager::checkDisplaySound(qint64 now)
 		    now - o->soundCheckMs < 1000)
 			continue;
 		o->soundCheckMs = now;
+		/* debug mode: how the sound keeps up with the device, once a minute */
+		if (o->deviceAudio && ActivityLog::enabled() && now - o->soundStatsMs >= 60000) {
+			o->soundStatsMs = now;
+			obs_log(LOG_INFO, "Display output '%s' sound: %s", o->name.toUtf8().constData(),
+				o->deviceAudio->stats().toUtf8().constData());
+		}
 		const QString dev = QString::fromUtf8(obs_data_get_string(o->settings, "audio_device"));
 		const bool present = DeviceAudioOut::deviceExists(dev);
-		if (o->deviceAudio && o->deviceAudio->alive() && present)
+		if (o->deviceAudio && o->deviceAudio->alive() && present) {
+			/* OBS delivering its audio unevenly (a very busy computer) makes the sound wait
+			 * longer before it plays: say so when that is enough to see on lips */
+			const int ms = o->deviceAudio->heldBackMs();
+			const QString lag = ms > 100 ? QStringLiteral("sound %1 ms behind (the computer is very busy)")
+							       .arg((ms + 5) / 10 * 10)
+						     : QString();
+			if (lag != o->soundLagNote) {
+				o->soundLagNote = lag;
+				emit outputStateChanged(o->id);
+			}
 			continue;
+		}
 		if (o->deviceAudio) {
 			obs_log(LOG_WARNING, "Display output '%s': the sound device went away", o->name.toUtf8().constData());
 			o->deviceAudio.reset();
 			o->audioTap.reset();
+			o->soundLagNote.clear();
 			o->soundNote = QStringLiteral("waiting for the sound device \"%1\"")
 					       .arg(QString::fromUtf8(obs_data_get_string(o->settings, "audio_device_name")));
 			emit outputStateChanged(o->id);
@@ -2614,9 +2634,7 @@ QString ExternalOutputManager::recordingStatusText(const QString &id)
 	if (!obs_output_active(o->recOutput))
 		return "… Starting";
 	QString s = QStringLiteral("● REC %1  %2 kbps  %3")
-			    .arg(QTime(0, 0).addMSecs((int)std::min<qint64>(
-							       QDateTime::currentMSecsSinceEpoch() - o->recStartMs, 86399000))
-					 .toString("HH:mm:ss"))
+			    .arg(elapsedText(QDateTime::currentMSecsSinceEpoch() - o->recStartMs))
 			    .arg(qRound(o->recKbps))
 			    .arg(QFileInfo(o->recPath).fileName());
 	const QString w = o->diskWarning();
@@ -3047,6 +3065,7 @@ void ExternalOutputManager::teardownMain(ExternalOutput *o, bool graceful, bool 
 {
 	o->deviceAudio.reset(); /* stops listening before the tap below goes */
 	o->soundNote.clear();
+	o->soundLagNote.clear();
 	releaseScreenMode(o);
 	o->screenGone = false;
 	if (o->window) {
@@ -3185,6 +3204,47 @@ void ExternalOutputManager::pollStats()
 					o->name.toUtf8().constData(), (double)o->recFreeBytes / 1073741824.0);
 		}
 	}
+	bool busy = !m_retiring.empty();
+	for (auto &o : m_outputs)
+		busy = busy || o->output || o->recOutput || o->window;
+	keepAwake(busy);
+	if (busy && now - m_lastAwakeNudgeMs >= 30000) {
+		m_lastAwakeNudgeMs = now;
+		ScreenMode::nudgeAwake();
+	}
+}
+
+/* OBS keeps the computer awake only while its own outputs run (or a projector is open). A show
+ * running only Tallyfox outputs would otherwise let the display sleep, which blanks an HDMI
+ * output and pauses its sound, or let the system sleep. On macOS a busy app whose windows are
+ * hidden can also be put in App Nap, which slows its timers; a user-initiated activity prevents
+ * that. Taken only while something runs, released when the last output stops. */
+void ExternalOutputManager::keepAwake(bool on)
+{
+	if (on == m_keepingAwake)
+		return;
+	m_keepingAwake = on;
+#if defined(_WIN32)
+	/* Windows: libobs' inhibitor is one setting per thread that OBS also sets and clears on this
+	 * thread, so either would cancel the other. pollStats nudges the idle timers instead. */
+	obs_log(LOG_INFO, on ? "Outputs running: keeping the computer and its displays awake"
+			     : "No outputs running: the computer may sleep again");
+#else
+	if (on) {
+		if (!m_sleepInhibit)
+			m_sleepInhibit = os_inhibit_sleep_create("Tallyfox Studio outputs are running");
+		os_inhibit_sleep_set_active(m_sleepInhibit, true);
+		if (!m_perfToken)
+			m_perfToken = os_request_high_performance("Tallyfox Studio outputs are running");
+		obs_log(LOG_INFO, "Outputs running: keeping the computer and its displays awake");
+	} else {
+		os_inhibit_sleep_set_active(m_sleepInhibit, false);
+		if (m_perfToken)
+			os_end_high_performance(m_perfToken);
+		m_perfToken = nullptr;
+		obs_log(LOG_INFO, "No outputs running: the computer may sleep again");
+	}
+#endif
 }
 
 /* OBS hands each recording to a separate muxer process. If that process dies (crash, killed by
@@ -3234,6 +3294,8 @@ QString ExternalOutputManager::statusText(const QString &id)
 		QStringList notes;
 		if (!o->soundNote.isEmpty())
 			notes << o->soundNote;
+		if (!o->soundLagNote.isEmpty())
+			notes << o->soundLagNote;
 		if (!o->modeNote.isEmpty())
 			notes << o->modeNote;
 		return notes.isEmpty() ? QStringLiteral("● Live") : "● Live - " + notes.join("; ");
@@ -3269,9 +3331,7 @@ QString ExternalOutputManager::statusText(const QString &id)
 	}
 	if (o->kind == "record") {
 		s = QStringLiteral("● REC %1  %2 kbps  %3")
-			    .arg(QTime(0, 0).addMSecs((int)std::min<qint64>(
-							       QDateTime::currentMSecsSinceEpoch() - o->recStartMs, 86399000))
-					 .toString("HH:mm:ss"))
+			    .arg(elapsedText(QDateTime::currentMSecsSinceEpoch() - o->recStartMs))
 			    .arg(qRound(o->kbps))
 			    .arg(QFileInfo(o->recPath).fileName());
 		const QString w = o->diskWarning();
@@ -3512,6 +3572,9 @@ void ExternalOutputManager::shutdown()
 	m_outputs.clear();
 	m_mixPool.clear();
 	m_encoderPool.clear();
+	keepAwake(false);
+	os_inhibit_sleep_destroy(m_sleepInhibit);
+	m_sleepInhibit = nullptr;
 }
 
 /* ------------------------------------------------------------------ */

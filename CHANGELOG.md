@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.36.1
+
+### Fixed
+- **The computer could sleep in the middle of a show.** OBS keeps the computer and its displays awake only while its own stream, recording or projector runs. A show running only Tallyfox outputs (an HDMI screen, NDI, SDI, Tallyfox streams and recordings, an instant replay buffer) could reach display sleep or the screen saver, blanking the HDMI output and pausing its sound, or let the computer sleep. Tallyfox now keeps the computer and its displays awake while any of its outputs, streams, recordings or replay buffers runs, and on macOS keeps itself out of App Nap, which would slow its timers. Both are released when the last one stops.
+- **HDMI / display output sound no longer drifts, clicks or drops out over a long show.** The sound device's clock and the computer's never run at exactly the same speed (typically 10–200 parts per million: several seconds apart over 12 hours). Before, the gap was corrected by dropping or padding audio, an audible click every so often. Now the sound plays up to 0.2 % faster or slower to stay in step: far below anything audible, and tested over 12 simulated hours with no gaps at all. On a very busy computer, OBS hands its audio over unevenly (in bursts up to 130 ms apart). The sound used to run dry or skip every few seconds then; it now waits a little longer before playing, just enough to bridge those gaps. When that wait is over 100 ms (enough to see on lips), the output's status says so.
+- **Recording times past 24 hours** showed 23:59:59. They now keep counting (25:03:10).
+
+### Changed
+- The debug report shows how each HDMI output's sound keeps up (its buffer, the clocks' measured speed difference, any dropouts), and in debug mode it is logged once a minute.
+
 ## 0.36.0
 
 ### Added

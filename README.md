@@ -254,6 +254,15 @@ engines:
   own sound device under **Sound** in the output's settings to send its audio over HDMI.
   If the picture flickers or a wireless HDMI link keeps re-syncing, set **Screen format**
   to **Match the project**: the Mac then sends one fixed, standard format.
+* **Long shows (12 hours and more):** while any Tallyfox output, stream, recording or
+  replay buffer runs, the Mac and its displays are kept awake and Tallyfox is kept out of
+  App Nap, so display sleep, the screen saver or a locked screen can't blank an HDMI output
+  in the middle of a show (OBS does this only for its own outputs). Closing a MacBook's lid
+  still puts it to sleep unless it runs in closed-lid mode (power adapter and an external
+  display connected). For long shows, run on the power adapter, record to **MKV** (an MP4 /
+  MOV cut off by a crash or power loss can't be opened) and keep the headphone monitor off
+  the HDMI device (use the output's **Sound** instead): the headphone monitor starts and
+  stops its sound with every cut, and some HDMI receivers re-sync each time.
 
 Menu shortcuts written here with Ctrl use ⌘ on a Mac (for example ⌘S saves the project).
 
@@ -656,6 +665,16 @@ restore after restart; headphone listening was checked on the headphone meter fo
 bus and for an input that was off air. It builds cleanly
 with GCC and Clang using the macOS warning set.
 
+**Long-run soak test (0.36.1):** every output type at once for two hours (an HDMI display
+output with its own sound and its own recording, an RTMP and an SRT stream received by FFmpeg,
+three recorders including a four-track one and an input-only one, the Record button,
+MultiCorder and an instant replay buffer), with a cut every 4-15 s, the API polled every
+second and Companion-style event streams and a TCP subscriber connected throughout. Result:
+no dropouts in the HDMI sound, no dropped frames, every file's audio and video the same length
+to within 0.2 s, memory flat over the last hour, threads and open files steady, no failed
+or reconnected API client. The HDMI sound's clock correction was also simulated for 12 hours
+at clock differences from 0 to ±1900 ppm and with repeated hiccups.
+
 Not yet tested here, because the build machine has no hardware or Mac:
 
 * **MIDI controllers on real hardware**, and the macOS (CoreMIDI) and Windows MIDI parts. The
@@ -674,8 +693,12 @@ Not yet tested here, because the build machine has no hardware or Mac:
 
 Notes: a display (HDMI / DisplayPort) output plays its sound on the device chosen under
 **Sound** (usually the screen itself), separately from the headphone device. Like OBS's own
-monitoring, the sound runs slightly behind the picture. Use a Blackmagic HDMI output when
-sound and picture must be locked together. The display output's own recording includes audio
+monitoring, the sound runs slightly behind the picture (about 45 ms). On a very busy computer
+OBS hands its audio over unevenly, so the sound waits longer to play without gaps; when that
+is over 100 ms, the output's status says so. The sound device's clock and the computer's never
+run at exactly the same speed: the sound is played up to 0.2 % faster or slower to stay in
+step (far below anything audible), so it never drifts or clicks however long the show runs.
+Use a Blackmagic HDMI output when sound and picture must be locked together. The display output's own recording includes audio
 (pick its buses on the Recording tab).
 
 Headphones: several sources can be heard at once (each 🎧 adds one, like routing to a bus);
