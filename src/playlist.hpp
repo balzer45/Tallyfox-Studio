@@ -81,7 +81,7 @@ public:
 	/* engine hooks */
 	void sync();                              /* inputs were added, removed or changed */
 	void mediaEnded(const QString &key);      /* a clip ended */
-	void activated(const QString &key, bool on); /* went to output / off air */
+	void activated(const QString &key, bool on, bool fromEngine = false); /* went to output / off air */
 
 signals:
 	void listChanged(const QString &key); /* items, options or the current item */

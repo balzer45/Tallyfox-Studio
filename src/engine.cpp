@@ -30,6 +30,7 @@
 #include <QDateTime>
 #include <cmath>
 #include <algorithm>
+#include <utility>
 
 static OpenMixEngine *g_engine = nullptr;
 static const char *kMasterName = "Tallyfox Program";
@@ -65,10 +66,21 @@ void OpenMixEngine::destroyInstance()
 	}
 }
 
+static bool isClip(const Input *in)
+{
+	return in && in->source && strcmp(obs_source_get_unversioned_id(in->source), "ffmpeg_source") == 0;
+}
+
 OpenMixEngine::OpenMixEngine()
 {
 	/* an always-on (AFV off) clip joins the audio feed only while it plays: see refreshAudioBus */
 	connect(this, &OpenMixEngine::mediaStarted, this, [this]() { refreshAudioBus(); });
+	connect(this, &OpenMixEngine::tallyChanged, this, &OpenMixEngine::applyAirPlayback);
+	connect(this, &OpenMixEngine::mediaStarted, this, [this](const QString &key) {
+		/* a clip with its own going-live settings opens at once (on load, on import, as a List
+		 * moves on): off air it waits paused, unless an operator played it there */
+		holdOffAir(key);
+	});
 	connect(this, &OpenMixEngine::mediaEnded, this, [this]() { refreshAudioBus(); });
 	/* a source that stops sending audio (a clip that ended, a stopped jingle) is no longer
 	 * measured, so its meter would freeze at its last level: drop it to silence instead */
@@ -1074,6 +1086,9 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	dup->loop = in->loop;
 	dup->audioAlwaysOn = in->audioAlwaysOn;
 	dup->overlayAudio = in->overlayAudio;
+	dup->airPlay = in->airPlay;
+	dup->airPause = in->airPause;
+	dup->airRestart = in->airRestart;
 	dup->hideInMixer = in->hideInMixer;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
@@ -1914,6 +1929,149 @@ void OpenMixEngine::setHideInMixer(const QString &key, bool hide)
 	emit mixerHiddenChanged();
 }
 
+/* ------------------------------------------------------------------ */
+/* a video going live and leaving (vMix's AutoPlay / AutoPause / AutoRestart) */
+
+void OpenMixEngine::setAirPlayback(const QString &key, bool play, bool pause, bool restart)
+{
+	Input *in = inputByKey(key);
+	if (!isClip(in))
+		return;
+	const bool was = in->airManaged();
+	in->airPlay = play;
+	in->airPause = pause;
+	in->airRestart = restart;
+	const bool managed = in->airManaged();
+	if (was != managed) {
+		/* all three on: OBS restarts it when it goes live and stops it when it leaves */
+		OBSDataAutoRelease s = obs_source_get_settings(in->source);
+		if (obs_data_get_bool(s, "restart_on_activate") == managed) {
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_bool(d, "restart_on_activate", !managed);
+			obs_source_update(in->source, d);
+		}
+	}
+	const bool live = liveNow().contains(key);
+	if (managed && live)
+		m_airLive.insert(key);
+	else
+		m_airLive.remove(key);
+	m_airOperator.remove(key);
+	if (managed && !live && pause) {
+		/* now that OBS no longer waits for it to go live it opens and plays: hold it paused,
+		 * once more after it has had time to open (it may not report starting off air) */
+		holdOffAir(key, 40);
+	}
+	emit inputUpdated(key);
+}
+
+/* a clip with its own going-live settings that plays off air without an operator asking waits paused */
+void OpenMixEngine::holdOffAir(const QString &key, int tries)
+{
+	Input *in = inputByKey(key);
+	if (!in || !in->airManaged() || !in->airPause || !isClip(in) || m_airOperator.contains(key) ||
+	    m_airLive.contains(key) || liveNow().contains(key))
+		return;
+	const obs_media_state st = obs_source_media_get_state(in->source);
+	if (st == OBS_MEDIA_STATE_PLAYING) {
+		obs_source_media_play_pause(in->source, true);
+	} else if ((st == OBS_MEDIA_STATE_NONE || st == OBS_MEDIA_STATE_OPENING || st == OBS_MEDIA_STATE_BUFFERING) &&
+		   tries > 0) {
+		/* OBS applies the new file on a later frame and a large file takes a while to open */
+		QTimer::singleShot(250, this, [this, key, tries]() { holdOffAir(key, tries - 1); });
+	}
+}
+
+void OpenMixEngine::noteOperatorPlay(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (in && in->airManaged() && !m_airLive.contains(key))
+		m_airOperator.insert(key);
+}
+
+QSet<QString> OpenMixEngine::liveNow() const
+{
+	QSet<QString> live;
+	auto add = [this, &live](const QString &k) {
+		if (k.isEmpty())
+			return;
+		live.insert(k);
+		if (Input *in = inputByKey(k))
+			for (const auto &l : in->layers)
+				if (l.enabled && !l.inputKey.isEmpty())
+					live.insert(l.inputKey);
+	};
+	add(m_programKey);
+	for (int ch = 0; ch < m_overlayCount; ch++)
+		add(m_overlays[ch].inputKey);
+	return live;
+}
+
+/* runs on every tally change: only clips with their own going-live settings are looked at */
+void OpenMixEngine::applyAirPlayback()
+{
+	bool any = false;
+	for (const auto &in : m_inputs)
+		any = any || (in->airManaged() && isClip(in.get()));
+	if (!any && m_airLive.isEmpty() && m_airLeaving.isEmpty())
+		return;
+	const QSet<QString> live = liveNow();
+	for (const auto &up : m_inputs) {
+		Input *in = up.get();
+		if (!in->airManaged() || !isClip(in))
+			continue;
+		const bool was = m_airLive.contains(in->key), now = live.contains(in->key);
+		if (now && !was) {
+			m_airLive.insert(in->key);
+			m_airLeaving.remove(in->key);
+			m_airOperator.remove(in->key);
+			const obs_media_state st = obs_source_media_get_state(in->source);
+			if (in->airRestart) {
+				if (in->airPlay) {
+					obs_source_media_restart(in->source);
+				} else {
+					obs_source_media_set_time(in->source, 0);
+					if (st == OBS_MEDIA_STATE_PLAYING)
+						obs_source_media_play_pause(in->source, true);
+				}
+			} else if (in->airPlay) {
+				if (st == OBS_MEDIA_STATE_PAUSED)
+					obs_source_media_play_pause(in->source, false);
+				else if (st != OBS_MEDIA_STATE_PLAYING && st != OBS_MEDIA_STATE_OPENING &&
+					 st != OBS_MEDIA_STATE_BUFFERING)
+					obs_source_media_restart(in->source); /* stopped or at its end */
+			}
+			emit airLiveChanged(in->key, true);
+		} else if (!now && was) {
+			m_airLive.remove(in->key);
+			m_airOperator.remove(in->key);
+			if (in->airPause)
+				m_airLeaving.insert(in->key); /* paused once the transition has taken it off */
+			emit airLiveChanged(in->key, false);
+		}
+	}
+	if (m_airLeaving.isEmpty())
+		return;
+	if (!m_airTimer) {
+		m_airTimer = new QTimer(this);
+		m_airTimer->setInterval(40);
+		connect(m_airTimer, &QTimer::timeout, this, [this]() {
+			if (isTransitioning())
+				return;
+			m_airTimer->stop();
+			const QSet<QString> leaving = std::exchange(m_airLeaving, {});
+			for (const QString &k : leaving) {
+				Input *in = inputByKey(k);
+				if (in && !m_airLive.contains(k) && !m_airOperator.contains(k) &&
+				    obs_source_media_get_state(in->source) == OBS_MEDIA_STATE_PLAYING)
+					obs_source_media_play_pause(in->source, true);
+			}
+		});
+	}
+	if (!m_airTimer->isActive())
+		m_airTimer->start();
+}
+
 void OpenMixEngine::setOverlayAudio(const QString &key, bool on)
 {
 	Input *in = inputByKey(key);
@@ -2194,6 +2352,7 @@ void OpenMixEngine::mediaPlay(const QString &key)
 	Input *in = inputByKey(key);
 	if (!in)
 		return;
+	noteOperatorPlay(key);
 	obs_media_state s = obs_source_media_get_state(in->source);
 	if (s == OBS_MEDIA_STATE_PLAYING || s == OBS_MEDIA_STATE_PAUSED)
 		obs_source_media_play_pause(in->source, false);
@@ -2203,6 +2362,7 @@ void OpenMixEngine::mediaPlay(const QString &key)
 
 void OpenMixEngine::mediaPause(const QString &key)
 {
+	m_airOperator.remove(key);
 	if (Input *in = inputByKey(key))
 		obs_source_media_play_pause(in->source, true);
 }
@@ -2213,9 +2373,13 @@ void OpenMixEngine::mediaPlayPause(const QString &key)
 	if (!in)
 		return;
 	obs_media_state s = obs_source_media_get_state(in->source);
-	if (s == OBS_MEDIA_STATE_PLAYING)
+	if (s == OBS_MEDIA_STATE_PLAYING) {
+		m_airOperator.remove(key);
 		obs_source_media_play_pause(in->source, true);
-	else if (s == OBS_MEDIA_STATE_ENDED || s == OBS_MEDIA_STATE_STOPPED)
+		return;
+	}
+	noteOperatorPlay(key);
+	if (s == OBS_MEDIA_STATE_ENDED || s == OBS_MEDIA_STATE_STOPPED)
 		obs_source_media_restart(in->source);
 	else
 		obs_source_media_play_pause(in->source, false);
@@ -2223,12 +2387,14 @@ void OpenMixEngine::mediaPlayPause(const QString &key)
 
 void OpenMixEngine::mediaRestart(const QString &key)
 {
+	noteOperatorPlay(key);
 	if (Input *in = inputByKey(key))
 		obs_source_media_restart(in->source);
 }
 
 void OpenMixEngine::mediaStop(const QString &key)
 {
+	m_airOperator.remove(key);
 	if (Input *in = inputByKey(key)) {
 		g_userStoppedAt[key] = QDateTime::currentMSecsSinceEpoch();
 		obs_source_media_stop(in->source);
@@ -2262,6 +2428,7 @@ void OpenMixEngine::mediaSeek(const QString &key, int64_t ms)
 
 void OpenMixEngine::mediaNext(const QString &key)
 {
+	noteOperatorPlay(key);
 	if (Playlists::isList(key))
 		PLAYLISTS->next(key);
 	else if (Input *in = inputByKey(key))
@@ -2270,6 +2437,7 @@ void OpenMixEngine::mediaNext(const QString &key)
 
 void OpenMixEngine::mediaPrevious(const QString &key)
 {
+	noteOperatorPlay(key);
 	if (Playlists::isList(key))
 		PLAYLISTS->previous(key);
 	else if (Input *in = inputByKey(key))
@@ -2479,6 +2647,11 @@ void OpenMixEngine::save(obs_data_t *data) const
 		obs_data_set_string(o, "title", in->title.toUtf8().constData());
 		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
 		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
+		if (in->airManaged()) {
+			obs_data_set_bool(o, "air_play", in->airPlay);
+			obs_data_set_bool(o, "air_pause", in->airPause);
+			obs_data_set_bool(o, "air_restart", in->airRestart);
+		}
 		if (in->hideInMixer)
 			obs_data_set_bool(o, "hide_in_mixer", true);
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
@@ -2609,6 +2782,17 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 		added << key;
 		in->audioAlwaysOn = obs_data_get_bool(o, "audio_always_on");
 		in->overlayAudio = obs_data_get_bool(o, "overlay_audio");
+		if (obs_data_has_user_value(o, "air_play") || obs_data_has_user_value(o, "air_pause") ||
+		    obs_data_has_user_value(o, "air_restart")) {
+			obs_data_set_default_bool(o, "air_play", true);
+			obs_data_set_default_bool(o, "air_pause", true);
+			obs_data_set_default_bool(o, "air_restart", true);
+			in->airPlay = obs_data_get_bool(o, "air_play");
+			in->airPause = obs_data_get_bool(o, "air_pause");
+			in->airRestart = obs_data_get_bool(o, "air_restart");
+			if (in->airManaged())
+				QTimer::singleShot(250, this, [this, key]() { holdOffAir(key, 40); });
+		}
 		in->hideInMixer = obs_data_get_bool(o, "hide_in_mixer");
 		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
 					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses

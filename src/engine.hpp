@@ -78,6 +78,12 @@ struct Input {
 	double sendPct[6] = {100, 100, 100, 100, 100, 100}; /* level to each bus, fader scale */
 	std::unique_ptr<BusSends> sends; /* per-bus levels (bus-sends.hpp); null: direct routing */
 	bool loop = false;
+	/* a clip going live and leaving (vMix's AutoPlay / AutoPause / AutoRestart): play when it
+	 * goes live, pause when it leaves, start from the beginning each time. All three on is OBS's
+	 * own "restart when activated" (stops when it leaves); otherwise Tallyfox does it, and a clip
+	 * resumes where it was paused. Live = on Program, an overlay channel, or a layer of either. */
+	bool airPlay = true, airPause = true, airRestart = true;
+	bool airManaged() const { return !(airPlay && airPause && airRestart); }
 	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
 	obs_volmeter_t *volmeter = nullptr;
 	std::shared_ptr<AudioLevels> levels = std::make_shared<AudioLevels>();
@@ -292,6 +298,12 @@ public:
 	 * an overlay, or a layer of either) */
 	bool isAudible(const QString &key) const;
 	void setOverlayAudio(const QString &key, bool on);
+	/* what a video does when it goes live and leaves (Input::airPlay...) */
+	void setAirPlayback(const QString &key, bool play, bool pause, bool restart);
+	/* a video whose file was just (re)opened off air: pause it once it starts, as vMix shows a
+	 * clip that isn't live paused */
+	void noteOperatorPlay(const QString &key); /* played off air on purpose: not held paused */
+	bool isLive(const QString &key) const { return liveNow().contains(key); }
 	void setHideInMixer(const QString &key, bool hide);
 
 	/* sources used by external outputs & multiview */
@@ -342,10 +354,19 @@ signals:
 	void transitionSettingsChanged();
 	void mediaEnded(const QString &key);
 	void mediaStarted(const QString &key);
+	/* a video with its own going-live settings went live or left (Input::airManaged) */
+	void airLiveChanged(const QString &key, bool live);
 	void stateLoaded();
 	void variableChanged(const QString &name, const QString &value);
 
 private:
+	void applyAirPlayback();
+	void holdOffAir(const QString &key, int tries = 0); /* tries: re-checks while it opens */
+	QSet<QString> liveNow() const;
+	QSet<QString> m_airLive;    /* managed clips live at the last check */
+	QSet<QString> m_airLeaving; /* left while a transition still showed them: pause at its end */
+	QSet<QString> m_airOperator; /* played off air by an operator: left playing */
+	QTimer *m_airTimer = nullptr;
 	OpenMixEngine();
 	~OpenMixEngine() override;
 

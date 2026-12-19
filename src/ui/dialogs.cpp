@@ -1414,6 +1414,33 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, in
 		connect(hide, &QCheckBox::toggled, this, [this](bool on) { ENGINE->setHideInMixer(m_key, on); });
 		gl->addRow(QString(), hide);
 	}
+	if (in && in->source && strcmp(obs_source_get_unversioned_id(in->source), "ffmpeg_source") == 0) {
+		/* vMix's AutoPlay / AutoPause / AutoRestart */
+		auto *row = new QWidget(gen);
+		auto *h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 0, 0, 0);
+		auto *play = new QCheckBox("Play when it goes live", row);
+		auto *pause = new QCheckBox("Pause when it leaves", row);
+		auto *restart = new QCheckBox("Start from the beginning each time", row);
+		play->setChecked(in->airPlay);
+		pause->setChecked(in->airPause);
+		restart->setChecked(in->airRestart);
+		play->setToolTip("Starts playing when it goes on Program, an overlay channel or a layer of one.");
+		pause->setToolTip("Pauses when it is no longer live, so it doesn't run on in the background.");
+		restart->setToolTip("Goes back to the start each time it goes live. Off: it carries on from where "
+				    "it was paused.");
+		h->addWidget(play);
+		h->addWidget(pause);
+		h->addWidget(restart);
+		h->addStretch(1);
+		auto apply = [this, play, pause, restart]() {
+			ENGINE->setAirPlayback(m_key, play->isChecked(), pause->isChecked(), restart->isChecked());
+		};
+		connect(play, &QCheckBox::toggled, this, apply);
+		connect(pause, &QCheckBox::toggled, this, apply);
+		connect(restart, &QCheckBox::toggled, this, apply);
+		gl->addRow("Playback", row);
+	}
 	{
 		std::vector<QCheckBox *> checks;
 		QWidget *w = makeBusChecks(gen, in ? in->audioBuses : 1u, checks);

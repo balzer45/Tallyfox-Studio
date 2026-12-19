@@ -78,6 +78,8 @@ void Playlists::destroyInstance()
 Playlists::Playlists()
 {
 	m_watcher = new QFileSystemWatcher(this);
+	connect(ENGINE, &OpenMixEngine::airLiveChanged, this,
+		[this](const QString &key, bool live) { activated(key, live, true); });
 	m_folderTimer.setSingleShot(true);
 	m_folderTimer.setInterval(1000); /* a copy in progress changes the folder many times */
 	connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &dir) {
@@ -529,11 +531,13 @@ void Playlists::load(const QString &key, int index, bool play)
 	if (!same) {
 		obs_data_set_string(s, "local_file", path.constData());
 		listSourceSettings(s);
+		/* with its own going-live settings Tallyfox plays and pauses it: it opens at once */
+		obs_data_set_bool(s, "restart_on_activate", !in->airManaged());
 		obs_source_update(in->source, s); /* opens the file; plays at once while on air */
 	}
 	if (play && same) {
 		obs_source_media_restart(in->source);
-	} else if (play && !obs_source_active(in->source)) {
+	} else if (play && !obs_source_active(in->source) && !in->airManaged()) {
 		/* off air the new file only opens; start it once OBS applied the change (next frame) */
 		QPointer<Playlists> guard(this);
 		QTimer::singleShot(100, this, [guard, key, index]() {
@@ -549,6 +553,8 @@ void Playlists::load(const QString &key, int index, bool play)
 
 void Playlists::select(const QString &key, int index, bool play)
 {
+	if (play)
+		ENGINE->noteOperatorPlay(key); /* chosen to play: not held paused off air */
 	load(key, index, play);
 }
 
@@ -600,10 +606,13 @@ void Playlists::mediaEnded(const QString &key)
 }
 
 /* going to output / off air */
-void Playlists::activated(const QString &key, bool on)
+void Playlists::activated(const QString &key, bool on, bool fromEngine)
 {
 	Input *in = ENGINE->inputByKey(key);
 	if (!isList(in) || !autoFirst(key))
+		return;
+	/* with its own going-live settings, live is Program, an overlay or a layer (not Preview) */
+	if (in->airManaged() != fromEngine)
 		return;
 	const int f = firstIndex(key);
 	if (f < 0)

@@ -922,9 +922,17 @@ static const char *kInputMime = "application/x-tallyfox-input";
 
 void InputTile::mousePressEvent(QMouseEvent *e)
 {
+	/* the picture's own window normally takes these; if the window system lost track of it
+	 * (seen on macOS after a resize and scroll), the click lands here and still works */
+	const bool onPicture = m_display->isVisible() && m_display->geometry().contains(e->position().toPoint());
 	if (e->button() == Qt::LeftButton) {
 		m_pressPos = e->position().toPoint();
 		m_dragArmed = true;
+		if (onPicture)
+			ENGINE->setPreview(m_key);
+	} else if (e->button() == Qt::RightButton && onPicture) {
+		contextMenu(e->globalPosition().toPoint());
+		return;
 	}
 	QFrame::mousePressEvent(e);
 }

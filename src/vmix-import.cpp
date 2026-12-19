@@ -27,6 +27,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QCryptographicHash>
 #include <QHash>
 #include <QImage>
 #include <QPainter>
@@ -1359,6 +1360,8 @@ QString bakePicture(const QString &path, const GtCrop &crop, const GtShadow &sh,
 {
 	if (rect.width() < 1 || rect.height() < 1)
 		return path;
+	if (path.isEmpty())
+		return path;
 	QImage src(path);
 	if (src.isNull())
 		return path;
@@ -1435,25 +1438,29 @@ QString bakePicture(const QString &path, const GtCrop &crop, const GtShadow &sh,
 		rect.adjust(-m / k, -m / k, m / k, m / k);
 	}
 	const QFileInfo fi(path);
-	const QString key = QStringLiteral("%1,%2,%3,%4|%5,%6,%7,%8|%9") +
-			    (stretch ? QStringLiteral("|s") : QString())
-				    .arg(crop.range.left())
-				    .arg(crop.range.top())
-				    .arg(crop.range.right())
-				    .arg(crop.range.bottom())
-				    .arg(crop.feather.left())
-				    .arg(crop.feather.top())
-				    .arg(crop.feather.right())
-				    .arg(crop.feather.bottom())
-				    .arg(QStringLiteral("%1,%2,%3,%4,%5x%6")
-						 .arg(sh.on)
-						 .arg(sh.offset.x())
-						 .arg(sh.blur)
-						 .arg(sh.colour.name(QColor::HexArgb))
-						 .arg(W)
-						 .arg(H));
+	/* what the picture was made from: the same picture cut or shadowed another way gets its own file */
+	const QString key =
+		(QStringLiteral("%1,%2,%3,%4|%5,%6,%7,%8|%9") + (stretch ? QStringLiteral("|s") : QString()))
+			.arg(crop.range.left())
+			.arg(crop.range.top())
+			.arg(crop.range.right())
+			.arg(crop.range.bottom())
+			.arg(crop.feather.left())
+			.arg(crop.feather.top())
+			.arg(crop.feather.right())
+			.arg(crop.feather.bottom())
+			.arg(QStringLiteral("%1,%2,%3,%4,%5x%6")
+				     .arg(sh.on)
+				     .arg(sh.offset.x())
+				     .arg(sh.blur)
+				     .arg(sh.colour.name(QColor::HexArgb))
+				     .arg(W)
+				     .arg(H));
 	const QString dest = fi.dir().filePath(
-		QStringLiteral("%1 (%2).png").arg(fi.completeBaseName(), QString::number(qHash(key), 16)));
+		QStringLiteral("%1 (%2).png")
+			.arg(fi.completeBaseName(),
+			     QString::fromLatin1(
+				     QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex().left(8))));
 	return img.save(dest, "PNG") ? dest : path;
 }
 
@@ -2369,6 +2376,11 @@ void Builder::applyCommon(int i, const QString &key)
 				       std::min(InputDelay::framesToMs(frames), InputDelay::kMaxVideoDelayMs));
 	if ((in.type == 0 || in.type == 13 || in.type == 14) && in.flag("Loop"))
 		ENGINE->mediaSetLoop(key, true);
+	/* vMix plays a clip when it goes live, pauses it when it leaves and carries on from there
+	 * next time, unless the input says otherwise */
+	if (in.type == 0 || in.type == 13 || in.type == 14)
+		ENGINE->setAirPlayback(key, in.flag("AutoPlay", true), in.flag("AutoPause", true),
+				       in.flag("AutoRestart", false));
 	if (!in.pos.isEmpty() && !in.pos[0].isDefault())
 		ENGINE->setInputZoomPan(key, std::clamp(in.pos[0].zx, 0.0, 5.0), std::clamp(in.pos[0].px, -2.0, 2.0),
 					std::clamp(in.pos[0].py, -2.0, 2.0));
@@ -2436,6 +2448,9 @@ void Builder::triggers()
 						.arg(niceEvent(vev)));
 				continue;
 			}
+			/* a List's "completion" is the end of the list, not of each clip */
+			if (in.type == 14 && t.event == QLatin1String("MediaEnded"))
+				t.event = QStringLiteral("ListEnded");
 			t.input = m_keyOf[i];
 			t.enabled = !it.key().second;
 			t.name = QStringLiteral("%1: %2%3")
@@ -2772,7 +2787,9 @@ void showReport(QWidget *parent, const Project &p, const Report &r, bool whole)
 	add(r.dataSources, "data source", "data sources");
 	add(r.streams, "stream destination (not started)", "stream destinations (not started)");
 
-	QString html = QStringLiteral("<p>%1</p>")
+	QString html = QStringLiteral("<p><b>vMix import is experimental.</b> Some inputs, triggers and "
+				      "settings may not behave exactly as they did in vMix: run through the show "
+				      "before going live.</p><p>%1</p>")
 			       .arg(esc(came.isEmpty() ? QStringLiteral("Nothing came over.")
 						       : "Brought over: " + came.join(", ") + "."));
 	if (!r.look.isEmpty()) {

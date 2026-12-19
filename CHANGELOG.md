@@ -3,6 +3,21 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.38.2
+
+### Changed
+- **Opening vMix files is now marked experimental**, in the file dialog and at the top of the import report. It is a best-effort translation, so run through an imported show before going live, and please report anything that behaves differently from vMix.
+
+### Added
+- **Videos can play, pause and resume as they go live and leave, like vMix.** Input Settings → General → Playback has *Play when it goes live*, *Pause when it leaves* and *Start from the beginning each time*. An imported vMix show brings over each clip's AutoPlay, AutoPause and AutoRestart, and an export writes them back. A clip set this way waits paused off air (▶ still plays it there) and carries on from where it stopped when it comes back.
+
+### Fixed
+- **Input tiles could lose their pictures, and stop sending inputs to Preview when clicked, after the panel was resized and scrolled (macOS).** Each tile's picture is checked once more after scrolling or resizing settles. A click on a tile's picture area now always puts that input in Preview, even if the picture itself isn't showing.
+- **A vMix List's completion trigger fired after every clip** in the list instead of once at the end. It now fires when the whole list has finished, as in vMix.
+- **An imported List kept playing while off air.** It now waits paused until it goes live.
+- **Titles in some vMix imports shared one picture.** The crops of a picture used by several titles were stored under the same name, so the last one won. Each crop is now kept separately.
+- Fixed "No file name specified" warnings in the log while importing titles.
+
 ## 0.38.1
 
 ### Fixed

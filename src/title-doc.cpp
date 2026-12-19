@@ -584,7 +584,7 @@ QImage TitleRender::element(const TitleElement &e, const QString &t)
 	if (e.type == TitleElement::Type::Image) {
 		QImage img(w, h, QImage::Format_RGBA8888);
 		img.fill(Qt::transparent);
-		QImage src(e.image);
+		const QImage src = e.image.isEmpty() ? QImage() : QImage(e.image);
 		if (!src.isNull()) {
 			QPainter p(&img);
 			p.setRenderHint(QPainter::SmoothPixmapTransform);

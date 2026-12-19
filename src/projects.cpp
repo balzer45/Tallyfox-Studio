@@ -715,7 +715,7 @@ void openProject(QWidget *parent, const QString &pathIn)
 		path = QFileDialog::getOpenFileName(parent, "Open Project", startDir(),
 						    "Projects and bundles (*.tallyfox *.zip *.vmix *.vmixZip);;"
 						    "Tallyfox project (*.tallyfox);;Tallyfox bundle (*.zip);;"
-						    "vMix preset or bundle (*.vmix *.vmixZip);;"
+						    "vMix preset or bundle, experimental (*.vmix *.vmixZip);;"
 						    "OBS scene collection (*.json);;All files (*)");
 	if (path.isEmpty())
 		return;
@@ -947,7 +947,7 @@ void importInputs(QWidget *parent)
 		return;
 	const QString path = QFileDialog::getOpenFileName(parent, "Import Inputs from Project", startDir(),
 							  "Projects and bundles (*.tallyfox *.zip *.vmix *.vmixZip);;"
-							  "vMix preset or bundle (*.vmix *.vmixZip);;"
+							  "vMix preset or bundle, experimental (*.vmix *.vmixZip);;"
 							  "OBS scene collection (*.json);;All files (*)");
 	if (path.isEmpty())
 		return;

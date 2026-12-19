@@ -730,8 +730,9 @@ void Writer::inputTriggers(Attrs &a, Input *in)
 			ev = "OnTransitionIn";
 		else if (t->event == QLatin1String("TransitionOut"))
 			ev = "OnTransitionOut";
-		else if (t->event == QLatin1String("MediaEnded"))
-			ev = "OnCompletion";
+		else if (t->event == QLatin1String("MediaEnded") ||
+			 (t->event == QLatin1String("ListEnded") && Playlists::isList(in)))
+			ev = "OnCompletion"; /* a List's completion is the end of the list */
 		else if (t->event == QLatin1String("OverlayIn"))
 			ev = "OnOverlayIn";
 		else if (t->event == QLatin1String("OverlayOut"))
@@ -1082,9 +1083,9 @@ void Writer::input(QXmlStreamWriter &w, Input *in)
 	set("TallyCOMPort", "None");
 	set("TallyNumber", "0");
 	set("AutoAudioMixing", tf(!in->audioAlwaysOn));
-	set("AutoPause", "True");
-	set("AutoRestart", "False");
-	set("AutoPlay", "True");
+	set("AutoPause", tf(in->airPause));
+	set("AutoRestart", tf(in->airRestart));
+	set("AutoPlay", tf(in->airPlay));
 	set("Mirror", "False");
 	set("SelectedIndex", "0");
 	set("Rate", "1");

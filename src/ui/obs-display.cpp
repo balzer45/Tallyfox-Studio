@@ -103,6 +103,23 @@ public:
 	}
 	void add(OMDisplay *d) { m_displays.insert(d); }
 	void remove(OMDisplay *d) { m_displays.remove(d); }
+	/* a scroll or resize moved displays: once it settles, check each one's native view once
+	 * more (macOS could leave one that had been scrolled out of sight hidden or misplaced) */
+	void scheduleResync()
+	{
+		if (!m_resync) {
+			m_resync = new QTimer(this);
+			m_resync->setSingleShot(true);
+			m_resync->setInterval(150);
+			connect(m_resync, &QTimer::timeout, this, [this]() {
+				const QSet<OMDisplay *> all = m_displays;
+				for (OMDisplay *d : all)
+					if (m_displays.contains(d))
+						d->syncNativeGeometry(true);
+			});
+		}
+		m_resync->start();
+	}
 	void applySettings()
 	{
 		const auto &st = OpenMixSettings::get();
@@ -299,6 +316,7 @@ private:
 	}
 
 	QSet<OMDisplay *> m_displays;
+	QTimer *m_resync = nullptr;
 	QTimer m_timer;
 };
 
@@ -611,6 +629,7 @@ bool OMDisplay::eventFilter(QObject *watched, QEvent *e)
 	case QEvent::Resize:
 	case QEvent::Show:
 		syncNativeGeometry();
+		DisplayGovernor::instance()->scheduleResync();
 		break;
 	case QEvent::ParentChange:
 		/* rebuild the list once the reparenting is done */
@@ -622,7 +641,7 @@ bool OMDisplay::eventFilter(QObject *watched, QEvent *e)
 	return QWidget::eventFilter(watched, e);
 }
 
-void OMDisplay::syncNativeGeometry()
+void OMDisplay::syncNativeGeometry(bool force)
 {
 	QWindow *win = windowHandle();
 	QWidget *np = nativeParentWidget();
@@ -661,15 +680,26 @@ void OMDisplay::syncNativeGeometry()
 			win->setGeometry(want);
 		return;
 	}
-	if (vis.isEmpty()) /* scrolled out of sight: park it outside its native parent */
+	const bool parked = vis.isEmpty();
+	if (parked) /* scrolled out of sight: park it outside its native parent */
 		want.moveTo(-want.width() - 1000, -want.height() - 1000);
 	if (win->geometry() != want)
 		win->setGeometry(want);
+#ifdef __APPLE__
+	else if (force && !parked && isVisible() && !win->isExposed()) {
+		/* in sight but macOS hasn't shown it again: nudge it so the view is placed anew */
+		win->setGeometry(want.translated(1, 0));
+		win->setGeometry(want);
+	}
+#endif
 #ifndef _WIN32
 	/* partly scrolled out: cut it to what can be seen (on Windows a mask fights the swap chain) */
 	if (vis.isEmpty() || vis == rect())
 		vis = QRect();
-	if (vis != m_clip) {
+	/* the forced pass compares with the mask the widget really has: a stale one hides the
+	 * picture and swallows its clicks */
+	const bool stale = force && (vis.isNull() ? !mask().isEmpty() : mask() != QRegion(vis));
+	if (vis != m_clip || stale) {
 		m_clip = vis;
 		if (vis.isNull())
 			clearMask();
@@ -677,6 +707,8 @@ void OMDisplay::syncNativeGeometry()
 			setMask(QRegion(vis));
 	}
 #endif
+	if (force && !parked && isVisible() && !m_display.load())
+		createDisplay();
 }
 
 void OMDisplay::mousePressEvent(QMouseEvent *e)

@@ -58,7 +58,8 @@ private:
 	/* Qt moves a native view only when the widget itself moves, not when a parent does (a
 	 * scroll area scrolling, a splitter or the window settling): follow every ancestor */
 	void watchAncestors();
-	void syncNativeGeometry();
+	/* force: also re-apply what was last set (a pass once scrolling or resizing settles) */
+	void syncNativeGeometry(bool force = false);
 	QList<QPointer<QWidget>> m_watched;
 	QRect m_clip; /* the part of the display its ancestors let be seen */
 	void destroyDisplay();
