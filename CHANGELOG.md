@@ -3,6 +3,21 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.38.1
+
+### Fixed
+- **vMix GT titles from a real vMix machine didn't open.** vMix writes a title's layout as UTF-8 text while its header says UTF-16, and Tallyfox trusted the header, so every `.gtzip` in such a preset or bundle failed and came over as an empty input. Their triggers then had nothing to work on. Titles now open, with their text, boxes and pictures.
+- **Triggers switched off in vMix came over switched on.** They now come over switched off and named "(off)" in the Triggers window, so a show runs the same as it did in vMix.
+- **A title's picture went blank** when the preset pointed its field at the title's own picture rather than a file. The picture inside the title is kept.
+- **vMix countdowns in titles came over as plain text**, so `StartCountdown` triggers did nothing. A text field with a vMix countdown now becomes a Title Studio countdown with the same length and format, counting up when vMix counted up (a race clock).
+- A plain white border on GT text came over as a 2 px outline. Text only gets an outline when the title gives it a stroke width.
+- **Export to vMix: triggers.** Triggers are written with every field vMix itself writes, use vMix's event names (Overlay In / Out included), and a trigger with no input is written on every input. A trigger with conditions is written switched off, with a note, since vMix's triggers can't check them. A Tallyfox trigger that was switched off stays off in vMix.
+
+### Added
+- **Countdowns can count up.** Title Studio's countdown has a **Count up** box: it counts from 0:00 up to its length, like a race clock, instead of down to zero. "HH:mm:ss" formats from vMix now work as well as "hh:mm:ss".
+- **GT title crops and shadows.** A picture's crop, with its soft edges, and the drop shadow behind pictures and text come over from vMix titles. The shadow behind a plain box isn't drawn (Title Studio boxes have none); the report says so.
+- **Export to vMix: title countdowns, shadows and calls.** Title countdowns are written as vMix countdowns, text outlines and shadows are written, and calls are written as vMix Call inputs (vMix gives them a new link to send the guest). Phone cameras are still written as empty colour inputs.
+
 ## 0.38.0
 
 ### Added

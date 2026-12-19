@@ -1370,7 +1370,7 @@ QString TitleStudio::liveText(int index, QColor *color) const
 			*color = e.color;
 		/* the running countdown, as on air */
 		const QString t = TitleSource::textNow(source(), index);
-		return t.isEmpty() ? TitleRender::formatCountdown((qint64)e.countdownSec * 1000, e.text) : t;
+		return t.isEmpty() ? TitleRender::textNow(e, (qint64)e.countdownSec * 1000) : t;
 	}
 	return TitleRender::textNow(e, (qint64)e.countdownSec * 1000, color);
 }
@@ -2149,6 +2149,7 @@ QWidget *TitleStudio::buildInspector()
 		auto [w, h] = rowW(cBody);
 		m_cdLength = new QTimeEdit(w);
 		m_cdLength->setDisplayFormat("HH:mm:ss");
+		m_cdLength->setToolTip("Counting down, it starts here. Counting up, it stops here.");
 		auto *st = new QPushButton("Start", w);
 		auto *pa = new QPushButton("Pause", w);
 		auto *re = new QPushButton("Reset", w);
@@ -2156,6 +2157,15 @@ QWidget *TitleStudio::buildInspector()
 		h->addWidget(st);
 		h->addWidget(pa);
 		h->addWidget(re);
+		m_cdUp = new QCheckBox("Count up", w);
+		m_cdUp->setToolTip("Count up from 0:00 to the length, like a race clock, instead of down to zero");
+		h->addWidget(m_cdUp);
+		connect(m_cdUp, &QCheckBox::toggled, this, [this](bool on) {
+			edit([on](TitleElement &e) {
+				if (e.type == TitleElement::Type::Countdown)
+					e.countUp = on;
+			});
+		});
 		connect(m_cdLength, &QTimeEdit::timeChanged, this, [this](const QTime &t) {
 			const int s = QTime(0, 0).secsTo(t);
 			edit([s](TitleElement &e) {
@@ -2170,7 +2180,7 @@ QWidget *TitleStudio::buildInspector()
 		connect(re, &QPushButton::clicked, this,
 			[this]() { TitleSource::countdown(source(), primary(), TitleSource::Countdown::Stop); });
 		m_cdRow = w;
-		cf->addRow("Counts down from", w);
+		cf->addRow("Length", w);
 	}
 	{
 		auto [w, h] = rowW(cBody);
@@ -2711,6 +2721,7 @@ void TitleStudio::loadInspector()
 	}
 	m_format->setEditText(e.text);
 	m_cdLength->setTime(QTime(0, 0).addSecs(e.countdownSec));
+	m_cdUp->setChecked(e.countUp);
 	m_prodItem->setCurrentIndex(std::max(0, m_prodItem->findData(e.item)));
 	m_phaseColors->setChecked(e.phaseColors);
 	m_image->setText(e.image);

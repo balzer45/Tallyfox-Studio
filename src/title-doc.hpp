@@ -44,6 +44,7 @@ struct TitleElement {
 
 	/* countdown: length in seconds, and what it shows (mm:ss, hh:mm:ss) */
 	int countdownSec = 60;
+	bool countUp = false; /* counts up from 0 to its length (a race clock), then stays there */
 
 	/* production clock: what it shows (time, show, target, targetName, segment, segmentName;
 	 * see ProductionClock::itemIds) and whether it turns amber / red near and past zero */

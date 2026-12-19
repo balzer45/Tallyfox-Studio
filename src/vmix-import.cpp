@@ -28,6 +28,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QImage>
+#include <QPainter>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMap>
@@ -125,6 +127,18 @@ bool parseReader(QXmlStreamReader &x, Node &root, QString *err)
 
 bool parseBytes(const QByteArray &data, Node &root, QString *err = nullptr)
 {
+	/* vMix and GT Designer write UTF-8 files whose declaration says "utf-16"; a reader that
+	 * believes the declaration fails on them. One-byte text that claims utf-16 is UTF-8 */
+	const QByteArray head = data.left(120).toLower();
+	const qsizetype skip = data.startsWith("\xEF\xBB\xBF") ? 3 : 0;
+	if (data.mid(skip).startsWith("<?xml") && head.contains("utf-16")) {
+		QString text = QString::fromUtf8(data.mid(skip));
+		const qsizetype end = text.indexOf(QLatin1String("?>"));
+		if (end > 0)
+			text = text.mid(end + 2);
+		QXmlStreamReader x(text);
+		return parseReader(x, root, err);
+	}
 	QXmlStreamReader x(data);
 	return parseReader(x, root, err);
 }
@@ -218,6 +232,10 @@ Action readAction(const Node &n)
 			if (!k.isEmpty() && k != kNoKey)
 				a.inputKey = k;
 			a.inputNumber = in->childText("Number").toInt();
+			/* "by number": the input in that place, whatever its key */
+			if (n.childText("GetInputByNumber").compare("true", Qt::CaseInsensitive) == 0 &&
+			    a.inputNumber > 0)
+				a.inputKey.clear();
 		}
 	}
 	a.delayMs = (int)num(n.childText("Delay"), 0);
@@ -225,14 +243,21 @@ Action readAction(const Node &n)
 }
 
 struct VTrigger {
-	QString event; /* vMix: OnTransitionIn, OnOverlay1In ... */
+	QString event; /* vMix: OnTransitionIn, OnOverlayIn ... */
 	Action act;
+	bool disabled = false;
 };
 
 struct Field {
 	QString name; /* "Headline.Text", "Logo.Source" */
 	QString value;
 	bool hidden = false;
+};
+
+/* a GT text field's timer settings (CountdownXML, one per text field in order) */
+struct VCountdown {
+	QString start, duration, format;
+	bool reverse = false; /* counts up */
 };
 
 struct VInput {
@@ -243,6 +268,7 @@ struct VInput {
 	QString layers[kMaxLayers];
 	QVector<VTrigger> triggers;
 	QVector<Field> fields;
+	QVector<VCountdown> countdowns;
 	QVector<QPair<QString, QString>> bindings; /* field -> "table|column" */
 	QStringList listFiles;
 
@@ -411,6 +437,7 @@ void readInput(const Node &n, VInput &in)
 			if (vt.event.isEmpty())
 				vt.event = t.attr("Trigger");
 			vt.act = readAction(t);
+			vt.disabled = t.childText("Disabled").compare("true", Qt::CaseInsensitive) == 0;
 			if (!vt.event.isEmpty() && !vt.act.function.isEmpty())
 				in.triggers.push_back(vt);
 		}
@@ -426,6 +453,17 @@ void readInput(const Node &n, VInput &in)
 				f.hidden = o->attr("Visible").compare("False", Qt::CaseInsensitive) == 0;
 			if (!f.name.isEmpty())
 				in.fields.push_back(f);
+		}
+	}
+	Node cds;
+	if (parseText(n.attr("CountdownXML"), cds)) {
+		for (const Node &c : cds.kids) {
+			VCountdown cd;
+			cd.start = c.childText("StartString");
+			cd.duration = c.childText("DurationString");
+			cd.format = c.childText("Format");
+			cd.reverse = truthy(c.childText("Reverse"));
+			in.countdowns.push_back(cd);
 		}
 	}
 	Node ds;
@@ -1206,13 +1244,218 @@ Brush readBrush(const Node &el, const QString &prop)
 	return b;
 }
 
+struct GtShadow {
+	bool on = false;
+	QPointF offset{5, 5};
+	double blur = 3;
+	QColor colour{0, 0, 0, 128};
+};
+
+/* GT's crop of an element: the part of its box that shows (fractions of the box), with a soft
+ * edge in pixels of the box outside each cut. Absent: nothing cut, 8 px edges */
+struct GtCrop {
+	QRectF range{0, 0, 1, 1}; /* left, top, right, bottom as a rect */
+	QMarginsF feather{8, 8, 8, 8};
+	bool cuts() const
+	{
+		return range.left() > 1e-4 || range.top() > 1e-4 || range.right() < 1 - 1e-4 ||
+		       range.bottom() < 1 - 1e-4;
+	}
+};
+
+/* how a picture element was cropped and shadowed, to do the same to a picture put in its place */
+struct GtBake {
+	GtCrop crop;
+	GtShadow shadow;
+	bool stretch = false;
+	QRectF rect; /* the element's box before the shadow's margin */
+};
+
 struct GtContext {
 	ZipReader *zip = nullptr;
 	QHash<QString, QString> resources; /* lower-case logical path -> entry in the zip */
 	QString imagesDir;
 	TitleDoc *doc = nullptr;
 	std::vector<QStringList> groups; /* per element: the layers it is in (for animations) */
+	int lostShadows = 0;             /* drop shadows behind plain boxes (Tallyfox boxes have none) */
+	QHash<QString, GtBake> *bakes = nullptr;
 };
+
+/* GT's drop shadow on an element: <Image.Effects><Effect Type="Shadow" Offset="5,5" .../> */
+GtShadow gtShadow(const Node &c)
+{
+	GtShadow sh;
+	for (const Node &k : c.kids) {
+		if (!k.name.endsWith(QLatin1String(".Effects"), Qt::CaseInsensitive))
+			continue;
+		for (const Node &ef : k.kids) {
+			if (ef.attr("Type").compare("Shadow", Qt::CaseInsensitive) != 0 &&
+			    ef.attr("Type").compare("DropShadow", Qt::CaseInsensitive) != 0)
+				continue;
+			sh.on = true;
+			const QStringList o = ef.attr("Offset").split(',');
+			if (o.size() >= 2)
+				sh.offset = QPointF(num(o[0], 5), num(o[1], 5));
+			sh.blur = std::clamp(num(ef.attr("BlurAmount"), 3), 0.0, 50.0);
+			const QColor col(ef.attr("Color"));
+			if (col.isValid())
+				sh.colour = col;
+		}
+	}
+	return sh;
+}
+
+GtCrop gtCrop(const Node &c)
+{
+	GtCrop cr;
+	const Node *n = nullptr;
+	for (const Node &k : c.kids)
+		if (k.name.endsWith(QLatin1String(".Crop"), Qt::CaseInsensitive))
+			n = k.child("Crop");
+	if (!n)
+		return cr;
+	const QStringList r = n->attr("Range").split(',');
+	if (r.size() == 4) {
+		const double x0 = std::clamp(num(r[0], 0), 0.0, 1.0), y0 = std::clamp(num(r[1], 0), 0.0, 1.0);
+		const double x1 = std::clamp(num(r[2], 1), 0.0, 1.0), y1 = std::clamp(num(r[3], 1), 0.0, 1.0);
+		if (x1 > x0 && y1 > y0)
+			cr.range = QRectF(QPointF(x0, y0), QPointF(x1, y1));
+	}
+	const QStringList f = n->attr("Feather").split(',');
+	if (f.size() == 4)
+		cr.feather = QMarginsF(std::clamp(num(f[0], 8), 0.0, 100.0), std::clamp(num(f[1], 8), 0.0, 100.0),
+				       std::clamp(num(f[2], 8), 0.0, 100.0), std::clamp(num(f[3], 8), 0.0, 100.0));
+	return cr;
+}
+
+/* how much of a pixel shows along one axis: solid inside the cut, a linear ramp of `fa` (and
+ * `fb`) beyond the near (and far) cut, as GT draws it */
+double gtRamp(double u, double cutA, double cutB, double fa, double fb)
+{
+	double v = 1;
+	if (cutA > 1e-4) {
+		if (u < cutA - fa)
+			return 0;
+		if (u < cutA && fa > 0)
+			v *= (u - (cutA - fa)) / fa;
+		else if (u < cutA)
+			return 0;
+	}
+	if (cutB < 1 - 1e-4) {
+		if (u > cutB + fb)
+			return 0;
+		if (u > cutB && fb > 0)
+			v *= 1 - (u - cutB) / fb;
+		else if (u > cutB)
+			return 0;
+	}
+	return v;
+}
+
+/* GT crops and shadows pictures itself; Tallyfox titles show a picture as it is. So the picture is
+ * drawn once, here, the way GT shows it in its box (fitted and centred), with the crop and the
+ * shadow, and the element's box grows by the shadow's margin so everything keeps its place */
+QString bakePicture(const QString &path, const GtCrop &crop, const GtShadow &sh, bool stretch, QRectF &rect)
+{
+	if (rect.width() < 1 || rect.height() < 1)
+		return path;
+	QImage src(path);
+	if (src.isNull())
+		return path;
+	const double W = rect.width(), H = rect.height();
+	const double fit = std::min(W / src.width(), H / src.height());
+	/* a stretched picture that already has its box's shape looks the same fitted */
+	if (stretch && std::abs(W / H - (double)src.width() / src.height()) < 0.01 * W / H)
+		stretch = false;
+	if (!crop.cuts() && !sh.on && !stretch)
+		return path;
+	/* work at the picture's own resolution, so nothing gets softer */
+	const double k = std::clamp(1.0 / fit, 1.0, 4.0);
+	const int cw = std::max(1, (int)std::lround(W * k)), ch = std::max(1, (int)std::lround(H * k));
+	QImage img(cw, ch, QImage::Format_ARGB32_Premultiplied);
+	img.fill(Qt::transparent);
+	{
+		QPainter p(&img);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		if (stretch) {
+			p.drawImage(QRectF(0, 0, cw, ch), src);
+		} else {
+			const QSizeF sz(src.width() * fit * k, src.height() * fit * k);
+			p.drawImage(QRectF(QPointF((cw - sz.width()) / 2, (ch - sz.height()) / 2), sz), src);
+		}
+	}
+	if (crop.cuts()) {
+		const QRectF &r = crop.range;
+		const double fl = crop.feather.left() / W, fr = std::min(crop.feather.right() / W, r.right());
+		const double ft = crop.feather.top() / H, fb = std::min(crop.feather.bottom() / H, r.bottom());
+		std::vector<double> vx((size_t)cw), vy((size_t)ch);
+		for (int x = 0; x < cw; x++)
+			vx[(size_t)x] = gtRamp((x + 0.5) / cw, r.left(), r.right(), fl, fr);
+		for (int y = 0; y < ch; y++)
+			vy[(size_t)y] = gtRamp((y + 0.5) / ch, r.top(), r.bottom(), ft, fb);
+		for (int y = 0; y < ch; y++) {
+			auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+			for (int x = 0; x < cw; x++) {
+				const double v = vx[(size_t)x] * vy[(size_t)y];
+				if (v >= 1)
+					continue;
+				const QRgb px = line[x];
+				line[x] = qRgba((int)(qRed(px) * v), (int)(qGreen(px) * v), (int)(qBlue(px) * v),
+						(int)(qAlpha(px) * v));
+			}
+		}
+	}
+	if (sh.on) {
+		const double ox = sh.offset.x() * k, oy = sh.offset.y() * k, blur = sh.blur * k;
+		const int m = (int)std::ceil(std::max(std::abs(ox), std::abs(oy)) + blur * 2 + 1);
+		QImage out(cw + 2 * m, ch + 2 * m, QImage::Format_ARGB32_Premultiplied);
+		out.fill(Qt::transparent);
+		QImage shadow(out.size(), QImage::Format_ARGB32_Premultiplied);
+		shadow.fill(Qt::transparent);
+		{
+			QPainter p(&shadow);
+			p.drawImage(QPointF(m + ox, m + oy), img);
+			p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+			p.fillRect(shadow.rect(), sh.colour);
+		}
+		if (blur >= 0.5) {
+			/* a soft edge: down and up again, smoothly */
+			const double d = std::max(1.0, blur);
+			const QSize small(std::max(1, (int)(shadow.width() / d)),
+					  std::max(1, (int)(shadow.height() / d)));
+			shadow = shadow.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+					 .scaled(out.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+		}
+		{
+			QPainter p(&out);
+			p.drawImage(0, 0, shadow);
+			p.drawImage(m, m, img);
+		}
+		img = out;
+		rect.adjust(-m / k, -m / k, m / k, m / k);
+	}
+	const QFileInfo fi(path);
+	const QString key = QStringLiteral("%1,%2,%3,%4|%5,%6,%7,%8|%9") +
+			    (stretch ? QStringLiteral("|s") : QString())
+				    .arg(crop.range.left())
+				    .arg(crop.range.top())
+				    .arg(crop.range.right())
+				    .arg(crop.range.bottom())
+				    .arg(crop.feather.left())
+				    .arg(crop.feather.top())
+				    .arg(crop.feather.right())
+				    .arg(crop.feather.bottom())
+				    .arg(QStringLiteral("%1,%2,%3,%4,%5x%6")
+						 .arg(sh.on)
+						 .arg(sh.offset.x())
+						 .arg(sh.blur)
+						 .arg(sh.colour.name(QColor::HexArgb))
+						 .arg(W)
+						 .arg(H));
+	const QString dest = fi.dir().filePath(
+		QStringLiteral("%1 (%2).png").arg(fi.completeBaseName(), QString::number(qHash(key), 16)));
+	return img.save(dest, "PNG") ? dest : path;
+}
 
 /* a picture inside the title: unpacked once, beside the project */
 QString gtImage(GtContext &g, const QString &source)
@@ -1332,19 +1575,37 @@ void gtWalk(GtContext &g, const Node &comp, const Place &at)
 										  : 1;
 			e.shrink = c.attr("AutoSize").compare("Shrink", Qt::CaseInsensitive) == 0;
 			e.color = fill.colour.isValid() ? fill.colour : QColor(Qt::white);
+			/* GT gives every text a stroke brush; it's drawn only with a thickness */
 			const Brush stroke = readBrush(c, "Stroke");
-			if (stroke.colour.isValid() && stroke.colour.alpha() > 0) {
+			const double thick = num(c.attr("StrokeThickness"), 0);
+			if (stroke.colour.isValid() && stroke.colour.alpha() > 0 && thick > 0) {
 				e.outline = stroke.colour;
-				e.outlineWidth = 2;
+				e.outlineWidth = std::clamp((int)std::lround(thick), 1, 20);
 			}
 			if (t == QLatin1String("ticker"))
 				e.scrollSpeed = 120;
+			e.shadow = gtShadow(c).on;
 		} else if (e.type == TitleElement::Type::Image) {
 			e.image = gtImage(g, image);
+			const GtCrop crop = gtCrop(c);
+			const GtShadow sh = gtShadow(c);
+			/* GT fits a picture in its box unless told otherwise; a box filled with a picture
+			 * is stretched */
+			const QString mode = c.attr("SizeMode");
+			const bool stretch = t != QLatin1String("image") ||
+					     (!mode.isEmpty() && mode.compare("Centered", Qt::CaseInsensitive) != 0 &&
+					      mode.compare("Normal", Qt::CaseInsensitive) != 0 &&
+					      mode.compare("TopRight", Qt::CaseInsensitive) != 0);
+			if (g.bakes && !c.attr("Name").isEmpty())
+				g.bakes->insert(c.attr("Name").toLower(), GtBake{crop, sh, stretch, e.rect});
+			if (!e.image.isEmpty())
+				e.image = bakePicture(e.image, crop, sh, stretch, e.rect);
 		} else {
 			e.fill = fill.colour.isValid() ? fill.colour : QColor(0, 0, 0, 0);
 			if (t == QLatin1String("ellipse"))
 				e.radius = (int)std::lround(std::min(e.rect.width(), e.rect.height()) / 2);
+			if (e.visible && gtShadow(c).on)
+				g.lostShadows++;
 		}
 		if (e.name.isEmpty())
 			e.name = QStringLiteral("%1%2").arg(c.name).arg(g.doc->elements.size() + 1);
@@ -1427,7 +1688,8 @@ void gtAnimations(const Node &root, GtContext &g)
 			doc.elements[i].animOut = doc.elements[i].animIn;
 }
 
-bool readGt(const QString &path, const QString &imagesDir, TitleDoc &doc)
+bool readGt(const QString &path, const QString &imagesDir, TitleDoc &doc, int *lostShadows = nullptr,
+	    QHash<QString, GtBake> *bakes = nullptr)
 {
 	ZipReader zip;
 	if (!zip.open(path))
@@ -1452,6 +1714,7 @@ bool readGt(const QString &path, const QString &imagesDir, TitleDoc &doc)
 	g.zip = &zip;
 	g.imagesDir = imagesDir;
 	g.doc = &doc;
+	g.bakes = bakes;
 	Node r;
 	if (res && parseBytes(zip.readAny(*res), r))
 		for (const Node &rs : r.kids)
@@ -1459,6 +1722,8 @@ bool readGt(const QString &path, const QString &imagesDir, TitleDoc &doc)
 				g.resources.insert(norm(rs.attr("filename")), src->attr("guid"));
 	gtWalk(g, root, Place());
 	gtAnimations(root, g);
+	if (lostShadows)
+		*lostShadows = g.lostShadows;
 	return !doc.elements.empty();
 }
 
@@ -1631,6 +1896,7 @@ private:
 	QString camera(int i);
 	QString audioInput(int i);
 	QString title(int i);
+	void timers(int i, TitleDoc &doc);
 	void applyCommon(int i, const QString &key);
 	QString mapKey(const QString &vkey, int number) const
 	{
@@ -1752,6 +2018,69 @@ QString Builder::audioInput(int i)
 	return key;
 }
 
+/* "01:30:00", "1.02:00:00" (days first), "90" -> seconds; -1 if it isn't a time */
+int timeSecs(const QString &s)
+{
+	QString t = s.trimmed();
+	if (t.isEmpty())
+		return -1;
+	int days = 0;
+	const qsizetype dot = t.indexOf('.');
+	if (dot > 0 && t.indexOf(':') > dot) {
+		days = t.left(dot).toInt();
+		t = t.mid(dot + 1);
+	}
+	int secs = 0;
+	for (const QString &part : t.split(':')) {
+		bool ok = false;
+		const double v = part.toDouble(&ok);
+		if (!ok)
+			return -1;
+		secs = secs * 60 + (int)v;
+	}
+	return days * 86400 + secs;
+}
+
+/* vMix makes a GT text field a timer with its countdown settings (StartCountdown runs it):
+ * such a field becomes a Title Studio countdown, counting up when vMix's does */
+void Builder::timers(int i, TitleDoc &doc)
+{
+	const VInput &in = m_p.inputs[i];
+	if (in.countdowns.isEmpty())
+		return;
+	/* the settings follow the title's text fields in order */
+	QStringList textFields;
+	for (const Field &f : in.fields)
+		if (f.name.endsWith(QLatin1String(".Text"), Qt::CaseInsensitive))
+			textFields << f.name.left(f.name.size() - 5);
+	if (textFields.isEmpty())
+		for (const TitleElement &e : doc.elements)
+			if (e.type == TitleElement::Type::Text)
+				textFields << e.name;
+	static const QRegularExpression timeLike("^[\\s\\d:.\\-]*$");
+	for (int k = 0; k < in.countdowns.size() && k < textFields.size(); k++) {
+		const VCountdown &cd = in.countdowns[k];
+		const int len = timeSecs(cd.duration);
+		if (len <= 0 && !cd.reverse)
+			continue; /* never set up as a timer */
+		for (TitleElement &e : doc.elements) {
+			if (e.type != TitleElement::Type::Text ||
+			    e.name.compare(textFields[k], Qt::CaseInsensitive) != 0)
+				continue;
+			if (!timeLike.match(e.text).hasMatch())
+				continue; /* it shows words: a timer setting it never uses */
+			e.type = TitleElement::Type::Countdown;
+			e.countdownSec = std::clamp(len, 0, 24 * 3600 - 1);
+			e.countUp = cd.reverse;
+			e.text = cd.format.isEmpty() ? QStringLiteral("mm:ss") : cd.format;
+			const int start = timeSecs(cd.start);
+			if (start > 0)
+				look(i, QStringLiteral("its timer %1 starts at %2 in vMix; here it starts at 0.")
+						.arg(e.name, cd.start));
+		}
+	}
+}
+
 QString Builder::title(int i)
 {
 	const VInput &in = m_p.inputs[i];
@@ -1761,10 +2090,17 @@ QString Builder::title(int i)
 	bool found = false;
 	const QString file = in.text.isEmpty() ? QString() : m_files.file(in.text, found);
 	bool drawn = false;
+	QHash<QString, GtBake> bakes;
 	if (found && file.endsWith(QLatin1String(".gtzip"), Qt::CaseInsensitive)) {
 		const QString images = writableFolderNear(m_p.mediaDir.isEmpty() ? m_p.dir : m_p.mediaDir,
 							  QFileInfo(file).completeBaseName() + " images");
-		drawn = readGt(file, images, doc);
+		int lostShadows = 0;
+		drawn = readGt(file, images, doc, &lostShadows, &bakes);
+		if (drawn && lostShadows)
+			look(i, QStringLiteral(
+					"the shadow behind %1 plain box%2 isn't drawn (Title Studio boxes have none).")
+					.arg(lostShadows)
+					.arg(lostShadows == 1 ? QString() : QStringLiteral("es")));
 	}
 	if (!drawn) {
 		doc = TitleDoc();
@@ -1790,12 +2126,23 @@ QString Builder::title(int i)
 			if (e.name.compare(el, Qt::CaseInsensitive) != 0)
 				continue;
 			if (e.type == TitleElement::Type::Image) {
+				/* a picture of its own replaces the title's; a value naming the title's own
+				 * picture ("<folder id>\\logo.png") or a file that isn't here keeps it */
 				bool ok = false;
-				const QString img = m_files.file(f.value, ok);
-				if (!f.value.isEmpty())
-					e.image = img;
-				if (!ok && !f.value.isEmpty() && !missing.contains(lastSegment(f.value)))
+				const QString img = f.value.isEmpty() ? QString() : m_files.file(f.value, ok);
+				if (ok) {
+					const auto b = bakes.constFind(e.name.toLower());
+					if (b != bakes.constEnd()) {
+						QRectF r = b->rect;
+						e.image = bakePicture(img, b->crop, b->shadow, b->stretch, r);
+						e.rect = r;
+					} else {
+						e.image = img;
+					}
+				} else if (!f.value.isEmpty() && e.image.isEmpty() &&
+					   !missing.contains(lastSegment(f.value))) {
 					missing << lastSegment(f.value);
+				}
 			} else if (e.isTextual()) {
 				e.text = f.value;
 			}
@@ -1806,6 +2153,7 @@ QString Builder::title(int i)
 	if (!missing.isEmpty())
 		look(i,
 		     QStringLiteral("picture%1 not found: %2.").arg(missing.size() == 1 ? "" : "s", missing.join(", ")));
+	timers(i, doc);
 	OBSDataAutoRelease s = obs_data_create();
 	obs_data_set_string(s, "doc", doc.toJson().toUtf8().constData());
 	report.titles++;
@@ -2075,19 +2423,24 @@ void Builder::triggers()
 		const VInput &in = m_p.inputs[i];
 		if (in.triggers.isEmpty() || m_keyOf[i].isEmpty())
 			continue;
-		/* one Tallyfox trigger per vMix event, its actions as steps in time order */
-		QMap<QString, QVector<VTrigger>> byEvent;
+		/* one Tallyfox trigger per vMix event (and switched on or off), its actions as steps in
+		 * time order */
+		QMap<QPair<QString, bool>, QVector<VTrigger>> byEvent;
 		for (const VTrigger &t : in.triggers)
-			byEvent[t.event].push_back(t);
+			byEvent[{t.event, t.disabled}].push_back(t);
 		for (auto it = byEvent.begin(); it != byEvent.end(); ++it) {
 			Trigger t;
-			if (!triggerEvent(it.key(), t.event, t.param)) {
+			const QString vev = it.key().first;
+			if (!triggerEvent(vev, t.event, t.param)) {
 				look(i, QStringLiteral("its \"%1\" trigger has no Tallyfox counterpart.")
-						.arg(niceEvent(it.key())));
+						.arg(niceEvent(vev)));
 				continue;
 			}
 			t.input = m_keyOf[i];
-			t.name = QStringLiteral("%1: %2").arg(in.title, niceEvent(it.key()));
+			t.enabled = !it.key().second;
+			t.name = QStringLiteral("%1: %2%3")
+					 .arg(in.title, niceEvent(vev),
+					      t.enabled ? QString() : QStringLiteral(" (off)"));
 			QVector<VTrigger> list = it.value();
 			std::stable_sort(list.begin(), list.end(), [](const VTrigger &a, const VTrigger &b) {
 				return a.act.delayMs < b.act.delayMs;

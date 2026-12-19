@@ -206,6 +206,7 @@ private:
 	QComboBox *m_format = nullptr, *m_prodItem = nullptr;
 	QCheckBox *m_phaseColors = nullptr;
 	QTimeEdit *m_cdLength = nullptr;
+	QCheckBox *m_cdUp = nullptr;
 	QLineEdit *m_image = nullptr;
 	QFontComboBox *m_font = nullptr;
 	QSpinBox *m_size = nullptr;

@@ -28,6 +28,7 @@
 #include <QKeySequence>
 #include <QMessageBox>
 #include <QProgressDialog>
+#include <QRandomGenerator>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSet>
@@ -35,6 +36,7 @@
 #include <QStringConverter>
 #include <QTextBrowser>
 #include <QUrl>
+#include <QTime>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QXmlStreamWriter>
@@ -326,7 +328,8 @@ QString gtAnim(const QString &tf, QString &direction)
 struct GtResult {
 	QByteArray zip; /* the .gtzip */
 	QStringList notes;
-	QString fieldsXml; /* the input's XML attribute: current text of each field */
+	QString fieldsXml;    /* the input's XML attribute: current text of each field */
+	QString countdownXml; /* the input's CountdownXML: timer settings of each text field */
 };
 
 /* a Tallyfox title as a GT title package */
@@ -340,6 +343,7 @@ GtResult writeGt(const TitleDoc &doc, const QString &titleName)
 	QVector<Blob> blobs;
 	const QString folder = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	bool clocks = false, tickers = false, rounded = false;
+	QString countdowns;
 	int missingImages = 0;
 
 	QString body;
@@ -388,8 +392,24 @@ GtResult writeGt(const TitleDoc &doc, const QString &titleName)
 		names << unique;
 
 		if (e.isTextual()) {
-			if (e.isLive())
+			/* vMix's timers: a text field with countdown settings, run by StartCountdown */
+			QString cd = QStringLiteral("00:00:00"), fmt = QStringLiteral("HH:mm:ss");
+			bool up = false;
+			if (e.type == TitleElement::Type::Countdown) {
+				const int sec = std::clamp(e.countdownSec, 0, 24 * 3600 - 1);
+				cd = QTime(0, 0).addSecs(sec).toString(QStringLiteral("HH:mm:ss"));
+				fmt = e.text.isEmpty() ? QStringLiteral("mm:ss") : e.text;
+				fmt.replace(QLatin1String("hh"), QLatin1String("HH"));
+				up = e.countUp;
+			} else if (e.isLive()) {
 				clocks = true;
+			}
+			countdowns += QStringLiteral(
+					      "  <CountdownSettings>\r\n    <StartString>00:00:00</StartString>\r\n"
+					      "    <DurationString>%1</DurationString>\r\n    <Format>%2</Format>\r\n"
+					      "    <Reverse>%3</Reverse>\r\n    <ReverseDisplay>%3</ReverseDisplay>\r\n"
+					      "  </CountdownSettings>\r\n")
+					      .arg(cd, xmlEscape(fmt), lower(up));
 			if (e.scrollSpeed > 0)
 				tickers = true;
 			if (e.fill.alpha() > 0) {
@@ -402,7 +422,9 @@ GtResult writeGt(const TitleDoc &doc, const QString &titleName)
 				w.writeEndElement();
 				used.insert((unique + "BG").toLower());
 			}
-			const QString &text = e.text;
+			/* what it shows now: a countdown's or clock's text, not its format */
+			const QString text = e.isLive() ? TitleRender::textNow(e, (qint64)e.countdownSec * 1000)
+							: e.text;
 			w.writeStartElement("TextBlock");
 			w.writeAttribute("Name", unique);
 			box(e);
@@ -418,6 +440,18 @@ GtResult writeGt(const TitleDoc &doc, const QString &titleName)
 			w.writeAttribute("VerticalAlign", e.valign == 0 ? "Top" : e.valign == 2 ? "Bottom" : "Center");
 			if (e.shrink)
 				w.writeAttribute("AutoSize", "Shrink");
+			if (e.outlineWidth > 0)
+				w.writeAttribute("StrokeThickness", QString::number(e.outlineWidth));
+			if (e.shadow) {
+				w.writeStartElement("TextBlock.Effects");
+				w.writeEmptyElement("Effect");
+				w.writeAttribute("Type", "Shadow");
+				w.writeAttribute("BlurAmount", "3");
+				w.writeAttribute("Color", "#80000000");
+				w.writeAttribute("Offset", "5,5");
+				w.writeAttribute("Mode", "Shadow");
+				w.writeEndElement();
+			}
 			brush("TextBlock.Fill", e.color);
 			if (e.outlineWidth > 0)
 				brush("TextBlock.Stroke", e.outline);
@@ -534,10 +568,10 @@ GtResult writeGt(const TitleDoc &doc, const QString &titleName)
 	QFile::remove(tmp);
 
 	r.fieldsXml = fields.isEmpty() ? QString() : "<items>" + fields + "</items>";
+	if (!countdowns.isEmpty())
+		r.countdownXml = countdowns;
 	if (clocks)
-		r.notes << QStringLiteral(
-				   "Title %1: clocks and countdowns are plain text in vMix (GT Designer can make "
-				   "them timers again).")
+		r.notes << QStringLiteral("Title %1: clocks are plain text in vMix (countdowns stay timers).")
 				   .arg(titleName);
 	if (tickers)
 		r.notes << QStringLiteral("Title %1: scrolling text is still text in vMix.").arg(titleName);
@@ -675,16 +709,21 @@ void Writer::title(Input *in, Attrs &a, QString &text)
 	a.set("OriginalTitle", file + ".gtzip");
 	if (!gt.fieldsXml.isEmpty())
 		a.set("XML", gt.fieldsXml);
+	if (!gt.countdownXml.isEmpty())
+		a.set("CountdownXML", kDecl + "<ArrayOfCountdownSettings " + kXmlNs + ">\r\n" + gt.countdownXml +
+					      "</ArrayOfCountdownSettings>");
 	report.titles++;
 }
 
 void Writer::inputTriggers(Attrs &a, Input *in)
 {
-	/* Tallyfox triggers for this input on events vMix has as input triggers */
+	/* Tallyfox triggers on events vMix has as input triggers. Only event names seen in vMix's own
+	 * files are written: vMix refuses a name it doesn't know */
+	const int self = ENGINE->indexOf(in->key) + 1;
 	QString items;
 	for (int i = 0; i < TRIGGERS->count(); i++) {
 		Trigger *t = TRIGGERS->at(i);
-		if (!t || t->input != in->key || !t->enabled || !t->conditions.isEmpty())
+		if (!t || t->actions.isEmpty())
 			continue;
 		QString ev;
 		if (t->event == QLatin1String("TransitionIn"))
@@ -693,38 +732,102 @@ void Writer::inputTriggers(Attrs &a, Input *in)
 			ev = "OnTransitionOut";
 		else if (t->event == QLatin1String("MediaEnded"))
 			ev = "OnCompletion";
-		else if (t->event == QLatin1String("PreviewIn"))
-			ev = "OnPreviewIn";
-		else if ((t->event == QLatin1String("OverlayIn") || t->event == QLatin1String("OverlayOut")) &&
-			 t->param.toInt() >= 1 && t->param.toInt() <= 4)
-			ev = QStringLiteral("OnOverlay%1%2").arg(t->param.toInt()).arg(t->event.mid(7));
+		else if (t->event == QLatin1String("OverlayIn"))
+			ev = "OnOverlayIn";
+		else if (t->event == QLatin1String("OverlayOut"))
+			ev = "OnOverlayOut";
 		if (ev.isEmpty())
 			continue;
+		/* a trigger for any input is on every input in vMix, where triggers belong to one */
+		const bool anyInput = t->input.trimmed().isEmpty();
+		if (!anyInput) {
+			Input *ti = ENGINE->resolveInput(t->input);
+			if (!ti || ti != in)
+				continue;
+		}
+		/* vMix triggers have no conditions: written switched off, to be checked there */
+		const bool off = !t->enabled || !t->conditions.isEmpty();
+		if (!m_triggersDone.contains(t->id)) {
+			m_triggersDone.insert(t->id);
+			report.triggers++;
+			if (!t->conditions.isEmpty() && t->enabled) {
+				QStringList conds;
+				for (const TriggerCondition &c : t->conditions) {
+					QString label = c.type;
+					for (const ConditionType &ct : TriggerManager::conditionTypes())
+						if (ct.id == c.type)
+							label = ct.label.toLower();
+					conds << label;
+				}
+				report.look << QStringLiteral(
+						       "Trigger %1 is switched off in vMix, whose triggers can't check "
+						       "\"%2\". Turn it on there if it should always run.")
+						       .arg(t->name, conds.join("\", \""));
+			}
+			if (anyInput)
+				report.look
+					<< QStringLiteral("Trigger %1 is for any input: vMix triggers belong to one "
+							  "input, so it's on every input there.")
+						   .arg(t->name);
+			if ((ev == QLatin1String("OnOverlayIn") || ev == QLatin1String("OnOverlayOut")) &&
+			    !t->param.trimmed().isEmpty())
+				report.look
+					<< QStringLiteral("Trigger %1 runs for overlay channel %2 here; vMix runs it "
+							  "for any overlay channel.")
+						   .arg(t->name, t->param.trimmed());
+		}
 		int at = 0;
 		for (const TriggerAction &act : t->actions) {
 			at += act.delayMs;
 			int number = 0;
-			const QString key = act.input == QLatin1String("$trigger") ? in->key
-										   : vmixRef(act.input, &number);
-			if (act.input == QLatin1String("$trigger"))
-				number = ENGINE->indexOf(in->key) + 1;
+			QString key;
+			if (act.input == QLatin1String("$trigger")) {
+				key = in->key;
+				number = self;
+			} else {
+				key = vmixRef(act.input, &number);
+			}
 			items += "  <InputTrigger>\r\n";
-			items += "    <Trigger>" + ev + "</Trigger>\r\n";
+			items += "    <DisplayType>Default</DisplayType>\r\n";
+			items += "    <ID>" + QUuid::createUuid().toString(QUuid::WithoutBraces) + "</ID>\r\n";
+			items += "    <GetInputByNumber>false</GetInputByNumber>\r\n";
+			items += "    <Disabled>" + lower(off) + "</Disabled>\r\n";
+			items += "    <ControllerHidden>false</ControllerHidden>\r\n";
+			items += "    <TelestratorVisible>false</TelestratorVisible>\r\n";
+			items += "    <Mixes>\r\n";
+			for (int m = 0; m < 16; m++)
+				items += m == 0 ? "      <boolean>true</boolean>\r\n"
+						: "      <boolean>false</boolean>\r\n";
+			items += "    </Mixes>\r\n";
+			items += act.value.isEmpty() ? QStringLiteral("    <Value />\r\n")
+						     : "    <Value>" + xmlEscape(act.value) + "</Value>\r\n";
+			items += "    <SelectedIndex>-1</SelectedIndex>\r\n";
+			items += "    <ExpandedKey>None</ExpandedKey>\r\n";
+			items += "    <Key>None</Key>\r\n";
 			items += "    <Function>" + xmlEscape(act.function) + "</Function>\r\n";
+			items += "    <Duration>" +
+				 (act.duration.isEmpty() ? QStringLiteral("0") : xmlEscape(act.duration)) +
+				 "</Duration>\r\n";
 			items +=
 				QStringLiteral(
 					"    <Input>\r\n      <Key>%1</Key>\r\n      <Number>%2</Number>\r\n    </Input>\r\n")
 					.arg(key.isEmpty() ? kNoKey : key)
 					.arg(number);
-			items += "    <Value>" + xmlEscape(act.value) + "</Value>\r\n";
-			items += "    <Duration>" +
-				 (act.duration.isEmpty() ? QStringLiteral("0") : xmlEscape(act.duration)) +
-				 "</Duration>\r\n";
+			items += "    <Mix>0</Mix>\r\n";
+			items += "    <ReplayChannel>Current</ReplayChannel>\r\n";
+			items += "    <MIDIChannel>0</MIDIChannel>\r\n";
+			items += "    <MIDINote>0</MIDINote>\r\n";
+			items += "    <MIDIValue>0</MIDIValue>\r\n";
+			items += "    <MIDIValueEnabled>false</MIDIValueEnabled>\r\n";
+			items += "    <MIDIValueType>Default</MIDIValueType>\r\n";
+			items += "    <JSIndex>0</JSIndex>\r\n";
+			items += "    <JSButton>0</JSButton>\r\n";
+			items += "    <JSPressureEnabled>false</JSPressureEnabled>\r\n";
+			items += "    <TriggerTime>0</TriggerTime>\r\n";
 			items += "    <Delay>" + QString::number(at) + "</Delay>\r\n";
+			items += "    <Trigger>" + ev + "</Trigger>\r\n";
 			items += "  </InputTrigger>\r\n";
 		}
-		m_triggersDone.insert(t->id);
-		report.triggers++;
 	}
 	if (items.isEmpty())
 		a.set("Triggers", kDecl + "<ArrayOfInputTrigger " + kXmlNs + " />");
@@ -741,7 +844,7 @@ void Writer::input(QXmlStreamWriter &w, Input *in)
 	QString text;
 	QString why;                            /* why it's an empty input in vMix */
 	QVector<QPair<QString, QString>> extra; /* type attributes, after ShaderSource */
-	QString cameraName;
+	QString cameraName, callKey;
 	int mixNumber = 2;
 
 	if (id == QLatin1String("ffmpeg_source") && Playlists::isList(in)) {
@@ -801,9 +904,28 @@ void Writer::input(QXmlStreamWriter &w, Input *in)
 			 {"NDIPSF", "False"},
 			 {"NDIIncreaseBuffer", "False"},
 			 {"NDISeparateProcess", "False"}};
+	} else if (id == QLatin1String("browser_source") && Calls::isPhone(in)) {
+		why = QStringLiteral("phone cameras are a Tallyfox feature.");
 	} else if (id == QLatin1String("browser_source") && Calls::isCall(in)) {
-		why = Calls::isPhone(in) ? "phone cameras are a Tallyfox feature."
-					 : "make the call again with vMix Call.";
+		/* the fields a real vMix Call input carries; vMix makes its own link for the key */
+		type = 6000;
+		const QString guest = Calls::info(in).guestName;
+		callKey = QString::number(
+			QRandomGenerator::global()->bounded(Q_UINT64_C(1000000000), Q_UINT64_C(9999999999)));
+		extra = {{"VideoCallReturnVideoName", "Output 1"},
+			 {"VideoCallReturnAudioIndex", "0"},
+			 {"VideoCallKey", callKey},
+			 {"VideoCallBandwidthProfile", "High1080 1080p 4000 Kbps"},
+			 {"VideoCallServerMode", "True"},
+			 {"VideoCallName", guest.isEmpty() ? in->title : guest},
+			 {"VideoCallLL", "False"},
+			 {"VideoCallSTUN", "False"},
+			 {"VideoCallGuestBandwidth", "0"},
+			 {"VideoCallShowBlankFrame", "False"}};
+		text.clear();
+		report.look << QStringLiteral("%1: a vMix Call in vMix, with its own link: send the guest the new "
+					      "link from vMix.")
+				       .arg(in->title);
 	} else if (id == QLatin1String("browser_source")) {
 		type = 5000;
 		text = obs_data_get_bool(s, "is_local_file")
@@ -872,7 +994,7 @@ void Writer::input(QXmlStreamWriter &w, Input *in)
 				       .arg(in->title, why);
 	}
 	const bool audioType = type == 0 || type == 13 || type == 5 || type == 7 || type == 4000 || type == 5000 ||
-			       type == 14 || type == 3000;
+			       type == 14 || type == 3000 || type == 6000;
 
 	Attrs a;
 	auto set = [&a](const char *k, const QString &v) {
@@ -887,6 +1009,7 @@ void Writer::input(QXmlStreamWriter &w, Input *in)
 	set("OriginalTitle", type == 11000   ? QStringLiteral("Mix %1").arg(std::max(2, mixNumber))
 			     : type == 11200 ? QStringLiteral("Output")
 			     : type == 5     ? cameraName
+			     : type == 6000  ? QStringLiteral("Call ") + callKey
 			     : !text.isEmpty() && !text.contains("://") ? QFileInfo(text.section('\\', -1)).fileName()
 									: in->title);
 	set("ShortcutMappings", "");
@@ -1248,7 +1371,9 @@ void Writer::scripts(QXmlStreamWriter &w)
 	w.writeEndElement();
 	if (!skipped.isEmpty())
 		report.left
-			<< QStringLiteral("Triggers vMix has no place for (timers, conditions, Tallyfox events): %1.")
+			<< QStringLiteral(
+				   "Triggers vMix has no event for (timers, Preview, Tallyfox events, manual triggers "
+				   "with conditions): %1.")
 				   .arg(skipped.join(", "));
 }
 

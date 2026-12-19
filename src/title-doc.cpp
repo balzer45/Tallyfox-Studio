@@ -81,6 +81,8 @@ QString TitleDoc::toJson() const
 		o["padding"] = e.padding;
 		o["image"] = e.image;
 		o["countdown"] = e.countdownSec;
+		if (e.countUp)
+			o["countUp"] = true;
 		if (e.type == TitleElement::Type::Production) {
 			o["item"] = e.item;
 			o["phaseColors"] = e.phaseColors;
@@ -132,6 +134,7 @@ TitleDoc TitleDoc::fromJson(const QString &json)
 		e.padding = o["padding"].toInt(0);
 		e.image = o["image"].toString();
 		e.countdownSec = o["countdown"].toInt(60);
+		e.countUp = o["countUp"].toBool(false);
 		e.item = o["item"].toString(QStringLiteral("time"));
 		e.phaseColors = o["phaseColors"].toBool(true);
 		e.animIn = o["in"].toString(QStringLiteral("fade"));
@@ -511,7 +514,7 @@ QString TitleRender::formatCountdown(qint64 ms, const QString &fmt)
 	const qint64 secs = (ms + 999) / 1000; /* 0.4 s left still shows 0:01 */
 	const qint64 h = secs / 3600, m = (secs / 60) % 60, sec = secs % 60;
 	auto two = [](qint64 v) { return QString::number(v).rightJustified(2, '0'); };
-	if (fmt.contains("hh"))
+	if (fmt.contains(QLatin1String("hh"), Qt::CaseInsensitive))
 		return two(h) + ":" + two(m) + ":" + two(sec);
 	if (fmt.contains("mm"))
 		return two(secs / 60) + ":" + two(sec);
@@ -535,6 +538,11 @@ QString TitleRender::textNow(const TitleElement &e, qint64 countdownRemainMs, QC
 	case TitleElement::Type::Clock:
 		return QDateTime::currentDateTime().toString(e.text.isEmpty() ? QStringLiteral("hh:mm:ss") : e.text);
 	case TitleElement::Type::Countdown:
+		if (e.countUp) {
+			/* the time gone, in whole seconds (a race clock shows 0:00 for its first second) */
+			const qint64 gone = std::max<qint64>(0, (qint64)e.countdownSec * 1000 - std::max<qint64>(0, countdownRemainMs));
+			return formatCountdown(gone / 1000 * 1000, e.text);
+		}
 		return formatCountdown(countdownRemainMs, e.text);
 	default:
 		return e.text;
