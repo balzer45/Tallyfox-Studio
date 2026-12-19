@@ -835,6 +835,10 @@ void OpenMixEngine::detachInputRuntime(Input *in)
 		clearScene(in->scene);
 	}
 	in->mainItem = nullptr;
+	if (in->lookScene)
+		clearScene(in->lookScene);
+	in->lookItem = nullptr;
+	in->lookScene = nullptr;
 	for (auto &l : in->layers)
 		l.item = nullptr;
 }
@@ -981,6 +985,11 @@ bool OpenMixEngine::replaceInputSource(const QString &key, obs_source_t *source,
 	obs_source_set_name(source, in->title.toUtf8().constData());
 	in->mainItem = obs_scene_add(in->scene, source);
 	obs_sceneitem_set_order(in->mainItem, OBS_ORDER_MOVE_BOTTOM); /* layers stay on top */
+	if (in->lookScene) {
+		if (in->lookItem)
+			obs_sceneitem_remove(in->lookItem);
+		in->lookItem = obs_scene_add(in->lookScene, source);
+	}
 	applyMainTransform(in);
 	attachInputRuntime(in);
 
@@ -1104,27 +1113,33 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 
 void OpenMixEngine::applyMainTransform(Input *in)
 {
-	if (!in->mainItem)
+	placeMain(in, in->mainItem);
+	placeMain(in, in->lookItem);
+}
+
+void OpenMixEngine::placeMain(Input *in, obs_sceneitem_t *item)
+{
+	if (!item)
 		return;
 	uint32_t cx, cy;
 	canvasSize(cx, cy);
 	/* Titles/text keep their natural size and sit in the lower third
 	 * (like a GT title); everything else is scaled to fill the frame. */
 	bool isText = in->typeId().startsWith("text_");
-	obs_sceneitem_set_alignment(in->mainItem, OBS_ALIGN_CENTER);
-	obs_sceneitem_set_bounds_type(in->mainItem, isText ? OBS_BOUNDS_MAX_ONLY : OBS_BOUNDS_SCALE_INNER);
-	obs_sceneitem_set_bounds_alignment(in->mainItem, OBS_ALIGN_CENTER);
+	obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+	obs_sceneitem_set_bounds_type(item, isText ? OBS_BOUNDS_MAX_ONLY : OBS_BOUNDS_SCALE_INNER);
+	obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
 	vec2 bounds = {(float)(cx * in->zoom), (float)(cy * in->zoom)};
 	if (isText)
 		bounds = {(float)(cx * 0.9 * in->zoom), (float)(cy * 0.3 * in->zoom)};
-	obs_sceneitem_set_bounds(in->mainItem, &bounds);
+	obs_sceneitem_set_bounds(item, &bounds);
 	if (isText && in->zoom != 1.0) {
 		vec2 sc = {(float)in->zoom, (float)in->zoom};
-		obs_sceneitem_set_scale(in->mainItem, &sc);
+		obs_sceneitem_set_scale(item, &sc);
 	}
 	double baseY = isText ? cy * 0.82 : cy / 2.0;
 	vec2 pos = {(float)(cx / 2.0 + in->panX * cx / 2.0), (float)(baseY - in->panY * cy / 2.0)};
-	obs_sceneitem_set_pos(in->mainItem, &pos);
+	obs_sceneitem_set_pos(item, &pos);
 }
 
 void OpenMixEngine::applyLayer(Input *in, int layer)
@@ -1140,9 +1155,9 @@ void OpenMixEngine::applyLayer(Input *in, int layer)
 		return;
 	}
 
-	/* reference the layer input's *primary source* (not its composite)
-	 * so layers can never recurse */
-	l.item = obs_scene_add(in->scene, src->source);
+	/* the layer input's own source, or its look (never its composite, so layers can't recurse) */
+	obs_source_t *shown = layerSourceOf(src);
+	l.item = obs_scene_add(in->scene, shown);
 	if (!l.item) {
 		refreshLayerSends(in);
 		return;
@@ -1164,10 +1179,40 @@ void OpenMixEngine::applyLayer(Input *in, int layer)
 	vec2 b = {(float)(l.w * cx), (float)(l.h * cy)};
 	obs_sceneitem_set_pos(l.item, &p);
 	obs_sceneitem_set_bounds(l.item, &b);
-	obs_sceneitem_crop crop = {(int)l.cropL, (int)l.cropT, (int)l.cropR, (int)l.cropB};
-	obs_sceneitem_set_crop(l.item, &crop);
+	applyLayerCrop(l, shown, src);
 	obs_sceneitem_set_visible(l.item, l.enabled);
 	refreshLayerSends(in); /* the layer input's bus sends go with it */
+}
+
+obs_source_t *OpenMixEngine::layerSourceOf(Input *src)
+{
+	if (!src->hasOwnLook())
+		return src->source;
+	if (!src->lookScene) {
+		const QByteArray name = QStringLiteral("Tallyfox Look: %1").arg(src->title).toUtf8();
+		OBSSceneAutoRelease look = obs_scene_create_private(name.constData());
+		src->lookScene = look.Get();
+		src->lookItem = obs_scene_add(src->lookScene, src->source);
+		placeMain(src, src->lookItem);
+	}
+	return obs_scene_get_source(src->lookScene);
+}
+
+/* a layer's crop is kept in pixels of the input's own source; a look is canvas-sized */
+void OpenMixEngine::applyLayerCrop(const InputLayer &l, obs_source_t *shown, Input *src)
+{
+	double fx = 1, fy = 1;
+	if (src && shown && shown != src->source.Get()) {
+		uint32_t cx, cy;
+		canvasSize(cx, cy);
+		const uint32_t sw = obs_source_get_width(src->source), sh = obs_source_get_height(src->source);
+		if (sw && sh) {
+			fx = (double)cx / sw;
+			fy = (double)cy / sh;
+		}
+	}
+	obs_sceneitem_crop crop = {(int)(l.cropL * fx), (int)(l.cropT * fy), (int)(l.cropR * fx), (int)(l.cropB * fy)};
+	obs_sceneitem_set_crop(l.item, &crop);
 }
 
 void OpenMixEngine::setLayer(const QString &inputKey, int layer, const QString &layerInputKey)
@@ -1227,10 +1272,8 @@ void OpenMixEngine::setLayerCrop(const QString &inputKey, int layer, double cl, 
 	l.cropT = ct;
 	l.cropR = cr;
 	l.cropB = cb;
-	if (l.item) {
-		obs_sceneitem_crop crop = {(int)cl, (int)ct, (int)cr, (int)cb};
-		obs_sceneitem_set_crop(l.item, &crop);
-	}
+	if (l.item)
+		applyLayerCrop(l, obs_sceneitem_get_source(l.item), inputByKey(l.inputKey));
 	emit inputUpdated(inputKey);
 }
 
@@ -1239,10 +1282,23 @@ void OpenMixEngine::setInputZoomPan(const QString &inputKey, double zoom, double
 	Input *in = inputByKey(inputKey);
 	if (!in)
 		return;
+	const bool hadLook = in->hasOwnLook();
 	in->zoom = std::clamp(zoom, 0.0, 5.0);
 	in->panX = std::clamp(panX, -2.0, 2.0);
 	in->panY = std::clamp(panY, -2.0, 2.0);
 	applyMainTransform(in);
+	if (hadLook != in->hasOwnLook()) {
+		/* layers showing this input switch between its plain source and its look */
+		for (auto &other : m_inputs)
+			for (int l = 0; l < kMaxLayers; l++)
+				if (other.get() != in && other->layers[l].inputKey == inputKey)
+					applyLayer(other.get(), l);
+		if (!in->hasOwnLook() && in->lookScene) {
+			clearScene(in->lookScene);
+			in->lookItem = nullptr;
+			in->lookScene = nullptr;
+		}
+	}
 	emit inputUpdated(inputKey);
 }
 
@@ -2188,13 +2244,13 @@ void OpenMixEngine::mediaSetLoop(const QString &key, bool loop)
 	in->loop = loop;
 	OBSDataAutoRelease s = obs_source_get_settings(in->source);
 	QString t = in->typeId();
-	if (t == "ffmpeg_source")
-		obs_data_set_bool(s, "looping", loop && !Playlists::isList(in)); /* a List loops itself */
-	else if (t == "vlc_source")
-		obs_data_set_bool(s, "loop", loop);
-	else if (t.startsWith("slideshow"))
-		obs_data_set_bool(s, "loop", loop);
-	obs_source_update(in->source, s);
+	const char *name = t == "ffmpeg_source" ? "looping" : (t == "vlc_source" || t.startsWith("slideshow")) ? "loop" : nullptr;
+	const bool want = loop && !(t == "ffmpeg_source" && Playlists::isList(in)); /* a List loops itself */
+	/* an update restarts the media (and reports it as ended): only when it changes */
+	if (name && obs_data_get_bool(s, name) != want) {
+		obs_data_set_bool(s, name, want);
+		obs_source_update(in->source, s);
+	}
 	emit inputUpdated(key);
 }
 

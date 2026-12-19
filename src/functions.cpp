@@ -27,6 +27,9 @@
 #include "ui/monitor-window.hpp"
 #include "settings.hpp"
 #include "plugin-support.h"
+#include "projects.hpp"
+#include <QApplication>
+#include <QTimer>
 
 #include <obs-frontend-api.h>
 #include <QProcess>
@@ -225,7 +228,7 @@ FunctionRegistry::Place FunctionRegistry::placeOf(const FunctionInfo &f)
 		return {"Production clock", "Window & inputs"};
 
 	/* general */
-	if (n.startsWith("Trigger") || n == "FireTrigger")
+	if (n.startsWith("Trigger") || n == "FireTrigger" || n == "ScriptStart")
 		return {"Automation", n == "TriggerObsHotkey" ? "OBS, web & programs" : "Triggers"};
 	return {"Automation", "OBS, web & programs"};
 }
@@ -2902,6 +2905,14 @@ void FunctionRegistry::registerAll()
 				   ? FunctionResult::success()
 				   : FunctionResult::fail("Trigger not found or disabled");
 	    });
+	add("ScriptStart", G,
+	    "Run a trigger by name (vMix's ScriptStart: a vMix script that only calls functions and waits "
+	    "becomes a trigger of the same name when its preset is opened). Value = the trigger's name",
+	    false, "trigger name", [](const FunctionCall &c) {
+		    return TRIGGERS->fire(c.value)
+				   ? FunctionResult::success()
+				   : FunctionResult::fail("No trigger called '" + c.value + "' (or it is turned off)");
+	    });
 	auto trigEnable = [](int mode) {
 		return [mode](const FunctionCall &c) {
 			Trigger *t = TRIGGERS->resolve(c.value);
@@ -2947,6 +2958,24 @@ void FunctionRegistry::registerAll()
 			QString prog = parts.takeFirst();
 			return QProcess::startDetached(prog, parts) ? FunctionResult::success()
 								    : FunctionResult::fail("Could not start " + prog);
+		},
+		true);
+	add(
+		"OpenPreset", G,
+		"Open a project: a Tallyfox project or bundle, or a vMix preset (.vmix) or bundle (.vmixZip), as a new "
+		"project. Value = the file (disabled for remote callers by default)",
+		false, "file", [](const FunctionCall &c) {
+			const QString path = c.value.trimmed();
+			if (path.isEmpty() || !QFileInfo::exists(path))
+				return FunctionResult::fail("No file " + path);
+			/* after this call returns: opening asks questions and switches the project */
+			QTimer::singleShot(0, qApp, [path]() {
+				QWidget *w = QApplication::activeWindow();
+				if (!w)
+					w = static_cast<QWidget *>(obs_frontend_get_main_window());
+				Projects::openProject(w, path);
+			});
+			return FunctionResult::success();
 		},
 		true);
 	add("TriggerObsHotkey", G, "Press an OBS hotkey by its internal name (e.g. OBSBasic.StartStreaming)", false,

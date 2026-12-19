@@ -451,4 +451,25 @@ void checkSoon(int ms)
 		g_watcher->checkSoon(ms);
 }
 
+QVector<QPair<QString, QString>> connectedDevices(obs_source_t *src, const char *key)
+{
+	QVector<QPair<QString, QString>> out;
+	if (!src || !key)
+		return out;
+	std::vector<Item> items;
+#ifdef __linux__
+	if (strcmp(obs_source_get_unversioned_id(src), "v4l2_input") == 0) {
+		items = v4l2Devices();
+	} else
+#endif
+	{
+		obs_properties_t *props = obs_source_properties(src);
+		items = listItems(props, key);
+		obs_properties_destroy(props);
+	}
+	for (const Item &it : items)
+		out.push_back({it.name, it.value});
+	return out;
+}
+
 } // namespace DeviceWatch

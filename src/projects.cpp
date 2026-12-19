@@ -43,6 +43,8 @@
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "settings.hpp"
+#include "vmix-import.hpp"
+#include "vmix-export.hpp"
 #include "zip-store.hpp"
 
 namespace Projects {
@@ -637,6 +639,43 @@ bool busyCheck(QWidget *parent)
 	return true;
 }
 
+/* a vMix preset or bundle: read it, make a new scene collection for it and rebuild the show
+ * there with Tallyfox's own inputs */
+void openVmix(QWidget *parent, const QString &path)
+{
+	std::shared_ptr<VmixImport::Project> proj;
+	{
+		BusyGuard busy;
+		proj = VmixImport::load(parent, path);
+	}
+	if (!proj)
+		return;
+	addRecent(path);
+	const QString name = uniqueCollectionName(VmixImport::suggestedName(*proj));
+	obs_log(LOG_INFO, "Opening vMix preset %s as scene collection '%s'", path.toUtf8().constData(),
+		name.toUtf8().constData());
+	g_busy = true;
+	if (!obs_frontend_add_scene_collection(name.toUtf8().constData())) {
+		g_busy = false;
+		QMessageBox::warning(parent, "Tallyfox Studio",
+				     QStringLiteral("OBS could not create the scene collection \"%1\".").arg(name));
+		return;
+	}
+	QPointer<QWidget> p = parent;
+	QTimer::singleShot(300, qApp, [p, proj, name]() {
+		g_busy = false;
+		if (fromBstr(obs_frontend_get_current_scene_collection()) != name || !ENGINE->isInitialized()) {
+			QMessageBox::warning(p, "Tallyfox Studio",
+					     QStringLiteral("OBS didn't switch to the new scene collection \"%1\", so the "
+							    "vMix preset wasn't opened into it.")
+						     .arg(name));
+			return;
+		}
+		checkCanvas(p, VmixImport::canvasDoc(*proj));
+		VmixImport::build(p, *proj, true);
+	});
+}
+
 } // namespace
 
 QString currentName()
@@ -674,8 +713,9 @@ void openProject(QWidget *parent, const QString &pathIn)
 	QString path = pathIn;
 	if (path.isEmpty())
 		path = QFileDialog::getOpenFileName(parent, "Open Project", startDir(),
-						    "Tallyfox projects and bundles (*.tallyfox *.zip);;"
+						    "Projects and bundles (*.tallyfox *.zip *.vmix *.vmixZip);;"
 						    "Tallyfox project (*.tallyfox);;Tallyfox bundle (*.zip);;"
+						    "vMix preset or bundle (*.vmix *.vmixZip);;"
 						    "OBS scene collection (*.json);;All files (*)");
 	if (path.isEmpty())
 		return;
@@ -684,6 +724,11 @@ void openProject(QWidget *parent, const QString &pathIn)
 				     QStringLiteral("%1 no longer exists.").arg(QDir::toNativeSeparators(path)));
 		OpenMixSettings::get().recentProjects.removeAll(path);
 		OpenMixSettings::get().save();
+		return;
+	}
+	if (VmixImport::isVmixFile(path)) {
+		if (confirmLeave(parent, "Opening a project"))
+			openVmix(parent, path);
 		return;
 	}
 	/* already open as a scene collection? offer to just switch to it */
@@ -901,10 +946,21 @@ void importInputs(QWidget *parent)
 	if (!ENGINE->isInitialized())
 		return;
 	const QString path = QFileDialog::getOpenFileName(parent, "Import Inputs from Project", startDir(),
-							  "Tallyfox projects and bundles (*.tallyfox *.zip);;"
+							  "Projects and bundles (*.tallyfox *.zip *.vmix *.vmixZip);;"
+							  "vMix preset or bundle (*.vmix *.vmixZip);;"
 							  "OBS scene collection (*.json);;All files (*)");
 	if (path.isEmpty())
 		return;
+	if (VmixImport::isVmixFile(path)) {
+		std::shared_ptr<VmixImport::Project> proj;
+		{
+			BusyGuard busy;
+			proj = VmixImport::load(parent, path);
+		}
+		if (proj)
+			VmixImport::build(parent, *proj, false);
+		return;
+	}
 	QJsonObject doc;
 	QString baseName, linkTo;
 	{
@@ -1016,6 +1072,10 @@ void buildFileMenu(QMenu *file, QWidget *parent)
 	file->addAction("Save Bundle (project + all media)…", parent, [p]() { saveBundle(p); });
 	file->addSeparator();
 	file->addAction("Import Inputs from Project…", parent, [p]() { importInputs(p); });
+	file->addAction("Export to vMix (preset or bundle)…", parent, [p]() {
+		if (!busyCheck(p))
+			VmixExport::exportProject(p);
+	});
 	QObject::connect(file, &QMenu::aboutToShow, file, [saveAct]() {
 		const QString f = currentFile();
 		saveAct->setText(f.isEmpty() ? QStringLiteral("Save Project…")

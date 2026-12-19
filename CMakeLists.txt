@@ -92,6 +92,8 @@ target_sources(
     src/audio-monitor.hpp
     src/device-audio.cpp
     src/device-watch.cpp
+    src/vmix-import.cpp
+    src/vmix-export.cpp
     src/device-audio.hpp
     src/global-audio.cpp
     src/global-audio.hpp

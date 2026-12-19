@@ -1,5 +1,12 @@
 #pragma once
 
+#include <QPair>
+#include <QString>
+#include <QVector>
+
+struct obs_source;
+typedef struct obs_source obs_source_t;
+
 /* Cameras and capture cards that are unplugged and plugged back in.
  *
  * OBS's capture plugins only take a device back when it returns with exactly the same ID
@@ -15,4 +22,6 @@ namespace DeviceWatch {
 void start();           /* once OBS has loaded its sources */
 void stop();            /* OBS is closing */
 void checkSoon(int ms); /* e.g. after a project was opened */
+/* the devices connected now that this input's device setting `key` can pick: (name, id) */
+QVector<QPair<QString, QString>> connectedDevices(obs_source_t *src, const char *key);
 } // namespace DeviceWatch

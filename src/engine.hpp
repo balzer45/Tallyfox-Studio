@@ -22,6 +22,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include "auto-gain.hpp"
 #include "ducking.hpp"
 #include "input-trim.hpp"
@@ -63,6 +64,11 @@ struct Input {
 	OBSSource source; /* the primary source (camera, NDI, media...) */
 	OBSScene scene;   /* composite: source + layers */
 	obs_sceneitem_t *mainItem = nullptr;
+	/* the input as it looks on its own (zoom and position) without its layers, framed like the
+	 * canvas: what a layer of another input shows, as in vMix. Made only while the input has a
+	 * zoom or position and is someone's layer; otherwise layers show the plain source */
+	OBSScene lookScene;
+	obs_sceneitem_t *lookItem = nullptr;
 	obs_sceneitem_t *busItem = nullptr; /* item in the audio bus scene */
 	InputLayer layers[kMaxLayers];
 	bool audioAlwaysOn = false; /* false = audio follows video (AFV) */
@@ -95,6 +101,7 @@ struct Input {
 	OBSSource trimFilter;
 
 	obs_source_t *sceneSource() const { return obs_scene_get_source(scene); }
+	bool hasOwnLook() const { return std::abs(zoom - 1.0) > 1e-6 || std::abs(panX) > 1e-6 || std::abs(panY) > 1e-6; }
 	QString typeId() const { return QString::fromUtf8(obs_source_get_unversioned_id(source)); }
 };
 
@@ -351,6 +358,9 @@ private:
 	void applyLayer(Input *in, int layer);
 	QStringList restoreInputs(obs_data_array_t *inputs, bool asNew, const QSet<QString> &onlyKeys);
 	void applyMainTransform(Input *in);
+	void placeMain(Input *in, obs_sceneitem_t *item);
+	obs_source_t *layerSourceOf(Input *src);
+	void applyLayerCrop(const InputLayer &l, obs_source_t *shown, Input *src);
 	void refreshAudioBus();
 	void keepMediaPlace(const QString &key, int64_t at, bool paused, bool joined, qint64 t0, int tries);
 	void attachInputRuntime(Input *in);

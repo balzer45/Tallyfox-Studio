@@ -3,6 +3,19 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.38.0
+
+### Added
+- **Open vMix presets and bundles.** File → **Open Project** (or dragging the file onto the window) now takes a vMix preset (`.vmix`) or bundle (`.vmixZip`) and builds the show as a new Tallyfox project. The inputs come over in the same order: videos, pictures, audio files, lists, photo folders, colours, cameras and capture cards, audio devices, NDI, web pages, and Mix and Output inputs. So do GT titles (rebuilt in Title Studio with their text, boxes, pictures and in/out animations); layers; each input's zoom, position, crop and colour key; volume, mute, buses and audio follow video; loop; Program and Preview; overlay channels; keyboard shortcuts; and input triggers. vMix scripts that only call functions become triggers. A bundle's media is unpacked into a folder next to it. A report afterwards lists what came over and what didn't (vMix's Playlist, VB.NET scripts, Activators, MIDI / X-keys shortcuts, older Xaml titles…). Anything with no Tallyfox equivalent becomes an empty colour input, so the input numbers, and the shortcuts and Companion buttons that use them, stay the same. The vMix file is only read: you keep working in, and saving, the Tallyfox project.
+- **Export to vMix.** File → **Export to vMix (preset or bundle)…** writes the show as a vMix preset (`.vmix`, with its titles as `.gtzip` files in a folder beside it) or as a `.vmixZip` bundle with every media file and title inside, to take a show to a vMix machine. What's written: inputs, titles, layers, positions, crops, colour keys, audio and buses, overlay channels 1–8, keyboard shortcuts, input triggers, and simple manual triggers (as vMix scripts). A report lists what stays in Tallyfox: outputs, recording, audio tools, ducking, the jingle pad, timer and conditional triggers, and inputs vMix has no type for (written as empty colour inputs so the numbers line up). Exporting doesn't change your project: keep saving the `.tallyfox` as the main copy. The files follow vMix's own layout but haven't been opened in vMix itself yet, so please report anything vMix doesn't read.
+- **`ScriptStart`** (Value = a trigger's name) runs a trigger, so a control surface's "start script" button works with scripts brought over from vMix. **`OpenPreset`** (Value = a file) opens a Tallyfox or vMix project. It only works from this computer unless remote callers are allowed in the API settings.
+
+### Changed
+- **Layers show the input the way it looks on its own, as in vMix.** If an input has its own zoom or position (right-click → Position), a layer showing it now keeps that framing inside the layer's box, cut off at the box's edges. A zoomed-in camera stays zoomed in as a picture-in-picture instead of showing the whole uncropped picture. Inputs at their normal size and position are shown directly as before, at no extra cost. Only an input that has its own zoom or position, and is used as a layer, is drawn one extra time.
+
+### Fixed
+- Turning **Loop** on or off for a video that was already set that way restarted it. Nothing happens now unless the setting really changes.
+
 ## 0.37.0
 
 ### Added

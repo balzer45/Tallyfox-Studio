@@ -183,7 +183,7 @@ Kind kindOf(const QString &path)
 	if (fi.isDir())
 		return Kind::Folder;
 	const QString ext = fi.suffix().toLower();
-	if (ext == "tallyfox")
+	if (ext == "tallyfox" || ext == "vmix" || ext == "vmixzip")
 		return Kind::Project;
 	if (kVideo.contains(ext))
 		return Kind::Video;
