@@ -52,6 +52,7 @@
 #include "data-sources.hpp"
 #include "tsl-output.hpp"
 #include "ptz.hpp"
+#include "device-watch.hpp"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
@@ -185,6 +186,8 @@ static void afterCollectionLoaded()
 	QTimer::singleShot(4000, qApp, []() { NdiSetup::checkCollection(); });
 	Calls::startWatchdog();
 	GlobalAudio::start();
+	/* a camera plugged into another port since last time */
+	DeviceWatch::checkSoon(3000);
 	if (!ENGINE->isInitialized()) {
 		/* brand-new scene collection: OBS did not call our load callback */
 		ENGINE->initialize();
@@ -210,6 +213,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 {
 	switch (event) {
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		DeviceWatch::start();
 		afterCollectionLoaded();
 		OpenMixWindow::connectUpdatePrompts();
 		UPDATER->startup();
@@ -235,6 +239,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 	case OBS_FRONTEND_EVENT_EXIT:
 		g_exiting = true;
 		UPDATER->onObsExit(); /* installs a downloaded update */
+		DeviceWatch::stop();
 		if (g_autosave)
 			g_autosave->stop();
 		MONITORS->closeAll();

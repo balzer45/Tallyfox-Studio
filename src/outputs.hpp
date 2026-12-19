@@ -311,6 +311,8 @@ private:
 	void migrateRecorders();
 	ExternalOutputManager();
 	OBSSource sourceFor(ExternalOutput *o);
+	bool needsBacking(const ExternalOutput *o);
+	static void setViewFeed(MixView *mix, bool backed, obs_source_t *feed);
 	bool startDisplay(ExternalOutput *o);
 	QScreen *displayScreen(const ExternalOutput *o) const;
 	void startDisplaySound(ExternalOutput *o);

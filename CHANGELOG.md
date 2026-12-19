@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.37.0
+
+### Added
+- **Cameras and capture cards come back by themselves after being unplugged.** When a USB camera or capture card is unplugged and plugged in again, its input picks it up again: on the same port, and also on another port (where it gets a new ID; Tallyfox finds it again by its name). With two identical cameras, an input takes the one no other input has. A camera moved to another port while OBS was closed is found when the project opens. Before, on Windows a camera stayed black until you reopened its settings or restarted OBS; on macOS and Linux it came back only on the same port. Tallyfox reacts to the system's own "device added / removed" notices, so it costs nothing while nothing is plugged in or out. The OBS log notes each device that goes and comes back.
+
+### Fixed
+- **An empty Program now sends black, never a see-through picture.** With nothing on Program (or a picture that does not fill the frame), outputs that carry transparency, such as NDI in an RGBA/BGRA video format, sent a fully transparent frame, which a receiving vMix, TriCaster or monitor could show as its own background or as a keyed hole. Every output now sends opaque black at the project's size and frame rate, and so do Preview, clean Program and Multiview feeds, snapshots of Program and the screen (HDMI / DisplayPort) output. **Overlays only**, single overlay channels and single-input feeds keep their transparency, for keying.
+
 ## 0.36.1
 
 ### Fixed

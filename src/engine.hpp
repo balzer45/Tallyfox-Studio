@@ -289,6 +289,8 @@ public:
 
 	/* sources used by external outputs & multiview */
 	obs_source_t *masterSource() const { return obs_scene_get_source(m_master); }
+	/* opaque black at the canvas size (Fade to Black, and what outputs show where nothing is) */
+	obs_source_t *blackSource() const { return m_black; }
 	obs_source_t *cleanSource() const { return obs_scene_get_source(m_clean); }
 	obs_source_t *multiviewSource() const { return obs_scene_get_source(m_multiview); }
 	obs_source_t *overlaysSource() const { return obs_scene_get_source(m_overlayOnly); }

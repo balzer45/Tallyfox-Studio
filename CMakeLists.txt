@@ -31,7 +31,8 @@ set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUT
 if(WIN32)
   # winmm: MIDI controllers (midi.cpp)
   # ole32: the display output's sound (WASAPI, device-audio.cpp)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winmm ole32)
+  # cfgmgr32: cameras being plugged in and out (device-watch.cpp)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winmm ole32 cfgmgr32)
   # keep <windows.h> from defining min/max macros (they break std::min / std::max)
   target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX)
 endif()
@@ -90,6 +91,7 @@ target_sources(
     src/audio-monitor.cpp
     src/audio-monitor.hpp
     src/device-audio.cpp
+    src/device-watch.cpp
     src/device-audio.hpp
     src/global-audio.cpp
     src/global-audio.hpp

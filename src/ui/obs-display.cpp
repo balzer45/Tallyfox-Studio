@@ -414,7 +414,10 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 	gs_projection_push();
 	const bool prevSrgb = gs_framebuffer_srgb_enabled();
 	gs_enable_framebuffer_srgb(false);
-	if (self->m_bg != 0) {
+	/* an output always paints opaque black under its picture: where nothing is (an empty Program,
+	 * a camera that lost its signal) the screen shows black, never the window behind */
+	const bool paint = self->m_bg != 0 || self->m_role == Role::Output;
+	if (paint) {
 		/* paint the surround ourselves: on macOS the display's own clear colour can come out
 		 * black, which made the whole area look like the picture */
 		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
@@ -431,7 +434,7 @@ void OMDisplay::draw(void *data, uint32_t cx, uint32_t cy)
 	}
 	gs_ortho(0.0f, (float)sw, 0.0f, (float)sh, -100.0f, 100.0f);
 	gs_set_viewport(x, y, w, h);
-	if (self->m_bg != 0) {
+	if (paint) {
 		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 		vec4 black;
 		vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);

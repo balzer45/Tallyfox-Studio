@@ -937,6 +937,7 @@ MixView::~MixView()
 {
 	if (view) {
 		obs_view_set_source(view, 0, nullptr);
+		obs_view_set_source(view, 1, nullptr);
 		if (video)
 			obs_view_remove(view);
 		obs_view_destroy(view);
@@ -1388,6 +1389,48 @@ bool ExternalOutputManager::mixShared(const ExternalOutput *o) const
 	return false;
 }
 
+bool ExternalOutputManager::needsBacking(const ExternalOutput *o)
+{
+	if (!o)
+		return true;
+	QString feed;
+	uint32_t mask = 0;
+	canonicalFeed(o->feed, o->overlayMask, feed, mask);
+	/* mixes are opaque like Program; a single input or the overlays keep their transparency for keying */
+	return feed != "overlays" && !feed.startsWith("input:") && !feed.startsWith("obs:");
+}
+
+/* a mix that should be opaque gets black on channel 0 and the picture on channel 1, so where
+ * nothing is (an empty mix, a camera that lost its signal) the output sends black at the
+ * project's size and frame rate, never a see-through frame */
+void ExternalOutputManager::setViewFeed(MixView *mix, bool backed, obs_source_t *feed)
+{
+	if (!mix || !mix->view)
+		return;
+	/* Program and clean Program already have the black at the bottom */
+	if (feed && (feed == ENGINE->masterSource() || feed == ENGINE->cleanSource()))
+		backed = false;
+	obs_source_t *black = backed ? ENGINE->blackSource() : nullptr;
+	if (!black)
+		backed = false;
+	obs_source_t *want0 = backed ? black : feed;
+	obs_source_t *want1 = backed ? feed : nullptr;
+	OBSSourceAutoRelease cur0 = obs_view_get_source(mix->view, 0);
+	OBSSourceAutoRelease cur1 = obs_view_get_source(mix->view, 1);
+	/* the channel that gets the picture first, so it is never missing for a frame */
+	if (backed) {
+		if (cur1.Get() != want1)
+			obs_view_set_source(mix->view, 1, want1);
+		if (cur0.Get() != want0)
+			obs_view_set_source(mix->view, 0, want0);
+	} else {
+		if (cur0.Get() != want0)
+			obs_view_set_source(mix->view, 0, want0);
+		if (cur1.Get() != want1)
+			obs_view_set_source(mix->view, 1, want1);
+	}
+}
+
 OBSSource ExternalOutputManager::sourceFor(ExternalOutput *o)
 {
 	/* outputs showing the same picture use the same private mix (if one is needed) */
@@ -1513,9 +1556,7 @@ void ExternalOutputManager::refreshFeeds()
 		}
 		if (o->view()) {
 			OBSSource want = sourceFor(o.get());
-			OBSSourceAutoRelease cur = obs_view_get_source(o->view(), 0);
-			if (cur.Get() != want.Get())
-				obs_view_set_source(o->view(), 0, want);
+			setViewFeed(o->mix.get(), needsBacking(o.get()), want);
 		}
 		if (o->window) {
 			auto *d = o->window->findChild<OMDisplay *>();
@@ -1827,7 +1868,7 @@ bool ExternalOutputManager::ensureMix(ExternalOutput *o, QString &error)
 	auto mix = std::make_shared<MixView>();
 	mix->key = key;
 	mix->view = obs_view_create();
-	obs_view_set_source(mix->view, 0, resolveFeed("mix:" + key, o->feed, o->overlayMask));
+	setViewFeed(mix.get(), needsBacking(o), resolveFeed("mix:" + key, o->feed, o->overlayMask));
 	mix->video = obs_view_add2(mix->view, &ovi);
 	if (!mix->video) {
 		error = "Could not create a video mix for this output";

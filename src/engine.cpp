@@ -250,6 +250,14 @@ void OpenMixEngine::initialize()
 
 void OpenMixEngine::buildMaster()
 {
+	/* opaque black at the bottom: an empty Program (or a picture that doesn't fill the frame)
+	 * is black, never see-through, for every output that takes OBS's program in a format
+	 * with transparency (NDI in RGBA/BGRA, snapshots, Program as an input) */
+	if (m_black) {
+		obs_sceneitem_set_locked(obs_scene_add(m_master, m_black), true);
+		obs_sceneitem_set_locked(obs_scene_add(m_clean, m_black), true);
+	}
+
 	/* audio bus, parked off canvas so only its audio matters */
 	m_busItem = obs_scene_add(m_master, obs_scene_get_source(m_audioBus));
 	vec2 off = {-100000.0f, -100000.0f};
