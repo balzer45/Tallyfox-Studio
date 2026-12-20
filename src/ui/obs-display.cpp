@@ -12,6 +12,7 @@
 #include <QScreen>
 #include <QMouseEvent>
 #include <QApplication>
+#include <QLayout>
 #include <QPlatformSurfaceEvent>
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
@@ -681,23 +682,31 @@ void OMDisplay::syncNativeGeometry(bool force)
 		return;
 	}
 	const bool parked = vis.isEmpty();
+#ifdef __APPLE__
+	/* macOS reports a native view's move back to Qt, which then moves the widget itself: a view
+	 * parked off-screen took its widget along, so it never came back into sight (no picture,
+	 * clicks falling through to the tile). Here it stays in place and a mask hides it. */
+	m_parked = parked;
+	m_clip = vis;
+	if (win->geometry() != want)
+		win->setGeometry(want);
+	const QRegion shown = parked ? QRegion(-1, -1, 1, 1) /* nothing */ : vis == rect() ? QRegion() : QRegion(vis);
+	if (mask() != shown) {
+		if (shown.isEmpty())
+			clearMask();
+		else
+			setMask(shown);
+	}
+#else
 	if (parked) /* scrolled out of sight: park it outside its native parent */
 		want.moveTo(-want.width() - 1000, -want.height() - 1000);
 	if (win->geometry() != want)
 		win->setGeometry(want);
-#ifdef __APPLE__
-	else if (force && !parked && isVisible() && !win->isExposed()) {
-		/* in sight but macOS hasn't shown it again: nudge it so the view is placed anew */
-		win->setGeometry(want.translated(1, 0));
-		win->setGeometry(want);
-	}
-#endif
 #ifndef _WIN32
 	/* partly scrolled out: cut it to what can be seen (on Windows a mask fights the swap chain) */
 	if (vis.isEmpty() || vis == rect())
 		vis = QRect();
-	/* the forced pass compares with the mask the widget really has: a stale one hides the
-	 * picture and swallows its clicks */
+	/* the forced pass compares with the mask the widget really has */
 	const bool stale = force && (vis.isNull() ? !mask().isEmpty() : mask() != QRegion(vis));
 	if (vis != m_clip || stale) {
 		m_clip = vis;
@@ -707,6 +716,15 @@ void OMDisplay::syncNativeGeometry(bool force)
 			setMask(QRegion(vis));
 	}
 #endif
+#endif
+	/* a window system that moved the widget along with its parked view (seen on macOS): put
+	 * it back where its layout wants it, then place the view again */
+	if (force && (geometry().right() < 0 || geometry().bottom() < 0) && parentWidget() &&
+	    parentWidget()->layout()) {
+		parentWidget()->layout()->invalidate();
+		parentWidget()->layout()->activate();
+		return; /* the move that brings it back syncs it */
+	}
 	if (force && !parked && isVisible() && !m_display.load())
 		createDisplay();
 }

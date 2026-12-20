@@ -150,9 +150,12 @@ QFrame#tile[tally="pgm"] { border-color: #e5484d; }
 QFrame#tile[tally="pvw"] { border-color: #30a46c; }
 QFrame#tile[tally="ovl"] { border-color: #f59e0b; }
 QLabel#tileTitle { font-weight: 600; padding: 2px 4px; }
-QFrame#tile[tally="pgm"] QLabel#tileTitle { background: #b3261e; }
-QFrame#tile[tally="pvw"] QLabel#tileTitle { background: #1f7a35; }
-QFrame#tile[tally="ovl"] QLabel#tileTitle { background: #b45309; }
+QFrame#tile[layer="true"] { border-style: dashed; }
+QLabel#tileTitle[head="pgm"] { background: #b3261e; }
+QLabel#tileTitle[head="pvw"] { background: #1f7a35; }
+QLabel#tileTitle[head="ovl"] { background: #b45309; }
+QLabel#tileTitle[head="pgmLayer"] { color: #ff9a9d; }
+QLabel#tileTitle[head="pvwLayer"] { color: #7ee2a8; }
 QPushButton#tileBtn { padding: 2px 4px; min-width: 18px; font-size: 11px; }
 QPushButton#tileBtn[active="true"] { background: #d97706; border-color: #f59e0b; color: #111; }
 QPushButton#tileBtn[muted="true"] { background: #7a1f1f; border-color: #b3261e; }
@@ -902,8 +905,15 @@ void InputTile::refreshTally()
 	QString tally = t == Tally::Program ? "pgm" : t == Tally::Preview ? "pvw" : "";
 	if (tally.isEmpty() && ENGINE->isOnOverlay(m_key))
 		tally = "ovl";
+	/* the input that IS in Program or Preview gets the filled header; one that is only seen
+	 * there as another input's layer gets a dashed border and a tinted name, so the source
+	 * of each stands out */
+	const bool isPgm = m_key == ENGINE->programKey(), isPvw = m_key == ENGINE->previewKey();
+	const bool layerOnly = (tally == "pgm" && !isPgm) || (tally == "pvw" && !isPvw);
+	const QString head = isPgm ? "pgm" : isPvw ? "pvw" : tally == "ovl" ? "ovl" : layerOnly ? tally + "Layer" : "";
 	setProp(this, "tally", tally);
-	setProp(m_title, "dummy", tally); /* repolish child */
+	setProp(this, "layer", layerOnly);
+	setProp(m_title, "head", head);
 	for (int i = 0; i < kMaxOverlayChannels; i++)
 		setProp(m_ov[i], "active", ENGINE->overlay(i).inputKey == m_key);
 	refreshAudio();

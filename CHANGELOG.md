@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.38.3
+
+### Fixed
+- **macOS: input tiles no longer lose their picture and stop taking clicks after you scroll down and back up.** When a tile scrolled out of view, Tallyfox moved its video out of the way, and on macOS that also dragged the tile's picture area off-screen with it, so after scrolling back the picture stayed blank and clicks missed until the tile was laid out again (inserting it on an overlay did that). A scrolled-out tile is now hidden in place instead of moved, and a picture area that did end up off-screen is put back.
+
+### Added
+- **Inputs that are only a layer of Preview or Program get their own tally.** The input that is itself in Preview or Program keeps its filled green or red name bar. An input that only shows there as a layer of another input now gets a dashed green or red border and a tinted name, so you can tell at a glance which input is the one you picked.
+
 ## 0.38.2
 
 ### Changed
