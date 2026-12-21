@@ -84,6 +84,10 @@ struct Input {
 	 * resumes where it was paused. Live = on Program, an overlay channel, or a layer of either. */
 	bool airPlay = true, airPause = true, airRestart = true;
 	bool airManaged() const { return !(airPlay && airPause && airRestart); }
+	/* nanny cam (motion.cpp): records a clip whenever it sees motion, like a doorbell camera */
+	bool motionRec = false;
+	int motionSens = 6;      /* 1 (only big movements) .. 10 (the smallest) */
+	int motionAfterSec = 10; /* keeps recording this long after the last motion */
 	double zoom = 1.0, panX = 0.0, panY = 0.0; /* -2..2 like vMix */
 	obs_volmeter_t *volmeter = nullptr;
 	std::shared_ptr<AudioLevels> levels = std::make_shared<AudioLevels>();

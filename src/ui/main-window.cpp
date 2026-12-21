@@ -30,6 +30,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include "../engine.hpp"
 #include "../calls.hpp"
 #include "../replay.hpp"
+#include "../motion.hpp"
 #include "../scoreboard.hpp"
 #include "../jingles.hpp"
 #include "jingle-pad.hpp"
@@ -867,7 +868,9 @@ void InputTile::refresh()
 	m_transport->setVisible(m_isMedia);
 	if (m_isMedia)
 		m_transport->refresh();
-	m_media->setVisible(m_isMedia);
+	m_nanny = in->motionRec;
+	m_media->setVisible(m_isMedia || m_nanny);
+	refreshMedia();
 	/* input-specific triggers */
 	int trig = 0;
 	for (int i = 0; i < TRIGGERS->count(); i++)
@@ -921,8 +924,28 @@ void InputTile::refreshTally()
 
 void InputTile::refreshMedia()
 {
+	if (!m_isMedia && m_nanny) {
+		/* a nanny cam: watching, or recording a clip and for how long */
+		const QString b = Motion::badge(m_key);
+		const QString css = b.startsWith(QStringLiteral("●")) ? QStringLiteral("color:#ff5a5a;")
+				    : b.startsWith(QStringLiteral("⚠"))  ? QStringLiteral("color:#ffb347;")
+									  : QStringLiteral("color:#9aa1ab;");
+		if (css != m_mediaCss) {
+			m_mediaCss = css;
+			m_media->setStyleSheet(css + "font-size:13px;font-weight:700;");
+			m_media->setToolTip("Nanny cam: records a clip whenever it sees motion (Input Settings → Nanny cam)");
+		}
+		if (m_media->text() != b)
+			m_media->setText(b);
+		return;
+	}
 	if (!m_isMedia)
 		return;
+	if (!m_mediaCss.isEmpty()) {
+		m_mediaCss.clear();
+		m_media->setStyleSheet("color:#ffd166;font-size:16px;font-weight:700;font-family:monospace;");
+		m_media->setToolTip(QString());
+	}
 	m_transport->tick();
 	if (m_media->text() != m_transport->remaining())
 		m_media->setText(m_transport->remaining());
@@ -1065,6 +1088,21 @@ void InputTile::contextMenu(const QPoint &pos)
 			    QMessageBox::Yes)
 				Scoreboard::reset(ENGINE->inputByKey(m_key));
 		});
+		m.addSeparator();
+	}
+	if (in->motionRec) {
+		const Motion::State ms = Motion::state(m_key);
+		if (!ms.lastClip.isEmpty())
+			m.addAction("Nanny cam: play the last clip", [f = ms.lastClip]() {
+				QDesktopServices::openUrl(QUrl::fromLocalFile(f));
+			});
+		m.addAction("Nanny cam: open the clips folder", [this]() {
+			const QString dir = Motion::clipFolder(m_key);
+			QDir().mkpath(dir);
+			QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+		});
+		m.addAction("Nanny cam settings…", [this]() { emit settingsRequested(m_key, InputSettingsDialog::NannyCam); });
+		m.addAction("Stop recording on motion", [this]() { Motion::setOn(m_key, false); });
 		m.addSeparator();
 	}
 	if (Replay::isReplay(in)) {

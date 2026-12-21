@@ -3,6 +3,15 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.39.0
+
+### Added
+- **Nanny cam: a camera that records when it sees motion, like a doorbell camera.** Add Input → *Nanny cam (records on motion)*. When something moves in the picture it records a clip, and the clip ends a set time after the last movement (10 seconds unless you change it). Each clip is its own file named after the input with the date and time, with the input's own sound, and it records whether or not the input is on air. Any camera, capture card, NDI or phone camera input can do this too: Input Settings → *Nanny cam* → *Record when it sees motion*. The same tab has a sensitivity slider, how long to keep recording, where the clips go and what it is doing now.
+- The tile shows **◉ Watching**, or **● REC** with the clip's length while it records. Right-click the tile to play the last clip or open the clips folder.
+- New triggers *Nanny cam sees motion* and *Nanny cam: motion over*, for example to cut to that camera when something happens. New functions `NannyCamOn`, `NannyCamOff` and `NannyCamToggle`.
+
+Clips use the input recordings' file name, folder and quality (MultiCorder → Files and quality). Watching is light: five times a second each nanny cam is shrunk to a tiny picture on the GPU and compared with the empty scene, and nothing runs while no input is a nanny cam. The whole picture getting lighter or darker (a cloud, the camera adjusting its exposure) is not counted as motion.
+
 ## 0.38.3
 
 ### Fixed

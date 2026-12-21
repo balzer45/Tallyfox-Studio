@@ -16,6 +16,7 @@
 #include "web-controller.hpp"
 #include "calls.hpp"
 #include "replay.hpp"
+#include "motion.hpp"
 #include "scoreboard.hpp"
 #include "jingles.hpp"
 #include "production-clock.hpp"
@@ -704,6 +705,14 @@ QString ApiServer::stateXml()
 						       : QStringLiteral("Master"));
 			x.chop(1);
 			x += call;
+		}
+		if (in->motionRec) {
+			/* a nanny cam: recording now, and its clips since Tallyfox started */
+			const Motion::State ms = Motion::state(in->key);
+			x.chop(1);
+			x += QStringLiteral(" nannyCam=\"True\" motionRecording=\"%1\" motionClips=\"%2\">")
+				     .arg(boolStr(ms.recording))
+				     .arg(ms.clips);
 		}
 		const bool isList = Playlists::isList(in);
 		if (isList) {

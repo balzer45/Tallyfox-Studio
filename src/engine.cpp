@@ -1089,6 +1089,9 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	dup->airPlay = in->airPlay;
 	dup->airPause = in->airPause;
 	dup->airRestart = in->airRestart;
+	dup->motionRec = in->motionRec;
+	dup->motionSens = in->motionSens;
+	dup->motionAfterSec = in->motionAfterSec;
 	dup->hideInMixer = in->hideInMixer;
 	if (in->autoGain)
 		setAutoGain(dup->key, true);
@@ -2654,6 +2657,11 @@ void OpenMixEngine::save(obs_data_t *data) const
 		}
 		if (in->hideInMixer)
 			obs_data_set_bool(o, "hide_in_mixer", true);
+		if (in->motionRec) {
+			obs_data_set_bool(o, "motion_rec", true);
+			obs_data_set_int(o, "motion_sens", in->motionSens);
+			obs_data_set_int(o, "motion_after", in->motionAfterSec);
+		}
 		obs_data_set_bool(o, "auto_gain", in->autoGain);
 		obs_data_set_int(o, "duck_role", (int)in->duckRole);
 		obs_data_set_double(o, "trim_db", in->trimDb);
@@ -2794,6 +2802,11 @@ QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, c
 				QTimer::singleShot(250, this, [this, key]() { holdOffAir(key, 40); });
 		}
 		in->hideInMixer = obs_data_get_bool(o, "hide_in_mixer");
+		in->motionRec = obs_data_get_bool(o, "motion_rec");
+		if (in->motionRec) {
+			in->motionSens = std::clamp((int)obs_data_get_int(o, "motion_sens"), 1, 10);
+			in->motionAfterSec = std::clamp((int)obs_data_get_int(o, "motion_after"), 2, 600);
+		}
 		in->audioBuses = obs_data_has_user_value(o, "audio_buses")
 					 ? (uint32_t)obs_data_get_int(o, "audio_buses") & kAllAudioBuses
 					 : 1u;

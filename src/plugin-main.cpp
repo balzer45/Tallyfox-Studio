@@ -26,6 +26,7 @@
 #include "outputs.hpp"
 #include "calls.hpp"
 #include "replay.hpp"
+#include "motion.hpp"
 #include "jingles.hpp"
 #include "triggers.hpp"
 #include "shortcuts.hpp"
@@ -229,6 +230,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 			g_autosave->stop();
 		MONITORS->collectionCleanup();
 		Calls::stopWatchdog();
+		Motion::shutdown();
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		DATASOURCES->clear();
@@ -251,6 +253,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		TextScale::uninstall();
 		API_SERVER->stop();
 		Calls::stopWatchdog();
+		Motion::shutdown();
 		OUTPUTS->shutdown();
 		TRIGGERS->clear();
 		DATASOURCES->clear();
@@ -360,6 +363,7 @@ bool obs_module_load(void)
 	Calls::startWatchdog();
 	Replay::init();
 	Jingles::init();
+	Motion::init();
 
 	g_autosave = new QTimer();
 	g_autosave->setSingleShot(true);

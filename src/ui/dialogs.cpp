@@ -39,6 +39,7 @@
 #include "qr-code.hpp"
 #include "../midi.hpp"
 #include "../replay.hpp"
+#include "../motion.hpp"
 #include "../scoreboard.hpp"
 #include "../production-clock.hpp"
 #include "prod-clock-window.hpp"
@@ -59,6 +60,7 @@
 #include <QSpinBox>
 #include <QGuiApplication>
 #include <QGroupBox>
+#include <QSlider>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeySequenceEdit>
@@ -600,6 +602,131 @@ void RecordFileWidget::refreshPreview()
 }
 
 /* ------------------------------------------------------------------ */
+/* Input Settings → Nanny cam                                          */
+
+QWidget *InputSettingsDialog::buildNannyCamPage(QWidget *parent)
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	auto *page = new QWidget(parent);
+	auto *v = new QVBoxLayout(page);
+	auto *intro = new QLabel("Like a doorbell camera: when something moves in the picture, this input records a "
+				 "clip, and keeps recording until nothing has moved for a while. Each clip is its own "
+				 "file, named after the input with the date and time. It records whether or not the "
+				 "input is on air.",
+				 page);
+	intro->setWordWrap(true);
+	v->addWidget(intro);
+	auto *on = new QCheckBox("Record when it sees motion", page);
+	on->setChecked(in && in->motionRec);
+	QFont bf = on->font();
+	bf.setBold(true);
+	on->setFont(bf);
+	v->addWidget(on);
+
+	auto *box = new QGroupBox(page);
+	auto *form = new QFormLayout(box);
+	auto *sensRow = new QWidget(box);
+	auto *sh = new QHBoxLayout(sensRow);
+	sh->setContentsMargins(0, 0, 0, 0);
+	sh->addWidget(new QLabel("Big movements only", sensRow));
+	auto *sens = new QSlider(Qt::Horizontal, sensRow);
+	sens->setRange(1, 10);
+	sens->setPageStep(1);
+	sens->setTickPosition(QSlider::TicksBelow);
+	sens->setValue(in ? in->motionSens : 6);
+	sens->setToolTip("Higher: smaller movements start a clip (a hand, a pet far away). Lower: only bigger "
+			 "movements do, so a flickering screen or leaves moving outside the window are left out.");
+	sh->addWidget(sens, 1);
+	sh->addWidget(new QLabel("Small movements too", sensRow));
+	form->addRow("Sensitivity", sensRow);
+	auto *after = new QSpinBox(box);
+	after->setRange(2, 600);
+	after->setSuffix(" s");
+	after->setValue(in ? in->motionAfterSec : 10);
+	after->setToolTip("A clip ends this long after the last movement. Movement before then carries on the same clip.");
+	form->addRow("Keep recording after the motion stops", after);
+	auto *folder = new QLabel(box);
+	folder->setWordWrap(true);
+	folder->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	auto *folderRow = new QHBoxLayout();
+	folderRow->addWidget(folder, 1);
+	auto *openDir = new QPushButton("Open the folder", box);
+	auto *files = new QPushButton("File name, folder and quality…", box);
+	files->setToolTip("Clips use the input recordings' settings (MultiCorder → Files and quality)");
+	folderRow->addWidget(openDir);
+	folderRow->addWidget(files);
+	form->addRow("Clips go to", folderRow);
+	auto *status = new QLabel(box);
+	status->setWordWrap(true);
+	form->addRow("Now", status);
+	v->addWidget(box);
+	auto *hint = new QLabel("Sound: the input's own sound is recorded with each clip. A trigger can react too: "
+				"\"Nanny cam sees motion\" and \"Nanny cam: motion over\" (for example to show this "
+				"camera, or put it on an overlay). Remote control: NannyCamOn, NannyCamOff, NannyCamToggle.",
+				page);
+	hint->setWordWrap(true);
+	hint->setStyleSheet("color:#9aa1ab;");
+	v->addWidget(hint);
+	v->addStretch(1);
+
+	auto refresh = [this, on, box, folder, status]() {
+		Input *i = ENGINE->inputByKey(m_key);
+		if (!i)
+			return;
+		if (on->isChecked() != i->motionRec) {
+			QSignalBlocker b(on);
+			on->setChecked(i->motionRec);
+		}
+		box->setEnabled(i->motionRec);
+		folder->setText(QDir::toNativeSeparators(Motion::clipFolder(m_key)));
+		const Motion::State s = Motion::state(m_key);
+		QString t;
+		if (!s.on)
+			t = "Off";
+		else if (s.recording)
+			t = Motion::badge(m_key);
+		else if (!s.picture)
+			t = "No picture from the camera";
+		else
+			t = s.watching ? "Watching for motion" : "Starting (learning the scene)";
+		if (s.clips)
+			t += QStringLiteral(" · %1 clip(s) since Tallyfox started, the last: %2")
+				     .arg(s.clips)
+				     .arg(QFileInfo(s.lastClip).fileName());
+		if (!s.problem.isEmpty() && !s.recording)
+			t += QStringLiteral("\n⚠ The last clip could not be recorded: ") + s.problem;
+		if (status->text() != t)
+			status->setText(t);
+	};
+	connect(on, &QCheckBox::toggled, this, [this, refresh](bool b) {
+		Motion::setOn(m_key, b);
+		refresh();
+	});
+	connect(sens, &QSlider::valueChanged, this, [this](int x) { Motion::setSensitivity(m_key, x); });
+	connect(after, &QSpinBox::valueChanged, this, [this](int x) { Motion::setAfterSeconds(m_key, x); });
+	connect(openDir, &QPushButton::clicked, this, [this]() {
+		const QString dir = Motion::clipFolder(m_key);
+		QDir().mkpath(dir);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+	});
+	connect(files, &QPushButton::clicked, this, [this, refresh]() {
+		MultiCorderDialog dlg(this);
+		if (auto *tw = dlg.findChild<QTabWidget *>())
+			for (int i = 0; i < tw->count(); i++)
+				if (tw->tabText(i) == "Files and quality")
+					tw->setCurrentIndex(i);
+		dlg.exec();
+		refresh();
+	});
+	auto *timer = new QTimer(page);
+	timer->setInterval(500);
+	connect(timer, &QTimer::timeout, page, refresh);
+	timer->start();
+	refresh();
+	return page;
+}
+
+/* ------------------------------------------------------------------ */
 /* AddInputDialog                                                     */
 
 AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
@@ -1005,6 +1132,8 @@ AddInputDialog::AddInputDialog(QWidget *parent) : QDialog(parent)
 		{"Web Browser", {"browser_source"}, pWeb},
 		{"Call (remote guest)", {"browser_source"}, pCall},
 		{"Phone camera (QR code)", {"browser_source"}, pPhone},
+		{"Nanny cam (records on motion)",
+		 {"macos-avcapture", "av_capture_input_v2", "av_capture_input", "dshow_input", "v4l2_input"}, pGeneric},
 		{"Instant replay", {"ffmpeg_source"}, m_replayPage},
 		{"Scoreboard", {TALLYFOX_TITLE_SOURCE_ID}, m_scorePage},
 		{"Production clock", {TALLYFOX_TITLE_SOURCE_ID}, m_clockPage},
@@ -1063,8 +1192,15 @@ void AddInputDialog::onCategory(int row)
 	}
 	if (c.types.contains("decklink-input"))
 		m_hint->setText("Requires Blackmagic Desktop Video drivers.");
+	const bool nanny = c.name.startsWith(QLatin1String("Nanny cam"));
+	if (nanny)
+		m_hint->setText("A camera that records a clip whenever something moves in its picture, like a "
+				"doorbell camera. Sensitivity, how long it keeps recording and where clips go: Input "
+				"Settings → Nanny cam (any camera, NDI or phone camera input can do this too).");
 	if (m_title->text().isEmpty() || m_title->property("auto").toBool()) {
-		m_title->setText(c.page == m_listPage ? QStringLiteral("List") : c.name.section(' ', 0, 0).remove("…"));
+		m_title->setText(c.page == m_listPage ? QStringLiteral("List")
+				 : nanny		 ? QStringLiteral("Nanny cam")
+							 : c.name.section(' ', 0, 0).remove("…"));
 		m_title->setProperty("auto", true);
 	}
 }
@@ -1326,6 +1462,8 @@ void AddInputDialog::accept()
 		return;
 	}
 	Input *in = ENGINE->inputByKey(key);
+	if (in && c.name.startsWith(QLatin1String("Nanny cam")))
+		Motion::setOn(key, true);
 	if (isPhone && in) {
 		QDialog::accept();
 		auto *dlg = new PhoneCameraDialog(key, parentWidget());
@@ -1490,8 +1628,20 @@ InputSettingsDialog::InputSettingsDialog(const QString &key, QWidget *parent, in
 	connect(this, &QDialog::finished, trig, &TriggersDialog::save);
 	if (Playlists::isList(in))
 		tabs->addTab(new ListEditor(key, tabs), "List");
+	QWidget *nanny = nullptr;
+	/* inputs with a moving picture from outside: cameras, capture cards, NDI, streams, phones */
+	if (in && in->source &&
+	    (in->motionRec ||
+	     (obs_source_get_output_flags(in->source) & OBS_SOURCE_ASYNC_VIDEO) == OBS_SOURCE_ASYNC_VIDEO ||
+	     Calls::isPhone(in))) {
+		nanny = buildNannyCamPage(tabs);
+		tabs->addTab(nanny, "Nanny cam");
+	}
 	resize(1100, 680);
-	tabs->setCurrentIndex(std::clamp(page, 0, tabs->count() - 1));
+	if (page == NannyCam && nanny)
+		tabs->setCurrentWidget(nanny);
+	else
+		tabs->setCurrentIndex(std::clamp(page, 0, tabs->count() - 1));
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);

@@ -194,11 +194,15 @@ public:
 	 *   "button"  the Record button's recorder (its feed is what Record records)
 	 *   "iso"     an input's own recording in MultiCorder (its picture and isolated audio)
 	 *   "iso_settings"  never runs: holds the settings every input recording uses
-	 *   "extra"   another recording in MultiCorder (Clean, Multiview...) */
+	 *   "extra"   another recording in MultiCorder (Clean, Multiview...)
+	 *   "motion"  a nanny cam's clips, started when it sees motion (never part of MultiCorder) */
 	static QString recorderRole(const ExternalOutput *o);
 	std::vector<ExternalOutput *> recorders(const QString &role);
 	QString recordButtonRecorder(bool create); /* its id ("" when none and !create) */
 	ExternalOutput *isoRecorderFor(const QString &inputKey);
+	/* "motion": a nanny cam's clips (motion.cpp), recorded with the input recordings' settings */
+	ExternalOutput *motionRecorderFor(const QString &inputKey, bool create);
+	void removeMotionRecorder(const QString &inputKey);
 	void setInputIso(const QString &inputKey, bool on);
 	QString isoSettingsId(); /* created when first needed */
 	QString addExtraRecording(const QString &feed, const QString &name);

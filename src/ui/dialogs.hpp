@@ -106,11 +106,13 @@ private:
 class InputSettingsDialog : public QDialog {
 	Q_OBJECT
 public:
-	enum Page { General = 0, Layers = 1, Triggers = 2, List = 3 /* List inputs only */ };
+	/* List: List inputs only. NannyCam: inputs with a moving picture (cameras, NDI, videos...) */
+	enum Page { General = 0, Layers = 1, Triggers = 2, List = 3, NannyCam = 4 };
 	InputSettingsDialog(const QString &key, QWidget *parent = nullptr, int page = General);
 
 private:
 	QWidget *buildLayersPage(QWidget *parent);
+	QWidget *buildNannyCamPage(QWidget *parent);
 	void refreshLayerList();
 	void refreshCanvas();
 	void selectLayer(int layer);

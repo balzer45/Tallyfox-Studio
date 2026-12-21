@@ -173,6 +173,7 @@ target_sources(
     src/ui/qr-code.cpp
     src/ui/jingle-pad.cpp
     src/replay.cpp
+    src/motion.cpp
     src/scoreboard.cpp
     src/jingles.cpp
     src/thirdparty/qrcodegen.cpp

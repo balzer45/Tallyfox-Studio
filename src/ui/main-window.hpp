@@ -133,6 +133,8 @@ private:
 	QPushButton *m_ov[kMaxOverlayChannels];
 	QPushButton *m_audio;
 	MediaTransport *m_transport;
+	bool m_nanny = false; /* a nanny cam: m_media shows its state */
+	QString m_mediaCss;
 	bool m_isMedia = false;
 
 public:

@@ -122,6 +122,7 @@ ExternalOutputManager::ExternalOutputManager()
 		if (keepSource)
 			return;
 		setInputIso(key, false);
+		removeMotionRecorder(key);
 		/* the Record button recording that input: that recording ends with it (as an input's
 		 * own recording does), and the button goes back to Program instead of pointing at an
 		 * input that is gone */
@@ -368,11 +369,13 @@ void ExternalOutputManager::syncIsoRecorder(ExternalOutput *o)
 	ExternalOutput *t = byId(isoSettingsId());
 	if (!t)
 		return;
-	/* every input recording uses the shared settings: file, format, encoder */
+	/* every input recording (and a nanny cam's motion clips) uses the shared settings: file,
+	 * format, encoder */
+	const char *role = recorderRole(o) == "motion" ? "motion" : "iso";
 	OBSDataAutoRelease copy = obs_data_create();
 	obs_data_apply(copy, t->settings);
-	setRole(o, "iso");
-	obs_data_set_string(copy, "role", "iso");
+	setRole(o, role);
+	obs_data_set_string(copy, "role", role);
 	obs_data_set_string(copy, "iso_input", key.toUtf8().constData());
 	obs_data_set_string(copy, "audio_input", key.toUtf8().constData());
 	obs_data_set_bool(copy, "audio_input_follow", false); /* isolated: before its fader, always on */
@@ -381,6 +384,40 @@ void ExternalOutputManager::syncIsoRecorder(ExternalOutput *o)
 	o->feed = "input:" + key;
 	o->overlayMask = -1;
 	o->autoStart = false;
+}
+
+ExternalOutput *ExternalOutputManager::motionRecorderFor(const QString &inputKey, bool create)
+{
+	for (ExternalOutput *o : recorders("motion"))
+		if (QString::fromUtf8(obs_data_get_string(o->settings, "iso_input")) == inputKey) {
+			if (create)
+				syncIsoRecorder(o); /* the input's name now and the latest shared settings */
+			return o;
+		}
+	Input *in = create ? ENGINE->inputByKey(inputKey) : nullptr;
+	if (!in)
+		return nullptr;
+	const QString id = add("record", in->title);
+	ExternalOutput *o = byId(id);
+	if (o) {
+		setRole(o, "motion");
+		obs_data_set_string(o->settings, "iso_input", inputKey.toUtf8().constData());
+		syncIsoRecorder(o);
+	}
+	emit outputsChanged();
+	return o;
+}
+
+void ExternalOutputManager::removeMotionRecorder(const QString &inputKey)
+{
+	ExternalOutput *o = motionRecorderFor(inputKey, false);
+	if (!o)
+		return;
+	const QString id = o->id;
+	if (isRecording(id))
+		stopRecording(id);
+	remove(id);
+	emit outputsChanged();
 }
 
 void ExternalOutputManager::setInputIso(const QString &inputKey, bool on)
@@ -515,7 +552,7 @@ void ExternalOutputManager::syncMultiRecorders()
 		if (o->kind != "record")
 			continue;
 		const QString r = recorderRole(o.get());
-		if (r == "iso")
+		if (r == "iso" || r == "motion")
 			syncIsoRecorder(o.get());
 		else if (r == "extra")
 			syncExtraRecorder(o.get());
@@ -973,7 +1010,8 @@ bool ExternalOutputManager::carriesAudio(const ExternalOutput *o)
 
 QString ExternalOutputManager::audioInputKey(const ExternalOutput *o)
 {
-	if (!o || !supportsAudio(o->kind) || (o->kind == "record" && recorderRole(o) != "iso"))
+	if (!o || !supportsAudio(o->kind) ||
+	    (o->kind == "record" && recorderRole(o) != "iso" && recorderRole(o) != "motion"))
 		return QString();
 	return QString::fromUtf8(obs_data_get_string(o->settings, "audio_input"));
 }
@@ -1045,7 +1083,7 @@ QString ExternalOutputManager::audioLabel(const ExternalOutput *o)
 		return QStringLiteral("-");
 	if (!carriesAudio(o))
 		return QStringLiteral("No sound");
-	if (o->kind == "record" && recorderRole(o) == "iso")
+	if (o->kind == "record" && (recorderRole(o) == "iso" || recorderRole(o) == "motion"))
 		return QStringLiteral("The input's own audio (isolated)");
 	if (o->kind == "record")
 		return OpenMixEngine::busMaskString((uint32_t)obs_data_get_int(o->settings, "audio_buses"));

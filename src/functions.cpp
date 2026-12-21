@@ -20,6 +20,7 @@
 #include "triggers.hpp"
 #include "calls.hpp"
 #include "replay.hpp"
+#include "motion.hpp"
 #include "scoreboard.hpp"
 #include "jingles.hpp"
 #include "production-clock.hpp"
@@ -1240,6 +1241,29 @@ void FunctionRegistry::registerAll()
 		if (!in)
 			return noInput(c);
 		ENGINE->setAutoGain(in->key, !in->autoGain);
+		return FunctionResult::success();
+	});
+	add("NannyCamOn", I, "Input records a clip whenever it sees motion (nanny cam)", true, "",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    Motion::setOn(in->key, true);
+		    return FunctionResult::success();
+	    });
+	add("NannyCamOff", I, "Input stops recording on motion (a clip being recorded is saved)", true, "",
+	    [](const FunctionCall &c) {
+		    Input *in = inputOrProgram(c);
+		    if (!in)
+			    return noInput(c);
+		    Motion::setOn(in->key, false);
+		    return FunctionResult::success();
+	    });
+	add("NannyCamToggle", I, "Toggle recording on motion for Input", true, "", [](const FunctionCall &c) {
+		Input *in = inputOrProgram(c);
+		if (!in)
+			return noInput(c);
+		Motion::setOn(in->key, !in->motionRec);
 		return FunctionResult::success();
 	});
 	add("SetGain", A, "Set Input's extra gain (before its filters). Value = 0 to 20 dB", true, "0-20",

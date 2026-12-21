@@ -4,6 +4,7 @@
 #include "triggers.hpp"
 #include "shortcuts.hpp"
 #include "playlist.hpp"
+#include "motion.hpp"
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "functions.hpp"
@@ -49,6 +50,8 @@ QVector<EventType> TriggerManager::eventTypes()
 		{"MediaEnded", "Media input finished playing (OnCompletion)", true, "", ""},
 		{"MediaStarted", "Media input started playing", true, "", ""},
 		{"ListEnded", "List finished its last ticked item (never while Loop is on); with Auto Next off, when the current clip finishes", true, "", ""},
+		{"MotionStarted", "Nanny cam sees motion (its clip starts recording)", true, "", ""},
+		{"MotionStopped", "Nanny cam: motion over (its clip is saved)", true, "", ""},
 		{"AudioAbove", "Input audio level rises above threshold", true, "threshold dB (e.g. -30)",
 		 "hold ms (e.g. 500)"},
 		{"AudioBelow", "Input audio level falls below threshold (silence)", true, "threshold dB (e.g. -50)",
@@ -104,6 +107,7 @@ QString TriggerManager::eventGroup(const QString &id)
 		{"PreviewIn", "Preview"},                    {"MediaEnded", "Media & lists"},
 		{"MediaStarted", "Media & lists"},           {"ListEnded", "Media & lists"},
 		{"AudioAbove", "Audio level"},               {"AudioBelow", "Audio level"},
+		{"MotionStarted", "Nanny cam"},              {"MotionStopped", "Nanny cam"},
 		{"Timer", "Time"},                           {"TimeOfDay", "Time"},
 		{"StreamingStarted", "Streaming, recording & FTB"}, {"StreamingStopped", "Streaming, recording & FTB"},
 		{"RecordingStarted", "Streaming, recording & FTB"}, {"RecordingStopped", "Streaming, recording & FTB"},
@@ -249,6 +253,10 @@ void TriggerManager::connectEngine()
 	connect(e, &OpenMixEngine::mediaEnded, this, [this](const QString &key) { dispatch("MediaEnded", key); });
 	connect(PLAYLISTS, &Playlists::listEnded, this, [this](const QString &key) { dispatch("ListEnded", key); });
 	connect(e, &OpenMixEngine::mediaStarted, this, [this](const QString &key) { dispatch("MediaStarted", key); });
+	connect(Motion::notifier(), &Motion::Notifier::motionStarted, this,
+		[this](const QString &key) { dispatch("MotionStarted", key); });
+	connect(Motion::notifier(), &Motion::Notifier::motionStopped, this,
+		[this](const QString &key) { dispatch("MotionStopped", key); });
 	connect(e, &OpenMixEngine::ftbChanged, this,
 		[this](bool on) { dispatch(on ? "FadeToBlackOn" : "FadeToBlackOff", QString()); });
 	connect(e, &OpenMixEngine::variableChanged, this,
