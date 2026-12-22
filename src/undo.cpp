@@ -2,9 +2,9 @@
  * Tallyfox Studio - undo / redo. See undo.hpp.
  */
 #include "undo.hpp"
-#include "plugin-support.h"
 
-#include <obs.h>
+#include <obs-module.h>
+#include "plugin-support.h"
 
 #include <QDateTime>
 
