@@ -267,11 +267,14 @@ bool GlobalAudio::lowLatencyRunning()
 QStringList GlobalAudio::describe()
 {
 	QStringList out;
-	out << QStringLiteral("Audio buffering: %1%2")
+	out << QStringLiteral("Audio buffering: %1%2%3")
 		       .arg(lowLatencyRunning() ? QStringLiteral("low latency (fixed)")
 						: QStringLiteral("dynamic (grows up to 960 ms when a source is late)"),
 			    lowLatencySaved() != lowLatencyRunning() ? QStringLiteral(", changes when OBS restarts")
-								      : QString());
+								      : QString(),
+			    bufferingMs() > 0 ? QStringLiteral(", now %1 ms (last grown by '%2')")
+							.arg(QString::number(bufferingMs()), bufferingSource())
+					      : QString());
 	static const char *modes[] = {"Master only", "Master and all buses", "off"};
 	int mode = OpenMixSettings::get().obsGlobalAudio;
 	QString monName;
@@ -299,4 +302,80 @@ QStringList GlobalAudio::describe()
 		out << QStringLiteral("  LOOP: '%1' records the headphone device and is on bus(es) %2")
 			       .arg(loop.sourceName, busList(loop.buses));
 	return out;
+}
+
+/* ---- audio buffering growth ---- */
+
+#include <util/base.h>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <mutex>
+
+namespace {
+log_handler_t g_prevLog = nullptr;
+void *g_prevLogParam = nullptr;
+std::atomic<int> g_bufferingMs{0};
+std::mutex g_bufSourceMutex;
+QString g_bufSource;
+
+void watchLog(int level, const char *format, va_list args, void *param)
+{
+	/* libobs: "adding %d milliseconds of audio buffering, total audio buffering is now %d
+	 * milliseconds (source: %s)\n" */
+	if (format && std::strstr(format, "total audio buffering is now")) {
+		va_list copy;
+		va_copy(copy, args);
+		char line[512];
+		vsnprintf(line, sizeof(line), format, copy);
+		va_end(copy);
+		const char *at = std::strstr(line, "is now ");
+		int total = 0;
+		if (at && std::sscanf(at + 7, "%d", &total) == 1 && total > g_bufferingMs.load()) {
+			g_bufferingMs = total;
+			if (const char *src = std::strstr(line, "(source: ")) {
+				QString name = QString::fromUtf8(src + 9).trimmed();
+				if (name.endsWith(')'))
+					name.chop(1);
+				std::lock_guard<std::mutex> lock(g_bufSourceMutex);
+				g_bufSource = name;
+			}
+		}
+	}
+	if (g_prevLog)
+		g_prevLog(level, format, args, param);
+}
+} // namespace
+
+void GlobalAudio::watchBuffering()
+{
+	if (g_prevLog)
+		return;
+	base_get_log_handler(&g_prevLog, &g_prevLogParam);
+	if (!g_prevLog)
+		return;
+	base_set_log_handler(watchLog, g_prevLogParam);
+}
+
+void GlobalAudio::unwatchBuffering()
+{
+	if (!g_prevLog)
+		return;
+	log_handler_t cur = nullptr;
+	void *curParam = nullptr;
+	base_get_log_handler(&cur, &curParam);
+	if (cur == watchLog) /* another plugin hooked in after: leave the chain alone */
+		base_set_log_handler(g_prevLog, g_prevLogParam);
+	g_prevLog = nullptr;
+}
+
+int GlobalAudio::bufferingMs()
+{
+	return g_bufferingMs.load();
+}
+
+QString GlobalAudio::bufferingSource()
+{
+	std::lock_guard<std::mutex> lock(g_bufSourceMutex);
+	return g_bufSource;
 }

@@ -97,6 +97,7 @@ public:
 	QString add(const Trigger &t);
 	void update(const QString &id, const Trigger &t);
 	void remove(const QString &id);
+	void insertAt(const Trigger &t, int index); /* undo of a removal */
 
 	/* fire a trigger manually (FireTrigger function, UI test button) */
 	bool fire(const QString &idOrName, const QString &inputKey = QString());

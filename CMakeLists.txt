@@ -174,6 +174,7 @@ target_sources(
     src/ui/jingle-pad.cpp
     src/replay.cpp
     src/motion.cpp
+    src/undo.cpp
     src/scoreboard.cpp
     src/jingles.cpp
     src/thirdparty/qrcodegen.cpp

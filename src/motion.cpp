@@ -6,6 +6,7 @@
 #include "engine.hpp"
 #include "outputs.hpp"
 #include "plugin-support.h"
+#include "undo.hpp"
 
 #include <obs.hpp>
 #include <graphics/graphics.h>
@@ -448,6 +449,10 @@ void setOn(const QString &key, bool on)
 	Input *in = ENGINE->inputByKey(key);
 	if (!in || in->motionRec == on)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			(on ? "Nanny cam on: " : "Nanny cam off: ") + in->title, [key, on]() { setOn(key, !on); },
+			[key, on]() { setOn(key, on); });
 	in->motionRec = on;
 	if (!on)
 		OUTPUTS->removeMotionRecorder(key);
@@ -461,7 +466,12 @@ void setSensitivity(const QString &key, int sens)
 	Input *in = ENGINE->inputByKey(key);
 	if (!in)
 		return;
-	in->motionSens = std::clamp(sens, 1, 10);
+	sens = std::clamp(sens, 1, 10);
+	if (Undo::recording() && in->motionSens != sens)
+		Undo::push(
+			"Motion sensitivity: " + in->title, [key, was = in->motionSens]() { setSensitivity(key, was); },
+			[key, sens]() { setSensitivity(key, sens); }, "motionSens:" + key);
+	in->motionSens = sens;
 	sync();
 	emit ENGINE->inputUpdated(key);
 }
@@ -471,7 +481,12 @@ void setAfterSeconds(const QString &key, int sec)
 	Input *in = ENGINE->inputByKey(key);
 	if (!in)
 		return;
-	in->motionAfterSec = std::clamp(sec, 2, 600);
+	sec = std::clamp(sec, 2, 600);
+	if (Undo::recording() && in->motionAfterSec != sec)
+		Undo::push(
+			"Motion stop delay: " + in->title, [key, was = in->motionAfterSec]() { setAfterSeconds(key, was); },
+			[key, sec]() { setAfterSeconds(key, sec); }, "motionAfter:" + key);
+	in->motionAfterSec = sec;
 	emit ENGINE->inputUpdated(key);
 }
 

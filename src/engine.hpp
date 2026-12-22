@@ -189,6 +189,11 @@ public:
 	QString duplicateInput(const QString &key);
 	/* inputs saved in another project ("inputs" of its Tallyfox data), with new keys */
 	QStringList importInputs(obs_data_array_t *inputs, const QSet<QString> &onlyKeys = {});
+	/* undo: one input as saved (without uuids), putting one back, and recording an added one */
+	void saveInput(const Input *in, obs_data_t *o) const;
+	OBSData snapshotInput(const QString &key) const;
+	void restoreSnapshot(obs_data_t *snap, int index, const QVector<QPair<QString, int>> &shownIn);
+	void recordAdded(const QString &key);
 
 	/* layers */
 	void setLayer(const QString &inputKey, int layer, const QString &layerInputKey);

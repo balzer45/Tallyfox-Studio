@@ -3,6 +3,16 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.41.0
+
+- **Undo / Redo.** ↶ and ↷ in the bottom bar, Ctrl+Z / Ctrl+Shift+Z (⌘ on a Mac, also in the popped-out mixer), and `Undo` / `Redo` functions for shortcuts and Companion. They undo edits: adding, removing, duplicating, renaming and moving inputs, layers, input settings, the mixer (a fader drag is one step), triggers, transitions and overlay settings. Live switching (cuts, transitions, overlays going on and off air) is never undone. Opening a project starts a fresh history.
+- **Sound running late is now shown.** When a late source makes OBS hold all the sound back (up to about a second, until OBS restarts), so the Master and bus meters, the headphones and the stream run behind the picture, a yellow **⚠ Sound … ms late** button appears in the bottom bar. Clicking it names the source and turns on low-latency audio for the next start, which keeps the delay away. The debug report shows the delay too.
+- **Smoother title animations.** Titles now move on the video frame's own clock, so every frame steps by the same amount and Program, Preview and the multiview agree. Tickers and wipes move by fractions of a pixel instead of jumping a whole pixel. Clocks and countdowns no longer hold up a video frame while their new time is drawn.
+- **Layer tally without the dashed border.** An input that is only on air as a layer of another input now shows just its tinted name (green in Preview, red in Program).
+- **Quick Play removed from input tiles.** The row under each input is now × / Cut / Audio. Quick Play is still the button between Preview and Output and a function for shortcuts, triggers and Companion.
+- **vMix import (experimental): audio follows video.** Each input's Auto Mixing setting now carries over for every kind of input: on becomes audio-follows-video, off becomes always on. Audio devices and calls with no setting stay always on, as in vMix.
+- **vMix import (experimental): overlay positions.** Overlay channels now come over fullscreen or as a PIP box at vMix's position and size. Stinger overlays, opacity, borders, 3D rotation and auto-hide have no Tallyfox equivalent and are listed in the import report.
+
 ## 0.40.0
 
 ### Changed

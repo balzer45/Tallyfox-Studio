@@ -11,6 +11,7 @@
 #include <util/platform.h>
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
+#include <graphics/vec2.h>
 #include <obs.hpp>
 
 #include <QCoreApplication>
@@ -47,12 +48,13 @@ struct Title {
 	std::vector<Layer> layers;
 	std::vector<CountdownState> countdowns;
 	gs_effect_t *effect = nullptr;
-	gs_eparam_t *pImage = nullptr, *pOpacity = nullptr;
+	gs_eparam_t *pImage = nullptr, *pOpacity = nullptr, *pClip = nullptr;
 
 	int animDir = 1;            /* 1 in, -1 out */
 	uint64_t animStart = 0;     /* 0: fully in (preview, idle) */
 	uint64_t scrollStart = 0;
 	bool hasClocks = false;
+	uint64_t gen = 0; /* bumped when the design changes: a clock picture drawn meanwhile is stale */
 };
 
 std::mutex g_regMutex;
@@ -71,26 +73,34 @@ const char *kEffect = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform float opacity;
+uniform float2 clipX; /* visible x range in the sprite's own pixels: soft, sub-pixel edges */
 sampler_state def_sampler {
 	Filter   = Linear;
 	AddressU = Clamp;
 	AddressV = Clamp;
 };
-struct VertInOut {
+struct VertIn {
 	float4 pos : POSITION;
 	float2 uv  : TEXCOORD0;
 };
-VertInOut VSDefault(VertInOut vert_in)
+struct VertOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+	float2 local : TEXCOORD1;
+};
+VertOut VSDefault(VertIn vert_in)
 {
-	VertInOut vert_out;
+	VertOut vert_out;
 	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
 	vert_out.uv  = vert_in.uv;
+	vert_out.local = vert_in.pos.xy;
 	return vert_out;
 }
-float4 PSDraw(VertInOut vert_in) : TARGET
+float4 PSDraw(VertOut vert_in) : TARGET
 {
 	float4 c = image.Sample(def_sampler, vert_in.uv);
-	c.a *= opacity;
+	float cover = saturate(vert_in.local.x - clipX.x + 0.5) * saturate(clipX.y - vert_in.local.x + 0.5);
+	c.a *= opacity * cover;
 	return c;
 }
 technique Draw
@@ -157,11 +167,56 @@ void redraw(Title *t, bool onlyClocks)
 
 void clockTick()
 {
+	/* clocks and countdowns: find what changed under the title's lock, but draw the new text
+	 * outside it, so the video thread never waits on a picture being drawn (a held-up frame) */
+	struct Job {
+		size_t index;
+		TitleElement element;
+		QString text, shown;
+		QImage image;
+	};
 	std::lock_guard<std::mutex> g(g_regMutex);
 	for (Title *t : g_titles) {
+		std::vector<Job> jobs;
+		uint64_t gen = 0;
+		{
+			std::lock_guard<std::mutex> lk(t->m);
+			if (!t->hasClocks)
+				continue;
+			gen = t->gen;
+			for (size_t i = 0; i < t->doc.elements.size() && i < t->layers.size() &&
+					   i < t->countdowns.size();
+			     i++) {
+				const TitleElement &e = t->doc.elements[i];
+				if (!e.isLive())
+					continue;
+				QColor color;
+				const QString text = TitleRender::textNow(e, remainMs(t->countdowns[i]), &color);
+				const QString shown = color == e.color ? text
+								       : text + QChar(0) + color.name(QColor::HexArgb);
+				const Layer &l = t->layers[i];
+				if (shown == l.text && (l.tex || l.dirty))
+					continue;
+				Job j{i, e, text, shown, QImage()};
+				j.element.color = color;
+				jobs.push_back(std::move(j));
+			}
+		}
+		if (jobs.empty())
+			continue;
+		for (Job &j : jobs)
+			j.image = TitleRender::element(j.element, j.text);
 		std::lock_guard<std::mutex> lk(t->m);
-		if (t->hasClocks)
-			redraw(t, true);
+		if (t->gen != gen)
+			continue; /* redesigned meanwhile: update() drew it already */
+		for (Job &j : jobs) {
+			if (j.index >= t->layers.size())
+				continue;
+			Layer &l = t->layers[j.index];
+			l.text = j.shown;
+			l.pending = std::move(j.image);
+			l.dirty = true;
+		}
 	}
 }
 
@@ -207,6 +262,7 @@ void update(void *data, obs_data_t *settings)
 	std::lock_guard<std::mutex> lk(t->m);
 	const bool resized = d.elements.size() != t->doc.elements.size();
 	t->doc = std::move(d);
+	t->gen++;
 	if (resized) {
 		/* element list changed shape: countdowns restart from their lengths */
 		t->countdowns.clear();
@@ -299,9 +355,15 @@ void render(void *data, gs_effect_t *)
 			return;
 		t->pImage = gs_effect_get_param_by_name(t->effect, "image");
 		t->pOpacity = gs_effect_get_param_by_name(t->effect, "opacity");
+		t->pClip = gs_effect_get_param_by_name(t->effect, "clipX");
 	}
 
-	const uint64_t now = os_gettime_ns();
+	/* animate on the video frame's own time, not the moment this draw happens: every frame
+	 * moves by the same step, and Program, Preview and the multiview show the same position */
+	uint64_t now = obs_get_video_frame_time();
+	if (!now)
+		now = os_gettime_ns();
+	auto since = [now](uint64_t start) { return now > start ? (double)(now - start) : 0.0; };
 	const bool prevSrgb = gs_framebuffer_srgb_enabled();
 	gs_enable_framebuffer_srgb(false);
 	gs_blend_state_push();
@@ -331,7 +393,7 @@ void render(void *data, gs_effect_t *)
 		double p = 1.0;
 		const QString &anim = t->animDir > 0 ? e.animIn : e.animOut;
 		if (t->animStart) {
-			const double ms = (double)(now - t->animStart) / 1e6 - e.delayMs;
+			const double ms = since(t->animStart) / 1e6 - e.delayMs;
 			double lin = anim == "none" ? (ms >= 0 ? 1.0 : 0.0)
 						    : std::clamp(ms / std::max(1, e.animMs), 0.0, 1.0);
 			if (t->animDir < 0)
@@ -378,35 +440,35 @@ void render(void *data, gs_effect_t *)
 			gs_matrix_translate3f(-cx, -cy, 0.0f);
 		}
 
+		/* tickers and wipes move by fractions of a pixel (a whole-pixel crop steps 3, 4, 3 px
+		 * a frame and judders): the shader fades the edge over one pixel */
 		const bool scrolling = e.isTextual() && e.scrollSpeed > 0;
-		while (gs_effect_loop(t->effect, "Draw")) {
-			if (scrolling) {
-				/* ticker: the text enters at the right edge and leaves at the left */
-				const double w = e.rect.width();
-				const double L = l.texW + w;
-				const double off = std::fmod((double)(now - t->scrollStart) / 1e9 * e.scrollSpeed, L);
-				const double textX = w - off;
-				const double s0 = std::max(0.0, -textX);
-				const double s1 = std::min((double)l.texW, w - textX);
-				if (s1 > s0 + 0.5) {
-					gs_matrix_push();
-					gs_matrix_translate3f((float)std::max(0.0, textX), 0.0f, 0.0f);
-					gs_draw_sprite_subregion(l.tex, 0, (uint32_t)s0, 0, (uint32_t)(s1 - s0),
-								 (uint32_t)l.texH);
-					gs_matrix_pop();
-				}
-			} else if (wipe < 1.0) {
-				const uint32_t cw = (uint32_t)std::lround(l.texW * wipe);
-				if (cw > 0) {
-					const uint32_t x0 = wipeFromRight ? (uint32_t)l.texW - cw : 0;
-					gs_matrix_push();
-					gs_matrix_translate3f((float)x0, 0.0f, 0.0f);
-					gs_draw_sprite_subregion(l.tex, 0, x0, 0, cw, (uint32_t)l.texH);
-					gs_matrix_pop();
-				}
-			} else {
+		double drawX = 0.0, clip0 = -1e7, clip1 = 1e7;
+		bool draw = true;
+		if (scrolling) {
+			/* ticker: the text enters at the right edge and leaves at the left */
+			const double w = e.rect.width();
+			const double L = l.texW + w;
+			const double off = std::fmod(since(t->scrollStart) / 1e9 * e.scrollSpeed, L);
+			drawX = w - off;
+			clip0 = -drawX;
+			clip1 = w - drawX;
+		} else if (wipe < 1.0) {
+			const double cw = l.texW * wipe;
+			draw = cw > 0.0;
+			if (wipeFromRight)
+				clip0 = l.texW - cw;
+			else
+				clip1 = cw;
+		}
+		if (draw) {
+			vec2 clip;
+			vec2_set(&clip, (float)clip0, (float)clip1);
+			gs_effect_set_vec2(t->pClip, &clip);
+			if (drawX != 0.0)
+				gs_matrix_translate3f((float)drawX, 0.0f, 0.0f);
+			while (gs_effect_loop(t->effect, "Draw"))
 				gs_draw_sprite(l.tex, 0, 0, 0);
-			}
 		}
 		gs_matrix_pop();
 	}

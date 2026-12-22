@@ -285,6 +285,10 @@ struct VOverlay {
 	Pos pos;
 	bool pip = false;
 	QString input;
+	/* what Tallyfox's overlay channels don't have: reported */
+	bool stinger = false, border = false, rotated = false;
+	double alpha = 1.0;
+	int autoHideMs = 0;
 };
 
 struct VShortcut {
@@ -502,11 +506,24 @@ void readOverlays(const Node &o, Project &p)
 			v.duration = t.toInt();
 		else if (what == QLatin1String("Input") && t != kNoKey)
 			v.input = t;
+		else if (what == QLatin1String("Mode"))
+			v.stinger = t.toInt() == 1;
+		else if (what == QLatin1String("Alpha"))
+			v.alpha = num(t, 1.0);
+		else if (what == QLatin1String("DisplayDuration"))
+			v.autoHideMs = t.toInt();
+		else if (what == QLatin1String("BorderThickness"))
+			v.border = v.border || num(t, 0) > 0;
 		else if (what == QLatin1String("MatrixPosition")) {
 			Node mp;
 			if (parseText(t, mp)) {
 				v.pos = readPos(mp);
 				v.pip = !v.pos.isDefault();
+				const Node *b = mp.child("Border");
+				v.border = v.border || (b && truthy(b->childText("Enabled")) && num(b->childText("Thickness"), 0) > 0);
+				if (const Node *r = mp.child("Rotate"))
+					v.rotated = num(r->childText("X"), 0) != 0 || num(r->childText("Y"), 0) != 0 ||
+						    num(r->childText("Z"), 0) != 0;
 			}
 		}
 	}
@@ -2351,7 +2368,10 @@ void Builder::applyCommon(int i, const QString &key)
 		ENGINE->setAudioBuses(key, mask);
 		if (in.flag("BusF") || in.flag("BusG"))
 			look(i, "it went to vMix bus F or G; Tallyfox has buses A to E.");
-		ENGINE->setAudioAlwaysOn(key, !in.flag("AutoAudioMixing", true) || in.type == 7 || in.type == 6000);
+		/* vMix's Auto Mixing is AFV: on, heard while live; off, always heard. The project says which;
+		 * without it, vMix's own default: on, except audio devices and calls (always heard) */
+		const bool autoMix = in.flag("AutoAudioMixing", in.type != 7 && in.type != 6000);
+		ENGINE->setAudioAlwaysOn(key, !autoMix);
 		if (ENGINE->hasSendLevels(key))
 			for (int b = 0; b < kAudioBuses; b++) {
 				const QString attr = b == 0 ? QStringLiteral("BusMVolumeF")
@@ -2500,10 +2520,33 @@ void Builder::overlays()
 			ENGINE->setOverlayChannelCount(ch + 1);
 		const int ms = std::clamp(o.duration, 0, 10000);
 		ENGINE->setOverlayEffect(ch, obsEffect(o.effect, ms), std::max(ms, 1));
+		/* fullscreen or a box where vMix had it (a channel that was a box here before goes
+		 * fullscreen when vMix's is) */
 		if (o.pip)
-			ENGINE->setOverlayPosition(ch, true, std::clamp(o.pos.x(), -1.0, 1.0),
-						   std::clamp(o.pos.y(), -1.0, 1.0), std::clamp(o.pos.zx, 0.01, 1.0),
-						   std::clamp(o.pos.zy, 0.01, 1.0));
+			ENGINE->setOverlayPosition(ch, true, std::clamp(o.pos.x(), -0.5, 1.0),
+						   std::clamp(o.pos.y(), -0.5, 1.0), std::clamp(o.pos.zx, 0.02, 1.0),
+						   std::clamp(o.pos.zy, 0.02, 1.0));
+		else
+			ENGINE->setOverlayFullscreen(ch);
+		QStringList missing;
+		if (o.stinger)
+			missing << "a stinger";
+		if (o.alpha < 0.999)
+			missing << QStringLiteral("%1% opacity").arg(qRound(o.alpha * 100));
+		if (o.border)
+			missing << "a border";
+		if (o.rotated)
+			missing << "a 3D rotation";
+		if (o.autoHideMs > 0)
+			missing << QStringLiteral("going out by itself after %1 s").arg(o.autoHideMs / 1000.0, 0, 'g', 3);
+		if (o.pip && std::abs(o.pos.zx - o.pos.zy) > 0.01)
+			missing << "a box stretched out of shape (it keeps the picture's shape here)";
+		if (!missing.isEmpty())
+			report.look << QStringLiteral("Overlay %1 had %2 in vMix; Tallyfox's overlay channels don't, so it "
+						      "is a plain %3 here.")
+					       .arg(ch + 1)
+					       .arg(missing.join(", "))
+					       .arg(o.pip ? "box" : "fullscreen overlay");
 		const QString k = m_keyMap.value(o.input);
 		if (!k.isEmpty()) {
 			ENGINE->overlayIn(ch, k);

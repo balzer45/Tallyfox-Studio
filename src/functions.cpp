@@ -2,6 +2,7 @@
  * Tallyfox Studio - function registry implementation
  */
 #include "functions.hpp"
+#include "undo.hpp"
 #include <QGuiApplication>
 #include <QRegularExpression>
 #include <QScreen>
@@ -2889,6 +2890,15 @@ void FunctionRegistry::registerAll()
 	add("ReplaySave", X, "Save the replay buffer", false, "", [](const FunctionCall &) {
 		obs_frontend_replay_buffer_save();
 		return FunctionResult::success();
+	});
+	add("Undo", X,
+	    "Undo the last edit (inputs, layers, the mixer, triggers...). Cuts, transitions and overlays are "
+	    "not undone.",
+	    false, "", [](const FunctionCall &) {
+		    return Undo::undo() ? FunctionResult::success() : FunctionResult::fail("Nothing to undo");
+	    });
+	add("Redo", X, "Redo the last edit that was undone", false, "", [](const FunctionCall &) {
+		return Undo::redo() ? FunctionResult::success() : FunctionResult::fail("Nothing to redo");
 	});
 	add("OpenMonitor", X,
 	    "Open a monitor wall (every mix, overlay channel, output and input). Value = screen number for "

@@ -229,6 +229,7 @@ public:
 protected:
 	bool eventFilter(QObject *obj, QEvent *ev) override;
 	void resizeEvent(class QResizeEvent *ev) override;
+	void keyPressEvent(class QKeyEvent *ev) override;
 
 public:
 
@@ -340,6 +341,10 @@ private:
 	QPushButton *m_multiBtn = nullptr;
 
 	QPushButton *m_recBtn, *m_streamBtn, *m_extBtn, *m_vcamBtn;
+	QPushButton *m_undoBtn = nullptr, *m_redoBtn = nullptr;
+	bool undoKey(class QKeyEvent *ev); /* Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y */
+	void runUndo(bool redo);
+	void refreshUndo();
 	/* after the Record button's recording ends: a small file icon in the button that opens
 	 * the folder the file went to */
 	QToolButton *m_recFileBtn = nullptr;
@@ -359,6 +364,8 @@ private:
 	void placeRecNameBox();
 	void revertRecName();
 	QLabel *m_stats;
+	QPushButton *m_lateSound = nullptr; /* OBS's audio buffering grew: sound runs behind */
+	void explainLateSound();
 	class ClickLabel *m_clock;
 	QTimer m_timer;
 	QVector<QPointer<ProjectorWindow>> m_projectors;

@@ -14,6 +14,7 @@
  * overlays, giving a clean program feed for external outputs.
  */
 #include "engine.hpp"
+#include "undo.hpp"
 #include "input-delay.hpp"
 #include "settings.hpp"
 #include "program-source.hpp"
@@ -485,6 +486,7 @@ void OpenMixEngine::shutdown()
 	ProgramSource::setProgram(nullptr);
 	if (!m_initialized)
 		return;
+	Undo::clear(); /* its steps hold sources and refer to these inputs */
 	m_initialized = false;
 	m_pendingTakes.clear();
 	InputProps::clear(); /* holds OBS data */
@@ -878,6 +880,7 @@ QString OpenMixEngine::addInput(obs_source_t *source, const QString &title, cons
 	if (m_previewKey.isEmpty())
 		setPreview(key);
 	emit inputsChanged();
+	recordAdded(key);
 	return key;
 }
 
@@ -914,6 +917,21 @@ void OpenMixEngine::removeInput(const QString &key, bool keepSource)
 	int idx = indexOf(key);
 	if (idx < 0)
 		return;
+	/* undo puts it back as it is now, where it is, in the layers that show it; with what the
+	 * handlers below take with it (its triggers...) in the same step */
+	Undo::Group undoGroup;
+	if (!keepSource && Undo::recording()) {
+		QVector<QPair<QString, int>> shownIn;
+		for (auto &other : m_inputs)
+			for (int l = 0; l < kMaxLayers; l++)
+				if (other->layers[l].inputKey == key)
+					shownIn.append({other->key, l});
+		auto snap = std::make_shared<OBSData>(snapshotInput(key));
+		Undo::push(
+			"Remove input: " + m_inputs[idx]->title,
+			[snap, idx, shownIn]() { ENGINE->restoreSnapshot(*snap, idx, shownIn); },
+			[key]() { ENGINE->removeInput(key); });
+	}
 	emit inputAboutToBeRemoved(key, keepSource);
 	idx = indexOf(key); /* a handler could have changed the list */
 	if (idx < 0)
@@ -1045,6 +1063,10 @@ void OpenMixEngine::moveInput(const QString &key, int newIndex)
 	newIndex = std::clamp(newIndex, 0, (int)m_inputs.size() - 1);
 	if (idx == newIndex)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Move input: " + m_inputs[idx]->title, [key, idx]() { ENGINE->moveInput(key, idx); },
+			[key, newIndex]() { ENGINE->moveInput(key, newIndex); });
 	auto ptr = std::move(m_inputs[idx]);
 	m_inputs.erase(m_inputs.begin() + idx);
 	m_inputs.insert(m_inputs.begin() + newIndex, std::move(ptr));
@@ -1054,8 +1076,12 @@ void OpenMixEngine::moveInput(const QString &key, int newIndex)
 void OpenMixEngine::renameInput(const QString &key, const QString &title)
 {
 	Input *in = inputByKey(key);
-	if (!in || title.isEmpty())
+	if (!in || title.isEmpty() || title == in->title)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Rename input: " + title, [key, was = in->title]() { ENGINE->renameInput(key, was); },
+			[key, title]() { ENGINE->renameInput(key, title); });
 	in->title = title;
 	obs_source_set_name(in->source, title.toUtf8().constData());
 	emit inputUpdated(key);
@@ -1068,6 +1094,7 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 	if (!in)
 		return QString();
 	QString title = in->title + " (copy)";
+	auto noUndo = std::make_unique<Undo::Pause>(); /* one step for the new input, recorded below */
 	OBSDataAutoRelease settings = obs_source_get_settings(in->source);
 	OBSDataAutoRelease copy = obs_data_create();
 	obs_data_apply(copy, settings);
@@ -1121,6 +1148,8 @@ QString OpenMixEngine::duplicateInput(const QString &key)
 		dup->layers[l].cropB = in->layers[l].cropB;
 		applyLayer(dup, l);
 	}
+	noUndo.reset();
+	recordAdded(newKey);
 	emit inputDuplicated(key, newKey);
 	emit inputUpdated(newKey);
 	return newKey;
@@ -1238,6 +1267,11 @@ void OpenMixEngine::setLayer(const QString &inputKey, int layer, const QString &
 	Input *in = inputByKey(inputKey);
 	if (!in || layer < 0 || layer >= kMaxLayers)
 		return;
+	if (Undo::recording() && in->layers[layer].inputKey != layerInputKey)
+		Undo::push(
+			QStringLiteral("Layer %1: %2").arg(layer + 1).arg(in->title),
+			[inputKey, layer, was = in->layers[layer].inputKey]() { ENGINE->setLayer(inputKey, layer, was); },
+			[inputKey, layer, layerInputKey]() { ENGINE->setLayer(inputKey, layer, layerInputKey); });
 	in->layers[layer].inputKey = layerInputKey;
 	/* re-add all layers above so stacking stays correct */
 	for (int l = layer; l < kMaxLayers; l++)
@@ -1251,6 +1285,11 @@ void OpenMixEngine::setLayerEnabled(const QString &inputKey, int layer, bool ena
 	Input *in = inputByKey(inputKey);
 	if (!in || layer < 0 || layer >= kMaxLayers)
 		return;
+	if (Undo::recording() && in->layers[layer].enabled != enabled)
+		Undo::push(
+			QStringLiteral("Layer %1 %2: %3").arg(layer + 1).arg(enabled ? "on" : "off").arg(in->title),
+			[inputKey, layer, enabled]() { ENGINE->setLayerEnabled(inputKey, layer, !enabled); },
+			[inputKey, layer, enabled]() { ENGINE->setLayerEnabled(inputKey, layer, enabled); });
 	in->layers[layer].enabled = enabled;
 	if (in->layers[layer].item)
 		obs_sceneitem_set_visible(in->layers[layer].item, enabled);
@@ -1265,6 +1304,14 @@ void OpenMixEngine::setLayerRect(const QString &inputKey, int layer, double x, d
 	if (!in || layer < 0 || layer >= kMaxLayers)
 		return;
 	InputLayer &l = in->layers[layer];
+	if (Undo::recording() && (l.x != x || l.y != y || l.w != w || l.h != h))
+		Undo::push(
+			QStringLiteral("Layer %1 position: %2").arg(layer + 1).arg(in->title),
+			[inputKey, layer, x = l.x, y = l.y, w = l.w, h = l.h]() {
+				ENGINE->setLayerRect(inputKey, layer, x, y, w, h);
+			},
+			[inputKey, layer, x, y, w, h]() { ENGINE->setLayerRect(inputKey, layer, x, y, w, h); },
+			QStringLiteral("layerRect:%1:%2").arg(inputKey).arg(layer));
 	l.x = x;
 	l.y = y;
 	l.w = std::max(0.001, w);
@@ -1286,6 +1333,14 @@ void OpenMixEngine::setLayerCrop(const QString &inputKey, int layer, double cl, 
 	if (!in || layer < 0 || layer >= kMaxLayers)
 		return;
 	InputLayer &l = in->layers[layer];
+	if (Undo::recording() && (l.cropL != cl || l.cropT != ct || l.cropR != cr || l.cropB != cb))
+		Undo::push(
+			QStringLiteral("Layer %1 crop: %2").arg(layer + 1).arg(in->title),
+			[inputKey, layer, a = l.cropL, b = l.cropT, c = l.cropR, d = l.cropB]() {
+				ENGINE->setLayerCrop(inputKey, layer, a, b, c, d);
+			},
+			[inputKey, layer, cl, ct, cr, cb]() { ENGINE->setLayerCrop(inputKey, layer, cl, ct, cr, cb); },
+			QStringLiteral("layerCrop:%1:%2").arg(inputKey).arg(layer));
 	l.cropL = cl;
 	l.cropT = ct;
 	l.cropR = cr;
@@ -1301,6 +1356,12 @@ void OpenMixEngine::setInputZoomPan(const QString &inputKey, double zoom, double
 	if (!in)
 		return;
 	const bool hadLook = in->hasOwnLook();
+	if (Undo::recording() && (in->zoom != zoom || in->panX != panX || in->panY != panY))
+		Undo::push(
+			"Zoom / position: " + in->title,
+			[inputKey, z = in->zoom, x = in->panX, y = in->panY]() { ENGINE->setInputZoomPan(inputKey, z, x, y); },
+			[inputKey, zoom, panX, panY]() { ENGINE->setInputZoomPan(inputKey, zoom, panX, panY); },
+			"zoom:" + inputKey);
 	in->zoom = std::clamp(zoom, 0.0, 5.0);
 	in->panX = std::clamp(panX, -2.0, 2.0);
 	in->panY = std::clamp(panY, -2.0, 2.0);
@@ -1531,6 +1592,11 @@ void OpenMixEngine::setTransitionEffect(int button, const QString &type)
 		return;
 	if (m_transitions[button].type == type)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			QStringLiteral("Transition %1 effect").arg(button + 1),
+			[button, was = m_transitions[button].type]() { ENGINE->setTransitionEffect(button, was); },
+			[button, type]() { ENGINE->setTransitionEffect(button, type); });
 	m_transitions[button].type = type;
 	rebuildTransitionSource(button);
 	emit transitionSettingsChanged();
@@ -1540,7 +1606,14 @@ void OpenMixEngine::setTransitionDuration(int button, int ms)
 {
 	if (button < 0 || button >= kTransitionButtons)
 		return;
-	m_transitions[button].durationMs = std::clamp(ms, 0, 60000);
+	ms = std::clamp(ms, 0, 60000);
+	if (Undo::recording() && m_transitions[button].durationMs != ms)
+		Undo::push(
+			QStringLiteral("Transition %1 duration").arg(button + 1),
+			[button, was = m_transitions[button].durationMs]() { ENGINE->setTransitionDuration(button, was); },
+			[button, ms]() { ENGINE->setTransitionDuration(button, ms); },
+			QStringLiteral("transDur:%1").arg(button));
+	m_transitions[button].durationMs = ms;
 	emit transitionSettingsChanged();
 }
 
@@ -1557,7 +1630,12 @@ void OpenMixEngine::openTransitionProperties(int button)
 
 void OpenMixEngine::setOverlayChannelCount(int count)
 {
-	m_overlayCount = std::clamp(count, 1, kMaxOverlayChannels);
+	count = std::clamp(count, 1, kMaxOverlayChannels);
+	if (Undo::recording() && count != m_overlayCount)
+		Undo::push(
+			"Overlay channels", [was = m_overlayCount]() { ENGINE->setOverlayChannelCount(was); },
+			[count]() { ENGINE->setOverlayChannelCount(count); });
+	m_overlayCount = count;
 	for (int ch = 0; ch < kMaxOverlayChannels; ch++) {
 		if (m_overlays[ch].item)
 			obs_sceneitem_set_visible(m_overlays[ch].item, ch < m_overlayCount);
@@ -1600,6 +1678,12 @@ void OpenMixEngine::setOverlayPosition(int ch, bool pip, double x, double y, dou
 	if (ch < 0 || ch >= kMaxOverlayChannels)
 		return;
 	OverlayChannel &o = m_overlays[ch];
+	if (Undo::recording() && (o.pip != pip || o.x != x || o.y != y || o.w != w || o.h != h))
+		Undo::push(
+			QStringLiteral("Overlay %1 position").arg(ch + 1),
+			[ch, p = o.pip, x = o.x, y = o.y, w = o.w, h = o.h]() { ENGINE->setOverlayPosition(ch, p, x, y, w, h); },
+			[ch, pip, x, y, w, h]() { ENGINE->setOverlayPosition(ch, pip, x, y, w, h); },
+			QStringLiteral("ovPos:%1").arg(ch));
 	o.pip = pip;
 	o.w = std::clamp(w, 0.02, 1.0);
 	o.h = std::clamp(h, 0.02, 1.0);
@@ -1751,7 +1835,14 @@ void OpenMixEngine::setOverlayEffect(int ch, const QString &type, int durationMs
 	if (ch < 0 || ch >= kMaxOverlayChannels)
 		return;
 	OverlayChannel &o = m_overlays[ch];
-	o.durationMs = std::clamp(durationMs, 0, 60000);
+	durationMs = std::clamp(durationMs, 0, 60000);
+	if (Undo::recording() && (o.type != type || o.durationMs != durationMs))
+		Undo::push(
+			QStringLiteral("Overlay %1 effect").arg(ch + 1),
+			[ch, t = o.type, d = o.durationMs]() { ENGINE->setOverlayEffect(ch, t, d); },
+			[ch, type, durationMs]() { ENGINE->setOverlayEffect(ch, type, durationMs); },
+			QStringLiteral("ovFx:%1").arg(ch));
+	o.durationMs = durationMs;
 	if (o.type != type) {
 		o.type = type;
 		rebuildOverlaySource(ch);
@@ -1909,6 +2000,10 @@ void OpenMixEngine::setAudioBuses(const QString &key, uint32_t mask)
 	Input *in = inputByKey(key);
 	if (!in)
 		return;
+	if (Undo::recording() && in->audioBuses != (mask & kAllAudioBuses))
+		Undo::push(
+			"Buses: " + in->title, [key, was = in->audioBuses]() { ENGINE->setAudioBuses(key, was); },
+			[key, mask]() { ENGINE->setAudioBuses(key, mask); });
 	in->audioBuses = mask & kAllAudioBuses;
 	applyAudioRouting(in);
 	emit inputUpdated(key);
@@ -1927,6 +2022,10 @@ void OpenMixEngine::setHideInMixer(const QString &key, bool hide)
 	Input *in = inputByKey(key);
 	if (!in || in->hideInMixer == hide)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			(hide ? "Hide in mixer: " : "Show in mixer: ") + in->title,
+			[key, hide]() { ENGINE->setHideInMixer(key, !hide); }, [key, hide]() { ENGINE->setHideInMixer(key, hide); });
 	in->hideInMixer = hide;
 	emit inputUpdated(key); /* saved with the project */
 	emit mixerHiddenChanged();
@@ -1941,6 +2040,11 @@ void OpenMixEngine::setAirPlayback(const QString &key, bool play, bool pause, bo
 	if (!isClip(in))
 		return;
 	const bool was = in->airManaged();
+	if (Undo::recording() && (in->airPlay != play || in->airPause != pause || in->airRestart != restart))
+		Undo::push(
+			"On-air playback: " + in->title,
+			[key, a = in->airPlay, b = in->airPause, c = in->airRestart]() { ENGINE->setAirPlayback(key, a, b, c); },
+			[key, play, pause, restart]() { ENGINE->setAirPlayback(key, play, pause, restart); });
 	in->airPlay = play;
 	in->airPause = pause;
 	in->airRestart = restart;
@@ -2080,6 +2184,10 @@ void OpenMixEngine::setOverlayAudio(const QString &key, bool on)
 	Input *in = inputByKey(key);
 	if (!in || in->overlayAudio == on)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Overlay audio: " + in->title, [key, on]() { ENGINE->setOverlayAudio(key, !on); },
+			[key, on]() { ENGINE->setOverlayAudio(key, on); });
 	in->overlayAudio = on;
 	for (int ch = 0; ch < m_overlayCount; ch++)
 		if (m_overlays[ch].inputKey == key && m_overlays[ch].source)
@@ -2094,6 +2202,10 @@ void OpenMixEngine::setAudioAlwaysOn(const QString &key, bool on)
 	Input *in = inputByKey(key);
 	if (!in)
 		return;
+	if (Undo::recording() && in->audioAlwaysOn != on)
+		Undo::push(
+			"AFV: " + in->title, [key, on]() { ENGINE->setAudioAlwaysOn(key, !on); },
+			[key, on]() { ENGINE->setAudioAlwaysOn(key, on); });
 	in->audioAlwaysOn = on;
 	refreshAudioBus();
 	emit inputUpdated(key);
@@ -2118,6 +2230,13 @@ void OpenMixEngine::setVolume(const QString &key, double percent)
 	if (QTimer *t = m_volumeFades.take(key)) {
 		t->stop();
 		t->deleteLater();
+	}
+	if (Undo::recording()) {
+		const double was = mulToPercent(obs_source_get_volume(in->source));
+		if (std::fabs(was - std::clamp(percent, 0.0, 100.0)) > 0.01)
+			Undo::push(
+				"Fader: " + in->title, [key, was]() { ENGINE->setVolume(key, was); },
+				[key, percent]() { ENGINE->setVolume(key, percent); }, "vol:" + key);
 	}
 	obs_source_set_volume(in->source, percentToMul(percent));
 	emit inputUpdated(key);
@@ -2167,6 +2286,10 @@ void OpenMixEngine::setMuted(const QString &key, bool muted)
 	Input *in = inputByKey(key);
 	if (!in)
 		return;
+	if (Undo::recording() && obs_source_muted(in->source) != muted)
+		Undo::push(
+			(muted ? "Mute: " : "Unmute: ") + in->title, [key, muted]() { ENGINE->setMuted(key, !muted); },
+			[key, muted]() { ENGINE->setMuted(key, muted); });
 	obs_source_set_muted(in->source, muted);
 	emit inputUpdated(key);
 }
@@ -2176,6 +2299,10 @@ void OpenMixEngine::setAutoGain(const QString &key, bool on)
 	Input *in = inputByKey(key);
 	if (!in || in->autoGain == on)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			QStringLiteral("Auto gain %1: %2").arg(on ? "on" : "off", in->title),
+			[key, on]() { ENGINE->setAutoGain(key, !on); }, [key, on]() { ENGINE->setAutoGain(key, on); });
 	AutoGain::setEnabled(in, on);
 	if (in->autoGain && !m_autoGainTimer.isActive())
 		m_autoGainTimer.start();
@@ -2191,6 +2318,10 @@ void OpenMixEngine::setInputTrim(const QString &key, double db)
 	db = std::clamp(std::round(db * 10.0) / 10.0, 0.0, InputTrim::kMaxDb);
 	if (std::fabs(in->trimDb - db) < 0.05)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Gain: " + in->title, [key, was = (double)in->trimDb]() { ENGINE->setInputTrim(key, was); },
+			[key, db]() { ENGINE->setInputTrim(key, db); }, "trim:" + key);
 	in->trimDb = (float)db;
 	InputTrim::apply(in);
 	emit inputUpdated(key);
@@ -2205,6 +2336,11 @@ void OpenMixEngine::setInputChannels(const QString &key, int chIn, int chOut)
 	chOut &= InputTrim::kBoth;
 	if (in->chIn == chIn && in->chOut == chOut)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Channels: " + in->title,
+			[key, i = in->chIn, o = in->chOut]() { ENGINE->setInputChannels(key, i, o); },
+			[key, chIn, chOut]() { ENGINE->setInputChannels(key, chIn, chOut); });
 	in->chIn = chIn;
 	in->chOut = chOut;
 	InputTrim::apply(in);
@@ -2221,6 +2357,10 @@ void OpenMixEngine::setDuckRole(const QString &key, DuckRole role)
 	const bool had = in->duckRole != DuckRole::Off || in->duckFilter;
 	if (in->duckRole == role && (role != DuckRole::Music || in->duckFilter))
 		return;
+	if (Undo::recording() && in->duckRole != role)
+		Undo::push(
+			"Ducking: " + in->title, [key, was = in->duckRole]() { ENGINE->setDuckRole(key, was); },
+			[key, role]() { ENGINE->setDuckRole(key, role); });
 	Ducking::setRole(in, role);
 	if (in->duckRole == DuckRole::Music)
 		Ducking::setDucked(in, m_ducked && m_duckingEnabled);
@@ -2248,6 +2388,10 @@ void OpenMixEngine::setDuckingEnabled(bool on)
 {
 	if (m_duckingEnabled == on)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			on ? "Ducking on" : "Ducking off", [on]() { ENGINE->setDuckingEnabled(!on); },
+			[on]() { ENGINE->setDuckingEnabled(on); });
 	m_duckingEnabled = on;
 	obs_log(LOG_INFO, "Ducking %s", on ? "on" : "off");
 	updateDuckTimer();
@@ -2641,62 +2785,142 @@ void OpenMixEngine::updateMultiviewLabels()
 /* ------------------------------------------------------------------ */
 /* persistence                                                        */
 
+/* one input as a project saves it */
+void OpenMixEngine::saveInput(const Input *in, obs_data_t *o) const
+{
+	obs_data_set_string(o, "key", in->key.toUtf8().constData());
+	obs_data_set_string(o, "title", in->title.toUtf8().constData());
+	obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
+	obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
+	if (in->airManaged()) {
+		obs_data_set_bool(o, "air_play", in->airPlay);
+		obs_data_set_bool(o, "air_pause", in->airPause);
+		obs_data_set_bool(o, "air_restart", in->airRestart);
+	}
+	if (in->hideInMixer)
+		obs_data_set_bool(o, "hide_in_mixer", true);
+	if (in->motionRec) {
+		obs_data_set_bool(o, "motion_rec", true);
+		obs_data_set_int(o, "motion_sens", in->motionSens);
+		obs_data_set_int(o, "motion_after", in->motionAfterSec);
+	}
+	obs_data_set_bool(o, "auto_gain", in->autoGain);
+	obs_data_set_int(o, "duck_role", (int)in->duckRole);
+	obs_data_set_double(o, "trim_db", in->trimDb);
+	obs_data_set_int(o, "ch_in", in->chIn);
+	obs_data_set_int(o, "ch_out", in->chOut);
+	obs_data_set_int(o, "audio_buses", in->audioBuses);
+	OBSDataArrayAutoRelease sends = obs_data_array_create();
+	for (int b = 0; b < kAudioBuses; b++) {
+		OBSDataAutoRelease v = obs_data_create();
+		obs_data_set_double(v, "level", in->sendPct[b]);
+		obs_data_array_push_back(sends, v);
+	}
+	obs_data_set_array(o, "bus_sends", sends);
+	obs_data_set_bool(o, "loop", in->loop);
+	obs_data_set_double(o, "zoom", in->zoom);
+	obs_data_set_double(o, "pan_x", in->panX);
+	obs_data_set_double(o, "pan_y", in->panY);
+	OBSDataAutoRelease src = obs_save_source(in->source);
+	obs_data_set_obj(o, "source", src);
+	OBSDataArrayAutoRelease layers = obs_data_array_create();
+	for (const auto &l : in->layers) {
+		OBSDataAutoRelease lo = obs_data_create();
+		obs_data_set_string(lo, "input", l.inputKey.toUtf8().constData());
+		obs_data_set_bool(lo, "enabled", l.enabled);
+		obs_data_set_double(lo, "x", l.x);
+		obs_data_set_double(lo, "y", l.y);
+		obs_data_set_double(lo, "w", l.w);
+		obs_data_set_double(lo, "h", l.h);
+		obs_data_set_double(lo, "crop_l", l.cropL);
+		obs_data_set_double(lo, "crop_t", l.cropT);
+		obs_data_set_double(lo, "crop_r", l.cropR);
+		obs_data_set_double(lo, "crop_b", l.cropB);
+		obs_data_array_push_back(layers, lo);
+	}
+	obs_data_set_array(o, "layers", layers);
+}
+
+/* ---- undo ---- */
+
+/* one input as saved, for undo: without uuids, so restoring it can't collide with its old source
+ * (something may still hold that) */
+OBSData OpenMixEngine::snapshotInput(const QString &key) const
+{
+	Input *in = inputByKey(key);
+	if (!in)
+		return OBSData();
+	OBSDataAutoRelease o = obs_data_create();
+	saveInput(in, o);
+	OBSDataAutoRelease src = obs_data_get_obj(o, "source");
+	if (src) {
+		obs_data_unset_user_value(src, "uuid");
+		OBSDataArrayAutoRelease filters = obs_data_get_array(src, "filters");
+		for (size_t f = 0; f < obs_data_array_count(filters); f++) {
+			OBSDataAutoRelease fo = obs_data_array_item(filters, f);
+			obs_data_unset_user_value(fo, "uuid");
+		}
+	}
+	return OBSData(o.Get());
+}
+
+/* puts back an input removed by undo or by the operator: where it was, with the layers of other
+ * inputs that showed it */
+void OpenMixEngine::restoreSnapshot(obs_data_t *snap, int index, const QVector<QPair<QString, int>> &shownIn)
+{
+	if (!snap || !m_initialized)
+		return;
+	const QString key = QString::fromUtf8(obs_data_get_string(snap, "key"));
+	if (key.isEmpty() || inputByKey(key))
+		return;
+	OBSDataArrayAutoRelease arr = obs_data_array_create();
+	obs_data_array_push_back(arr, snap);
+	if (restoreInputs(arr, false, {}).isEmpty())
+		return;
+	moveInput(key, index);
+	for (const auto &r : shownIn)
+		if (Input *other = inputByKey(r.first); other && other->layers[r.second].inputKey.isEmpty())
+			setLayer(r.first, r.second, key);
+	refreshAudioBus();
+	rebuildCustomMixes();
+	emit inputsChanged();
+	emit tallyChanged();
+}
+
+/* the operator added an input: undo takes it away (as it is then), redo puts that back */
+void OpenMixEngine::recordAdded(const QString &key)
+{
+	Input *in = inputByKey(key);
+	if (!in || !Undo::recording())
+		return;
+	struct Held {
+		OBSData snap;
+		int index = 0;
+		QVector<QPair<QString, int>> shownIn;
+	};
+	auto held = std::make_shared<Held>();
+	Undo::push(
+		"Add input: " + in->title,
+		[key, held]() {
+			held->index = ENGINE->indexOf(key);
+			held->snap = ENGINE->snapshotInput(key);
+			held->shownIn.clear();
+			for (int i = 0; i < ENGINE->inputCount(); i++)
+				if (Input *other = ENGINE->inputAt(i))
+					for (int l = 0; l < kMaxLayers; l++)
+						if (other->layers[l].inputKey == key)
+							held->shownIn.append({other->key, l});
+			ENGINE->removeInput(key);
+		},
+		[held]() { ENGINE->restoreSnapshot(held->snap, held->index, held->shownIn); });
+}
+
 void OpenMixEngine::save(obs_data_t *data) const
 {
 	OBSDataArrayAutoRelease inputs = obs_data_array_create();
 	for (auto &in : m_inputs) {
 		OBSDataAutoRelease o = obs_data_create();
-		obs_data_set_string(o, "key", in->key.toUtf8().constData());
-		obs_data_set_string(o, "title", in->title.toUtf8().constData());
-		obs_data_set_bool(o, "audio_always_on", in->audioAlwaysOn);
-		obs_data_set_bool(o, "overlay_audio", in->overlayAudio);
-		if (in->airManaged()) {
-			obs_data_set_bool(o, "air_play", in->airPlay);
-			obs_data_set_bool(o, "air_pause", in->airPause);
-			obs_data_set_bool(o, "air_restart", in->airRestart);
-		}
-		if (in->hideInMixer)
-			obs_data_set_bool(o, "hide_in_mixer", true);
-		if (in->motionRec) {
-			obs_data_set_bool(o, "motion_rec", true);
-			obs_data_set_int(o, "motion_sens", in->motionSens);
-			obs_data_set_int(o, "motion_after", in->motionAfterSec);
-		}
-		obs_data_set_bool(o, "auto_gain", in->autoGain);
-		obs_data_set_int(o, "duck_role", (int)in->duckRole);
-		obs_data_set_double(o, "trim_db", in->trimDb);
-		obs_data_set_int(o, "ch_in", in->chIn);
-		obs_data_set_int(o, "ch_out", in->chOut);
-		obs_data_set_int(o, "audio_buses", in->audioBuses);
-		OBSDataArrayAutoRelease sends = obs_data_array_create();
-		for (int b = 0; b < kAudioBuses; b++) {
-			OBSDataAutoRelease v = obs_data_create();
-			obs_data_set_double(v, "level", in->sendPct[b]);
-			obs_data_array_push_back(sends, v);
-		}
-		obs_data_set_array(o, "bus_sends", sends);
-		obs_data_set_bool(o, "loop", in->loop);
-		obs_data_set_double(o, "zoom", in->zoom);
-		obs_data_set_double(o, "pan_x", in->panX);
-		obs_data_set_double(o, "pan_y", in->panY);
-		OBSDataAutoRelease src = obs_save_source(in->source);
-		obs_data_set_obj(o, "source", src);
-		OBSDataArrayAutoRelease layers = obs_data_array_create();
-		for (const auto &l : in->layers) {
-			OBSDataAutoRelease lo = obs_data_create();
-			obs_data_set_string(lo, "input", l.inputKey.toUtf8().constData());
-			obs_data_set_bool(lo, "enabled", l.enabled);
-			obs_data_set_double(lo, "x", l.x);
-			obs_data_set_double(lo, "y", l.y);
-			obs_data_set_double(lo, "w", l.w);
-			obs_data_set_double(lo, "h", l.h);
-			obs_data_set_double(lo, "crop_l", l.cropL);
-			obs_data_set_double(lo, "crop_t", l.cropT);
-			obs_data_set_double(lo, "crop_r", l.cropR);
-			obs_data_set_double(lo, "crop_b", l.cropB);
-			obs_data_array_push_back(layers, lo);
-		}
-		obs_data_set_array(o, "layers", layers);
+		saveInput(in.get(), o);
 		obs_data_array_push_back(inputs, o);
 	}
 	obs_data_set_array(data, "inputs", inputs);
@@ -2756,6 +2980,7 @@ void OpenMixEngine::save(obs_data_t *data) const
 QStringList OpenMixEngine::restoreInputs(obs_data_array_t *inputs, bool asNew, const QSet<QString> &onlyKeys)
 {
 	QStringList added;
+	Undo::Pause noUndo; /* importInputs records what it added; undo and loading record nothing */
 	QHash<QString, QString> keyMap; /* saved key -> key in this project */
 	const size_t count = obs_data_array_count(inputs);
 	for (size_t i = 0; i < count; i++) {
@@ -2870,6 +3095,11 @@ QStringList OpenMixEngine::importInputs(obs_data_array_t *inputs, const QSet<QSt
 	if (!m_initialized)
 		return {};
 	QStringList added = restoreInputs(inputs, true, onlyKeys);
+	{
+		Undo::Group undoGroup(added.size() == 1 ? QString() : QStringLiteral("Import %1 inputs").arg(added.size()));
+		for (const QString &key : added)
+			recordAdded(key);
+	}
 	if (!added.isEmpty()) {
 		refreshAudioBus();
 		emit inputsChanged();
@@ -2880,6 +3110,8 @@ QStringList OpenMixEngine::importInputs(obs_data_array_t *inputs, const QSet<QSt
 
 void OpenMixEngine::load(obs_data_t *data)
 {
+	Undo::clear(); /* another project: what was done to the last one can't be undone here */
+	Undo::Pause noUndo;
 	if (!m_initialized)
 		initialize();
 	if (!data) {
@@ -2990,7 +3222,13 @@ void OpenMixEngine::setBusVolume(int bus, double percent)
 		m_busFade[bus]->deleteLater();
 		m_busFade[bus] = nullptr;
 	}
-	m_busPct[bus] = std::clamp(percent, 0.0, 100.0);
+	percent = std::clamp(percent, 0.0, 100.0);
+	if (Undo::recording() && std::fabs(m_busPct[bus] - percent) > 0.01)
+		Undo::push(
+			bus == 0 ? QStringLiteral("Master fader") : QStringLiteral("Bus %1 fader").arg(QChar('A' + bus - 1)),
+			[bus, was = m_busPct[bus]]() { ENGINE->setBusVolume(bus, was); },
+			[bus, percent]() { ENGINE->setBusVolume(bus, percent); }, QStringLiteral("bus:%1").arg(bus));
+	m_busPct[bus] = percent;
 	applyBusGain(bus);
 	emit busLevelsChanged();
 }
@@ -3027,6 +3265,12 @@ void OpenMixEngine::setBusMuted(int bus, bool muted)
 {
 	if (bus < 0 || bus >= kAudioBuses)
 		return;
+	if (Undo::recording() && m_busMuted[bus] != muted)
+		Undo::push(
+			QStringLiteral("%1 %2").arg(muted ? "Mute" : "Unmute",
+						    bus == 0 ? QStringLiteral("Master")
+							     : QStringLiteral("bus %1").arg(QChar('A' + bus - 1))),
+			[bus, muted]() { ENGINE->setBusMuted(bus, !muted); }, [bus, muted]() { ENGINE->setBusMuted(bus, muted); });
 	m_busMuted[bus] = muted;
 	applyBusGain(bus);
 	emit busLevelsChanged();
@@ -3049,7 +3293,13 @@ void OpenMixEngine::setSendLevel(const QString &key, int bus, double percent)
 	Input *in = inputByKey(key);
 	if (!in || bus < 0 || bus >= kAudioBuses)
 		return;
-	in->sendPct[bus] = std::clamp(percent, 0.0, 100.0);
+	percent = std::clamp(percent, 0.0, 100.0);
+	if (Undo::recording() && std::fabs(in->sendPct[bus] - percent) > 0.01)
+		Undo::push(
+			"Send level: " + in->title, [key, bus, was = in->sendPct[bus]]() { ENGINE->setSendLevel(key, bus, was); },
+			[key, bus, percent]() { ENGINE->setSendLevel(key, bus, percent); },
+			QStringLiteral("send:%1:%2").arg(key).arg(bus));
+	in->sendPct[bus] = percent;
 	if (in->sends)
 		in->sends->setLevel(bus, percentToMul(in->sendPct[bus]));
 	emit inputUpdated(key);

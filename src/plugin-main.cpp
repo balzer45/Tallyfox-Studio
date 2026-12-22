@@ -20,6 +20,7 @@
 #include <QDir>
 
 #include "plugin-support.h"
+#include "undo.hpp"
 #include "engine.hpp"
 #include "bus-sends.hpp"
 #include "functions.hpp"
@@ -124,6 +125,7 @@ static void saveCallback(obs_data_t *save_data, bool saving, void *)
 	}
 
 	/* loading a scene collection */
+	Undo::Pause noUndo;
 	OBSDataAutoRelease d = save_data ? obs_data_get_obj(save_data, "openmix") : nullptr;
 	ENGINE->initialize();
 	ENGINE->load(d);
@@ -208,6 +210,7 @@ static void afterCollectionLoaded()
 	}
 	/* monitor walls and headphones from last time */
 	MONITORS->restore();
+	Undo::clear(); /* a project just opened: nothing to undo yet */
 }
 
 static void frontendEvent(enum obs_frontend_event event, void *)
@@ -263,6 +266,7 @@ static void frontendEvent(enum obs_frontend_event event, void *)
 		MIDI->shutdown();
 		ProductionClock::destroyInstance();
 		ENGINE->shutdown();
+		Undo::shutdown();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
@@ -391,6 +395,7 @@ bool obs_module_load(void)
 	});
 	QObject::connect(ENGINE, &OpenMixEngine::mediaEnded, PLAYLISTS, &Playlists::mediaEnded);
 
+	GlobalAudio::watchBuffering(); /* notices OBS's audio buffering growing (sound late) */
 	obs_frontend_add_tools_menu_item("Tallyfox Studio", [](void *) { showWindow(); }, nullptr);
 	obs_frontend_add_event_callback(frontendEvent, nullptr);
 	obs_frontend_add_save_callback(saveCallback, nullptr);
@@ -414,6 +419,7 @@ void obs_module_unload(void)
 	releaseNdiBrowser();
 	MonitorManager::destroyInstance();
 	GlobalAudio::stop();
+	GlobalAudio::unwatchBuffering();
 	AudioMonitor::destroyInstance();
 	Playlists::destroyInstance();
 	ApiServer::destroyInstance();

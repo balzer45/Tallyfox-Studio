@@ -1,6 +1,7 @@
 /*
  * Tallyfox Studio - triggers implementation
  */
+#include "undo.hpp"
 #include "triggers.hpp"
 #include "shortcuts.hpp"
 #include "playlist.hpp"
@@ -384,10 +385,29 @@ QString TriggerManager::add(const Trigger &tIn)
 	t->yieldToOperator = tIn.yieldToOperator;
 	t->hotkeyData = tIn.hotkeyData;
 	QString id = t->id;
+	if (Undo::recording())
+		Undo::push(
+			"Add trigger: " + t->name, [id]() { TRIGGERS->remove(id); },
+			[copy = *t, at = (int)m_triggers.size()]() { TRIGGERS->insertAt(copy, at); });
 	arm(t.get());
 	m_triggers.push_back(std::move(t));
 	emit triggersChanged();
 	return id;
+}
+
+/* undo: a removed trigger back where it was */
+void TriggerManager::insertAt(const Trigger &t, int index)
+{
+	if (byId(t.id))
+		return;
+	add(t);
+	index = std::clamp(index, 0, (int)m_triggers.size() - 1);
+	if (index == (int)m_triggers.size() - 1)
+		return;
+	auto ptr = std::move(m_triggers.back());
+	m_triggers.pop_back();
+	m_triggers.insert(m_triggers.begin() + index, std::move(ptr));
+	emit triggersChanged();
 }
 
 void TriggerManager::update(const QString &id, const Trigger &tIn)
@@ -395,6 +415,10 @@ void TriggerManager::update(const QString &id, const Trigger &tIn)
 	Trigger *t = byId(id);
 	if (!t)
 		return;
+	if (Undo::recording())
+		Undo::push(
+			"Edit trigger: " + tIn.name, [id, was = *t]() { TRIGGERS->update(id, was); },
+			[id, now = tIn]() { TRIGGERS->update(id, now); });
 	disarm(t);
 	t->name = tIn.name;
 	t->enabled = tIn.enabled;
@@ -413,6 +437,11 @@ void TriggerManager::remove(const QString &id)
 {
 	for (size_t i = 0; i < m_triggers.size(); i++) {
 		if (m_triggers[i]->id == id) {
+			if (Undo::recording())
+				Undo::push(
+					"Remove trigger: " + m_triggers[i]->name,
+					[copy = *m_triggers[i], at = (int)i]() { TRIGGERS->insertAt(copy, at); },
+					[id]() { TRIGGERS->remove(id); });
 			disarm(m_triggers[i].get());
 			m_triggers.erase(m_triggers.begin() + i);
 			emit triggersChanged();
@@ -597,6 +626,7 @@ static void execStep(const TriggerSequence &s, int i)
 	c.input = a.input.trimmed().isEmpty() && s.ownedByInput ? s.inputKey : expand(a.input, s.inputKey);
 	c.value = expand(a.value, s.inputKey);
 	c.duration = a.duration;
+	Undo::Pause noUndo; /* a trigger runs the show; it isn't an edit to undo */
 	FunctionResult r = FUNCTIONS.execute(c, CallOrigin::Local);
 	if (!r.ok)
 		obs_log(LOG_WARNING, "Trigger '%s' step %d (%s): %s", s.name.toUtf8().constData(), i + 1,

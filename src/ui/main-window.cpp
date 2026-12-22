@@ -2,6 +2,8 @@
  * Tallyfox Studio - main switcher window
  */
 #include "main-window.hpp"
+#include "../undo.hpp"
+#include "../global-audio.hpp"
 #include "../input-delay.hpp"
 #include "screen-cover.hpp"
 #include "click-guard.hpp"
@@ -152,7 +154,6 @@ QFrame#tile[tally="pgm"] { border-color: #e5484d; }
 QFrame#tile[tally="pvw"] { border-color: #30a46c; }
 QFrame#tile[tally="ovl"] { border-color: #f59e0b; }
 QLabel#tileTitle { font-weight: 600; padding: 2px 4px; }
-QFrame#tile[layer="true"] { border-style: dashed; }
 QLabel#tileTitle[head="pgm"] { background: #b3261e; }
 QLabel#tileTitle[head="pvw"] { background: #1f7a35; }
 QLabel#tileTitle[head="ovl"] { background: #b45309; }
@@ -801,8 +802,6 @@ InputTile::InputTile(const QString &key, QWidget *parent) : QFrame(parent), m_ke
 		    ENGINE->inputByKey(key))
 			ENGINE->removeInput(key);
 	});
-	QPushButton *qp = mk(row, "Quick Play", "Preview this input and run transition 1");
-	connect(qp, &QPushButton::clicked, this, [this]() { ENGINE->quickPlay(m_key); });
 	QPushButton *cut = mk(row, "Cut", "Cut this input straight to program");
 	connect(cut, &QPushButton::clicked, this, [this]() { ENGINE->cutDirect(m_key); });
 	m_audio = mk(row, "Audio", "Mute / unmute. Green: the audio is on air. Green outline: unmuted, "
@@ -917,13 +916,12 @@ void InputTile::refreshTally()
 	if (tally.isEmpty() && ENGINE->isOnOverlay(m_key))
 		tally = "ovl";
 	/* the input that IS in Program or Preview gets the filled header; one that is only seen
-	 * there as another input's layer gets a dashed border and a tinted name, so the source
-	 * of each stands out */
+	 * there as another input's layer keeps a plain border and only its name is tinted (green
+	 * in Preview, red in Program), so the source of each stands out */
 	const bool isPgm = m_key == ENGINE->programKey(), isPvw = m_key == ENGINE->previewKey();
 	const bool layerOnly = (tally == "pgm" && !isPgm) || (tally == "pvw" && !isPvw);
 	const QString head = isPgm ? "pgm" : isPvw ? "pvw" : tally == "ovl" ? "ovl" : layerOnly ? tally + "Layer" : "";
-	setProp(this, "tally", tally);
-	setProp(this, "layer", layerOnly);
+	setProp(this, "tally", layerOnly ? QString() : tally);
 	setProp(m_title, "head", head);
 	for (int i = 0; i < kMaxOverlayChannels; i++)
 		setProp(m_ov[i], "active", ENGINE->overlay(i).inputKey == m_key);
@@ -3284,6 +3282,17 @@ QWidget *OpenMixWindow::buildBottomBar()
 		h->addWidget(b);
 		return b;
 	};
+	/* undo / redo: edits to the show, never switching (see undo.hpp) */
+	m_undoBtn = mk("↶");
+	m_redoBtn = mk("↷");
+	for (QPushButton *b : {m_undoBtn, m_redoBtn}) {
+		b->setFixedWidth(30);
+		b->setStyleSheet("font-size:15px;font-weight:700;padding:0;min-width:30px;max-width:30px;");
+	}
+	connect(m_undoBtn, &QPushButton::clicked, this, [this]() { runUndo(false); });
+	connect(m_redoBtn, &QPushButton::clicked, this, [this]() { runUndo(true); });
+	connect(Undo::notifier(), &Undo::Notifier::changed, this, &OpenMixWindow::refreshUndo);
+	refreshUndo();
 	QPushButton *add = mk("Add Input");
 	connect(add, &QPushButton::clicked, this, &OpenMixWindow::showAddInput);
 	m_recBtn = mk("Record");
@@ -3395,6 +3404,13 @@ QWidget *OpenMixWindow::buildBottomBar()
 	connect(trig, &QPushButton::clicked, this, &OpenMixWindow::showTriggers);
 	QPushButton *settings = mk("Settings");
 	connect(settings, &QPushButton::clicked, this, &OpenMixWindow::showSettings);
+	m_lateSound = new QPushButton(bar);
+	m_lateSound->setObjectName("barBtn");
+	m_lateSound->setFocusPolicy(Qt::NoFocus);
+	m_lateSound->setStyleSheet("color:#1b1d21;background:#f2c46d;font-weight:700;padding:0 8px;");
+	m_lateSound->hide();
+	connect(m_lateSound, &QPushButton::clicked, this, &OpenMixWindow::explainLateSound);
+	h->addWidget(m_lateSound);
 	m_stats = new QLabel(bar);
 	m_stats->setStyleSheet("color:#9aa1ab;font-family:monospace;");
 	/* gives way to the clock when the production timers need the room */
@@ -4176,9 +4192,57 @@ void OpenMixWindow::tick()
 					 .arg(renderMs, 0, 'f', 2)
 					 .arg(lagged)
 					 .arg(total));
+		/* OBS's audio buffering grew past what a live show can live with (and it stays until
+		 * OBS restarts): say so, with the way out */
+		const int lateMs = GlobalAudio::lowLatencyRunning() ? 0 : GlobalAudio::bufferingMs();
+		if (lateMs >= 150) {
+			const QString t = QStringLiteral("⚠ Sound %1 ms late").arg(lateMs);
+			if (m_lateSound->text() != t) {
+				m_lateSound->setText(t);
+				m_lateSound->setToolTip("OBS is holding the sound back so a late source can catch up. "
+							"Click for why, and the fix.");
+			}
+			m_lateSound->setVisible(true);
+		} else if (m_lateSound->isVisible())
+			m_lateSound->hide();
 		const QString clk = ProductionClockWindow::statusText();
 		if (m_clock->text() != clk)
 			m_clock->setText(clk);
+	}
+}
+
+void OpenMixWindow::explainLateSound()
+{
+	const int ms = GlobalAudio::bufferingMs();
+	const QString src = GlobalAudio::bufferingSource();
+	QMessageBox box(this);
+	box.setIcon(QMessageBox::Warning);
+	box.setWindowTitle("Sound is running late");
+	box.setText(QStringLiteral("Everything heard after the mix is %1 ms behind the picture.").arg(ms));
+	box.setInformativeText(
+		QStringLiteral(
+			"%1 was late with its sound, so OBS held all the sound back to wait for it. OBS keeps "
+			"that delay until it restarts: the Master and bus meters, headphones listening to a bus, "
+			"the stream and recordings all run %2 ms behind (the input meters don't, so they look "
+			"early). Media sources do this most when they are cut to and away from quickly or start "
+			"new files.\n\nLow-latency audio keeps OBS's sound buffer fixed and small, so a late "
+			"source drops a moment of its own sound instead of delaying everything. It takes effect "
+			"when OBS restarts.")
+			.arg(src.isEmpty() ? QStringLiteral("A source") : QStringLiteral("'%1'").arg(src))
+			.arg(ms));
+	QPushButton *fix = GlobalAudio::lowLatencySaved()
+				   ? nullptr
+				   : box.addButton("Turn on low-latency audio", QMessageBox::AcceptRole);
+	box.addButton(fix ? "Not now" : "Close", QMessageBox::RejectRole);
+	if (!fix)
+		box.setInformativeText(box.informativeText() +
+				       "\n\nLow-latency audio is already on for the next start: restart OBS.");
+	box.exec();
+	if (fix && box.clickedButton() == fix) {
+		GlobalAudio::setLowLatencySaved(true);
+		QMessageBox::information(this, "Low-latency audio",
+					 "Low-latency audio is on. Restart OBS (between shows) for it to take effect; "
+					 "until then the sound stays this late.");
 	}
 }
 
@@ -4320,10 +4384,69 @@ void OpenMixWindow::layoutTiles()
 		t->setTileScale(best);
 }
 
+/* Ctrl+Z here (Cmd+Z on a Mac) and in the popped-out mixer. A text box that has the focus
+ * undoes its own typing first; a shortcut of the operator's own on these keys wins. */
+bool OpenMixWindow::undoKey(QKeyEvent *ev)
+{
+	const QKeyCombination k = ev->keyCombination();
+	const bool redoShift = k == QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Z);
+	if (ev->matches(QKeySequence::Undo)) {
+		runUndo(false);
+		return true;
+	}
+	if (ev->matches(QKeySequence::Redo) || redoShift) {
+		runUndo(true);
+		return true;
+	}
+	return false;
+}
+
+void OpenMixWindow::keyPressEvent(QKeyEvent *ev)
+{
+	if (!undoKey(ev))
+		QMainWindow::keyPressEvent(ev);
+}
+
+void OpenMixWindow::runUndo(bool redo)
+{
+	const QString what = redo ? Undo::redoText() : Undo::undoText();
+	const bool done = redo ? Undo::redo() : Undo::undo();
+	QPushButton *b = redo ? m_redoBtn : m_undoBtn;
+	/* says what changed, by the button (the change may be in a part of the window not looked at) */
+	if (b && b->isVisible())
+		QToolTip::showText(b->mapToGlobal(QPoint(0, -b->height() - 8)),
+				   done ? QStringLiteral("%1: %2").arg(redo ? "Redone" : "Undone", what)
+					: QStringLiteral("Nothing to %1").arg(redo ? "redo" : "undo"),
+				   b, QRect(), 2500);
+}
+
+void OpenMixWindow::refreshUndo()
+{
+	if (!m_undoBtn)
+		return;
+#ifdef __APPLE__
+	const QString mod = QStringLiteral("⌘");
+#else
+	const QString mod = QStringLiteral("Ctrl+");
+#endif
+	m_undoBtn->setEnabled(Undo::canUndo());
+	m_redoBtn->setEnabled(Undo::canRedo());
+	m_undoBtn->setToolTip(Undo::canUndo() ? QStringLiteral("Undo %1 (%2Z)").arg(Undo::undoText(), mod)
+					      : QStringLiteral("Undo (%1Z): edits to inputs, layers, the mixer and "
+							       "triggers. Cuts and overlays are not undone.")
+							.arg(mod));
+	m_redoBtn->setToolTip(Undo::canRedo() ? QStringLiteral("Redo %1 (%2Shift+Z)").arg(Undo::redoText(), mod)
+					      : QStringLiteral("Redo (%1Shift+Z)").arg(mod));
+}
+
 bool OpenMixWindow::eventFilter(QObject *obj, QEvent *ev)
 {
 	if (m_mixerScroll && obj == m_mixerScroll->viewport() && ev->type() == QEvent::Resize)
 		layoutMixerStrips();
+	else if (obj == m_mixerWindow && ev->type() == QEvent::KeyPress) {
+		if (undoKey(static_cast<QKeyEvent *>(ev)))
+			return true;
+	}
 	else if (obj == m_mixerWindow && ev->type() == QEvent::Close) {
 		ev->ignore();
 		QTimer::singleShot(0, this, [this]() { setMixerPoppedOut(false); });

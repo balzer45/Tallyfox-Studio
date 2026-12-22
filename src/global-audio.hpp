@@ -45,4 +45,13 @@ bool lowLatencySaved();
 void setLowLatencySaved(bool on);
 bool lowLatencyRunning();
 
+/* how far OBS's audio buffering has grown this session (ms; 0 until OBS reports it) and the
+ * source that made it grow. It only grows, until OBS restarts; everything heard after the mix
+ * (Master and bus meters, headphones on a bus, outputs) runs that far behind the picture.
+ * Read from OBS's log line as it is written: a pointer check per log line, nothing more. */
+void watchBuffering();
+void unwatchBuffering();
+int bufferingMs();
+QString bufferingSource();
+
 } // namespace GlobalAudio
