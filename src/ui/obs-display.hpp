@@ -27,6 +27,8 @@ public:
 	Role role() const { return m_role; }
 	/* re-read the performance settings in every display */
 	static void applyPerformanceSettings();
+	/* for the debug report: how many previews draw every frame, how many are throttled or paused */
+	static QString describeAll();
 
 	void setSource(obs_source_t *source);
 	obs_source_t *source() const { return m_source; }

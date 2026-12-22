@@ -15,7 +15,11 @@
 #include <QPointer>
 #include <QTimer>
 #include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -305,12 +309,6 @@ QStringList GlobalAudio::describe()
 }
 
 /* ---- audio buffering growth ---- */
-
-#include <util/base.h>
-#include <atomic>
-#include <cstdarg>
-#include <cstdio>
-#include <mutex>
 
 namespace {
 log_handler_t g_prevLog = nullptr;

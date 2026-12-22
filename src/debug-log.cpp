@@ -2,6 +2,7 @@
  * Tallyfox Studio - debug report
  */
 #include "debug-log.hpp"
+#include "ui/obs-display.hpp"
 #include "activity-log.hpp"
 #include <QTime>
 #include "engine.hpp"
@@ -230,6 +231,20 @@ static QString stateSection()
 			     .arg(ovi.output_height)
 			     .arg(ovi.fps_num)
 			     .arg(ovi.fps_den));
+	{
+		/* is Program being drawn on time? (late frames make fades and moves look choppy) */
+		const uint32_t total = obs_get_total_frames(), lagged = obs_get_lagged_frames();
+		line(QStringLiteral("Rendering: %1 frames, %2 late (%3%), average %4 ms per frame; %5")
+			     .arg(QString::number(total), QString::number(lagged),
+				  QString::number(total ? 100.0 * lagged / total : 0.0, 'f', 2),
+				  QString::number(obs_get_average_frame_time_ns() / 1e6, 'f', 2),
+				  OMDisplay::describeAll()));
+		video_t *v = obs_get_video();
+		if (v)
+			line(QStringLiteral("Video output: %1 frames, %2 skipped")
+				     .arg(QString::number(video_output_get_total_frames(v)),
+					  QString::number(video_output_get_skipped_frames(v))));
+	}
 	line(QStringLiteral("Report made: %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate)));
 	line(QString());
 

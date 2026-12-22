@@ -104,6 +104,22 @@ public:
 	}
 	void add(OMDisplay *d) { m_displays.insert(d); }
 	void remove(OMDisplay *d) { m_displays.remove(d); }
+	QString describe() const
+	{
+		int every = 0, throttled = 0, paused = 0;
+		for (OMDisplay *d : m_displays) {
+			obs_display_t *disp = d->m_display.load();
+			if (!disp || !obs_display_enabled(disp))
+				paused++;
+			else if (d->m_throttled)
+				throttled++;
+			else
+				every++;
+		}
+		return QStringLiteral("%1 previews: %2 drawing every frame, %3 throttled, %4 paused or not shown")
+			.arg(QString::number(m_displays.size()), QString::number(every), QString::number(throttled),
+			     QString::number(paused));
+	}
 	/* a scroll or resize moved displays: once it settles, check each one's native view once
 	 * more (macOS could leave one that had been scrolled out of sight hidden or misplaced) */
 	void scheduleResync()
@@ -320,6 +336,11 @@ private:
 	QTimer *m_resync = nullptr;
 	QTimer m_timer;
 };
+
+QString OMDisplay::describeAll()
+{
+	return DisplayGovernor::instance()->describe();
+}
 
 void OMDisplay::applyPerformanceSettings()
 {
