@@ -155,9 +155,6 @@ public:
 signals:
 	void settingsRequested(const QString &key, int page = 0);
 
-protected:
-	bool eventFilter(QObject *o, QEvent *e) override;
-
 private:
 	void refreshMute(); /* speaker: green while heard, red and crossed out when muted */
 	int m_muteState = -1;
@@ -171,14 +168,13 @@ private:
 	QPushButton *m_bus[kAudioBuses];
 	QPushButton *m_hp;        /* headphones (pre-fader listen) */
 	QPushButton *m_fx;        /* audio tools (lit when any is on) */
-	class QCheckBox *m_autoGain; /* automatic gain, shows the gain it applies */
-	QPushButton *m_duck; /* ducking role: Off / Music / Voice */
-	class QLabel *m_trimLabel;   /* "Gain +6.0" */
-	class QSlider *m_trim;       /* 0..+20 dB in 0.5 dB steps */
-	class QCheckBox *m_chIn[2];  /* channels taken in: L, R */
-	class QCheckBox *m_chOut[2]; /* sides of the stereo output: L, R */
-	void applyChannels();
-	void refreshDuck();
+	QPushButton *m_more;      /* gain, auto gain, ducking, channels (lit when any is set) */
+	QWidget *m_head;          /* name, status line, media buttons */
+	QWidget *m_foot;          /* readouts, mute / AFV, buses, FX / 🎧 / ⋯ */
+	QLabel *m_status;         /* "Gain +6 · Auto +2.1 · Music" */
+	void refreshName();
+	void refreshStatus();
+	void showOptions(const QPoint &at);
 	QLabel *m_peak;           /* peak readout (red when it clips) */
 	QLabel *m_faderDb;        /* the fader's level in dB */
 	int m_readoutTick = 0;
@@ -193,6 +189,11 @@ public:
 	void refreshMedia();
 	void refreshFx();
 	void setStripWidth(int w); /* the mixer fits the strips to its width */
+	/* keep room for the media buttons when another strip has them (faders line up) */
+	void setMediaRoom(bool room);
+	bool isMedia() const { return !m_mediaRow->isHidden(); }
+	int headHeight() const { return m_head->sizeHint().height(); }
+	int footHeight() const { return m_foot->sizeHint().height(); }
 };
 
 /* fullscreen / windowed output of any feed (multiview, program...) */
@@ -223,6 +224,7 @@ public:
 	void refreshStatus();
 	void openProjector(const QString &feed, int screen);
 	void layoutTiles(); /* tiles grow to fill the input area */
+	void alignMixerFaders();
 
 protected:
 	bool eventFilter(QObject *obj, QEvent *ev) override;
@@ -329,6 +331,9 @@ private:
 	QScrollArea *m_mixerScroll = nullptr;
 	QFrame *m_busFrame = nullptr;
 	QWidget *m_busCol[kAudioBuses] = {};
+	QWidget *m_busFoot[kAudioBuses] = {}; /* Master's and each bus's peak, mute and 🎧 */
+	QLabel *m_masterHead = nullptr, *m_busHead = nullptr;
+	bool m_alignQueued = false;
 	uint32_t m_shownBuses = 0xffffffffu;
 	bool m_layoutQueued = false;
 	void refreshListen();

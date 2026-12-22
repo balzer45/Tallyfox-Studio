@@ -55,6 +55,7 @@ static void openDelayDialog(const QString &key, QWidget *parent);
 #include <QLabel>
 #include <QToolTip>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QMenu>
 #include <QWidgetAction>
 #include <QMenuBar>
@@ -175,6 +176,13 @@ QSlider#seek::groove:horizontal { background: #15171a; height: 4px; border-radiu
 QSlider#seek::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }
 QSlider#seek::handle:horizontal { background: #c9ced6; width: 8px; margin: -4px 0; border-radius: 3px; }
 QFrame#strip { background: #25282e; border-radius: 4px; }
+QLabel#stripName { font-size: 10px; font-weight: 600; }
+QLabel#stripStatus { font-size: 9px; color: #f2c46d; }
+QLabel#stripStatus[alert="true"] { background: #6b4a12; color: white; border-radius: 2px; }
+QLabel#stripTime { font-size: 10px; color: #9aa1ab; font-family: monospace; }
+QFrame#strip QPushButton { padding: 1px 0px; min-height: 18px; }
+QPushButton#moreBtn { padding: 1px 0px; font-size: 11px; font-weight: 700; }
+QPushButton#moreBtn[on="true"] { border-color: #b8892f; color: #f2c46d; }
 QLabel#peakReadout, QLabel#faderReadout { font-family: monospace; font-size: 9px; color: #b8bec7; background: #15171a; border-radius: 2px; padding: 0px 1px; }
 QLabel#peakReadout[clip="true"] { background: #b3261e; color: white; font-weight: 700; }
 QCheckBox#autoGain { font-size: 10px; }
@@ -1407,36 +1415,78 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 		m_builtFor = OBSGetWeakRef(in->source);
 	setObjectName("strip");
 	setFixedWidth(74);
-	TextScale::setContainerScale(this, 1.0, containerCss(1.0) + TextScale::faderCss(22));
+	TextScale::setContainerScale(this, 1.0, containerCss(1.0) + TextScale::faderCss(20));
+	/* top to bottom: name, what is on (gain, auto gain, ducking...), media buttons; the meter and
+	 * fader take all the height left; then the level numbers, mute / AFV, buses, FX / 🎧 / ⋯.
+	 * The head and foot have the same height on every strip (Master and the buses too), so all
+	 * faders line up. */
 	auto *v = new QVBoxLayout(this);
-	v->setContentsMargins(4, 4, 4, 4);
-	v->setSpacing(3);
-	m_name = new QLabel(this);
+	v->setContentsMargins(3, 3, 3, 3);
+	v->setSpacing(2);
+
+	m_head = new QWidget(this);
+	auto *hv = new QVBoxLayout(m_head);
+	hv->setContentsMargins(0, 0, 0, 0);
+	hv->setSpacing(1);
+	m_name = new QLabel(m_head);
+	m_name->setObjectName("stripName");
 	m_name->setAlignment(Qt::AlignCenter);
-	m_name->setStyleSheet("font-size:10px;");
-	v->addWidget(m_name);
+	m_name->setMinimumWidth(1);
+	hv->addWidget(m_name);
+	m_status = new QLabel(m_head);
+	m_status->setObjectName("stripStatus");
+	m_status->setAlignment(Qt::AlignCenter);
+	m_status->setMinimumWidth(1);
+	m_status->setText(" ");
+	hv->addWidget(m_status);
+
+	/* media: play / pause, restart and time left */
+	m_mediaRow = new QWidget(m_head);
+	auto *mb = new QHBoxLayout(m_mediaRow);
+	mb->setContentsMargins(0, 0, 0, 0);
+	mb->setSpacing(2);
+	m_play = new QPushButton(m_mediaRow);
+	setPlayIcon(m_play, false);
+	m_play->setObjectName("mediaBtn");
+	m_play->setFocusPolicy(Qt::NoFocus);
+	m_play->setToolTip("Play / pause");
+	m_play->setToolTip("Play / pause (restart and more: the input's tile)");
+	connect(m_play, &QPushButton::clicked, this, [this]() { ENGINE->mediaPlayPause(m_key); });
+	m_time = new QLabel(m_mediaRow);
+	m_time->setObjectName("stripTime");
+	m_time->setAlignment(Qt::AlignCenter);
+	m_time->setMinimumWidth(1);
+	mb->addWidget(m_play);
+	mb->addWidget(m_time, 1);
+	hv->addWidget(m_mediaRow);
+	v->addWidget(m_head);
 
 	auto *h = new QHBoxLayout();
 	h->setSpacing(2);
 	m_meter = new LevelMeter(this);
 	m_meter->setScale(true);
+	m_meter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	m_meter->setToolTip("Level after the fader (peak), with the dB scale. The number under it is the "
 			    "highest peak of the last 2 seconds; CLIP means it reached 0 dBFS.");
 	m_fader = new QSlider(Qt::Vertical, this);
 	m_fader->setObjectName("fader");
 	m_fader->setRange(0, 100);
-	m_fader->setMinimumHeight(110); /* never squashed: the mixer scrolls instead */
-	h->addWidget(m_meter);
+	m_fader->setMinimumHeight(60); /* below this the mixer scrolls instead */
+	h->addWidget(m_meter, 1);
 	h->addWidget(m_fader);
 	v->addLayout(h, 1);
 
+	m_foot = new QWidget(this);
+	auto *fv = new QVBoxLayout(m_foot);
+	fv->setContentsMargins(0, 0, 0, 0);
+	fv->setSpacing(2);
 	/* peak | fader level */
 	auto *readouts = new QHBoxLayout();
 	readouts->setSpacing(2);
-	m_peak = new QLabel(dbText(-100), this);
+	m_peak = new QLabel(dbText(-100), m_foot);
 	m_peak->setObjectName("peakReadout");
 	m_peak->setToolTip("Highest peak of the last 2 seconds (dBFS, after the fader). Red: it clipped.");
-	m_faderDb = new QLabel(this);
+	m_faderDb = new QLabel(m_foot);
 	m_faderDb->setObjectName("faderReadout");
 	m_faderDb->setToolTip("Fader level in dB (0 = unchanged)");
 	m_peak->setMinimumWidth(1);
@@ -1445,121 +1495,28 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	m_faderDb->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 	readouts->addWidget(m_peak, 1);
 	readouts->addWidget(m_faderDb, 1);
-	v->addLayout(readouts);
+	fv->addLayout(readouts);
 
-	m_autoGain = new QCheckBox("Auto gain", this);
-	m_autoGain->setObjectName("autoGain");
-	m_autoGain->setFocusPolicy(Qt::NoFocus);
-	m_autoGain->setToolTip("Automatic gain: keeps this input near the target level in Settings → Audio "
-			       "(before the fader). When on, it shows how much it is turning the input up or down.");
-	connect(m_autoGain, &QCheckBox::clicked, this, [this](bool on) { ENGINE->setAutoGain(m_key, on); });
-	v->addWidget(m_autoGain);
-
-	m_duck = new QPushButton("Duck", this);
-	m_duck->setObjectName("duckBtn");
-	m_duck->setFocusPolicy(Qt::NoFocus);
-	m_duck->setToolTip("Ducking. Music: this input is turned down while a Voice input talks. Voice: when it "
-			   "talks, the Music inputs go down. How far and how fast: Settings → Audio.");
-	connect(m_duck, &QPushButton::clicked, this, [this]() {
-		Input *in = ENGINE->inputByKey(m_key);
-		if (!in)
-			return;
-		QMenu menu(this);
-		auto role = [&](const QString &text, DuckRole r) {
-			QAction *a = menu.addAction(text, [key = m_key, r]() { ENGINE->setDuckRole(key, r); });
-			a->setCheckable(true);
-			a->setChecked(in->duckRole == r);
-		};
-		role("Off", DuckRole::Off);
-		role("Music: turned down while a Voice talks", DuckRole::Music);
-		role("Voice: turns the Music down when it talks", DuckRole::Voice);
-		menu.addSeparator();
-		QAction *on = menu.addAction("Ducking on (every input)",
-					     [](bool checked) { ENGINE->setDuckingEnabled(checked); });
-		on->setCheckable(true);
-		on->setChecked(ENGINE->duckingEnabled());
-		closeOnInputsChange(menu);
-		menu.exec(m_duck->mapToGlobal(QPoint(0, m_duck->height())));
-	});
-	v->addWidget(m_duck);
-	connect(ENGINE, &OpenMixEngine::duckingChanged, this, &MixerStrip::refreshDuck);
-
-	/* extra gain: 0 to +20 dB, before the input's filters */
-	m_trimLabel = new QLabel("Gain +0", this);
-	m_trimLabel->setObjectName("trimLabel");
-	m_trimLabel->setAlignment(Qt::AlignCenter);
-	m_trimLabel->setToolTip("Extra gain for this input, 0 to +20 dB, before its filters (for a quiet mic or "
-				"source). Double-click to set it back to 0.");
-	m_trimLabel->installEventFilter(this);
-	v->addWidget(m_trimLabel);
-	m_trim = new QSlider(Qt::Horizontal, this);
-	m_trim->setObjectName("trimSlider");
-	m_trim->setRange(0, 40); /* half-dB steps */
-	m_trim->setPageStep(6);
-	m_trim->setFocusPolicy(Qt::NoFocus);
-	m_trim->setToolTip(m_trimLabel->toolTip());
-	connect(m_trim, &QSlider::valueChanged, this, [this](int v) {
-		m_trimLabel->setText(QStringLiteral("Gain +%1").arg(v / 2.0, 0, 'f', v % 2 ? 1 : 0));
-		setProp(m_trimLabel, "on", v > 0);
-		if (!m_updating)
-			ENGINE->setInputTrim(m_key, v / 2.0);
-	});
-	v->addWidget(m_trim);
-
-	/* channels: which come in, and which side of the stereo output they go to
-	 *        L  R
-	 *   In   ☑  ☑
-	 *   Out  ☑  ☑      */
-	auto *chGrid = new QGridLayout();
-	chGrid->setContentsMargins(0, 0, 0, 0);
-	chGrid->setHorizontalSpacing(2);
-	chGrid->setVerticalSpacing(0);
-	auto chLabel = [this](const QString &t, Qt::Alignment a) {
-		auto *l = new QLabel(t, this);
-		l->setObjectName("chLabel");
-		l->setAlignment(a);
-		return l;
-	};
-	chGrid->addWidget(chLabel("L", Qt::AlignCenter), 0, 1);
-	chGrid->addWidget(chLabel("R", Qt::AlignCenter), 0, 2);
-	chGrid->addWidget(chLabel("In", Qt::AlignLeft | Qt::AlignVCenter), 1, 0);
-	chGrid->addWidget(chLabel("Out", Qt::AlignLeft | Qt::AlignVCenter), 2, 0);
-	const QString tips[2][2] = {
-		{"In L: use the input's left channel. Only L ticked: a mic on the left input of a 2-channel "
-		 "interface becomes one centred (mono) source.",
-		 "In R: use the input's right channel"},
-		{"Out L: send this input to the left side of the stereo output",
-		 "Out R: send this input to the right side of the stereo output"}};
-	for (int row = 0; row < 2; row++)
-		for (int c = 0; c < 2; c++) {
-			QCheckBox *&box = row == 0 ? m_chIn[c] : m_chOut[c];
-			box = new QCheckBox(this);
-			box->setObjectName("chBox");
-			box->setFocusPolicy(Qt::NoFocus);
-			box->setToolTip(tips[row][c]);
-			connect(box, &QCheckBox::clicked, this, &MixerStrip::applyChannels);
-			chGrid->addWidget(box, row + 1, c + 1, Qt::AlignCenter);
-		}
-	chGrid->setColumnStretch(0, 1);
-	v->addLayout(chGrid);
-
-	m_mute = new QPushButton(this);
+	m_mute = new QPushButton(m_foot);
 	m_mute->setObjectName("muteBtn");
 	m_mute->setCheckable(true);
-	m_mute->setIconSize(QSize(18, 18));
+	m_mute->setIconSize(QSize(16, 16));
 	m_mute->setToolTip("Mute. The button turns green while this input is heard and playing sound, and "
 			   "the speaker turns red and crossed out when muted.");
-	m_afv = new QPushButton("AFV", this);
+	m_afv = new QPushButton("AFV", m_foot);
 	m_afv->setObjectName("afvBtn");
 	m_afv->setCheckable(true);
 	m_afv->setToolTip("Checked: audio follows video. Unchecked: audio always on.");
-	v->addWidget(m_mute);
-	v->addWidget(m_afv);
+	auto *muteRow = new QHBoxLayout();
+	muteRow->setSpacing(2);
+	muteRow->addWidget(m_mute, 1);
+	muteRow->addWidget(m_afv, 1);
+	fv->addLayout(muteRow);
 	/* bus routing: M A B / C D E */
 	auto *busGrid = new QGridLayout();
 	busGrid->setSpacing(2);
 	for (int b = 0; b < kAudioBuses; b++) {
-		m_bus[b] = new QPushButton(OpenMixEngine::busName(b), this);
+		m_bus[b] = new QPushButton(OpenMixEngine::busName(b), m_foot);
 		m_bus[b]->setObjectName("busBtn");
 		m_bus[b]->setCheckable(true);
 		m_bus[b]->setFocusPolicy(Qt::NoFocus);
@@ -1605,10 +1562,10 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 			menu.exec(m_bus[b]->mapToGlobal(pos));
 		});
 	}
-	v->addLayout(busGrid);
+	fv->addLayout(busGrid);
 
 	/* headphones: hear this input pre-fader (even off air / muted), like routing to a bus */
-	m_hp = new QPushButton("🎧", this);
+	m_hp = new QPushButton("🎧", m_foot);
 	m_hp->setObjectName("hpBtn");
 	m_hp->setCheckable(true);
 	m_hp->setFocusPolicy(Qt::NoFocus);
@@ -1617,49 +1574,27 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 	connect(m_hp, &QPushButton::clicked, this, [this](bool on) { AUDIOMON->setListening("input:" + m_key, on); });
 	attachHeadphoneMenu(m_hp);
 	/* audio tools: noise suppression, gate, EQ, compressor, limiter */
-	m_fx = new QPushButton("FX", this);
+	m_fx = new QPushButton("FX", m_foot);
 	m_fx->setObjectName("fxBtn");
 	m_fx->setFocusPolicy(Qt::NoFocus);
 	m_fx->setToolTip("Audio tools: noise suppression, gate, EQ, compressor and limiter. Lit when any is on.");
 	connect(m_fx, &QPushButton::clicked, this, [this]() { AudioToolsDialog::open(m_key, window()); });
 	connect(ENGINE, &OpenMixEngine::audioToolsChanged, this, &MixerStrip::refreshFx);
+	/* gain, auto gain, ducking and channels: set now and then, so in a popup; the line under the
+	 * name shows the ones that are on */
+	m_more = new QPushButton("⋯", m_foot);
+	m_more->setObjectName("moreBtn");
+	m_more->setFocusPolicy(Qt::NoFocus);
+	m_more->setToolTip("Gain, auto gain, ducking and channels (L / R)");
+	connect(m_more, &QPushButton::clicked, this, [this]() { showOptions(m_more->mapToGlobal(QPoint(0, m_more->height()))); });
 	auto *hpRow = new QHBoxLayout();
 	hpRow->setSpacing(2);
 	hpRow->addWidget(m_fx);
 	hpRow->addWidget(m_hp);
-	v->addLayout(hpRow);
-
-	/* media: play / pause, restart and time left, right under the fader */
-	m_mediaRow = new QWidget(this);
-	auto *mr = new QVBoxLayout(m_mediaRow);
-	mr->setContentsMargins(0, 0, 0, 0);
-	mr->setSpacing(2);
-	m_time = new QLabel(m_mediaRow);
-	m_time->setAlignment(Qt::AlignCenter);
-	m_time->setStyleSheet("font-size:10px;color:#9aa1ab;font-family:monospace;");
-	auto *mb = new QHBoxLayout();
-	mb->setSpacing(2);
-	m_play = new QPushButton(m_mediaRow);
-	setPlayIcon(m_play, false);
-	m_play->setObjectName("mediaBtn");
-	m_play->setFocusPolicy(Qt::NoFocus);
-	m_play->setToolTip("Play / pause");
-	auto *restart = new QPushButton("⟲", m_mediaRow);
-	restart->setObjectName("mediaBtn");
-	restart->setFocusPolicy(Qt::NoFocus);
-	restart->setToolTip("Restart from the beginning");
-	connect(m_play, &QPushButton::clicked, this, [this]() { ENGINE->mediaPlayPause(m_key); });
-	connect(restart, &QPushButton::clicked, this, [this]() { ENGINE->mediaRestart(m_key); });
-	mb->addWidget(m_play);
-	mb->addWidget(restart);
-	mr->addWidget(m_time);
-	mr->addLayout(mb);
-	v->insertWidget(1, m_mediaRow);
-	{ /* kept as room on every strip, so every input fader has the same height */
-		QSizePolicy sp = m_mediaRow->sizePolicy();
-		sp.setRetainSizeWhenHidden(true);
-		m_mediaRow->setSizePolicy(sp);
-	}
+	hpRow->addWidget(m_more);
+	fv->addLayout(hpRow);
+	v->addWidget(m_foot);
+	connect(ENGINE, &OpenMixEngine::duckingChanged, this, &MixerStrip::refreshStatus);
 
 	/* right-click the strip: hide it, or this input's settings */
 	setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1671,6 +1606,8 @@ MixerStrip::MixerStrip(const QString &key, QWidget *parent) : QFrame(parent), m_
 		menu.addAction(in->hideInMixer ? "Show in the mixer" : "Hide from the mixer",
 			       [key = m_key, hide = !in->hideInMixer]() { ENGINE->setHideInMixer(key, hide); });
 		menu.addAction("Audio tools (EQ, compressor…)…", [this]() { AudioToolsDialog::open(m_key, window()); });
+		menu.addAction("Gain, auto gain, ducking, channels…",
+			       [this]() { showOptions(m_more->mapToGlobal(QPoint(0, m_more->height()))); });
 		menu.addAction("Input Settings…", [this]() { emit settingsRequested(m_key, 0); });
 		closeOnInputsChange(menu);
 		menu.exec(mapToGlobal(pos));
@@ -1717,17 +1654,186 @@ void MixerStrip::setStripWidth(int w)
 	if (width() == w && minimumWidth() == w)
 		return;
 	setFixedWidth(w);
-	/* wider strip: bigger text and a bigger fader cap */
-	const double k = std::floor(std::clamp(w / 90.0, 1.0, 1.6) * 10.0 + 0.001) / 10.0;
-	const int handle = std::clamp((int)std::lround(w * 0.3), 18, 52);
-	TextScale::setContainerScale(this, k,
-				     containerCss(k) + TextScale::faderCss(handle));
-	/* narrow: shorter labels, only the peak readout, slimmer bus buttons */
+	/* wider strip: bigger text and a bigger fader cap (never taller than the track allows) */
+	const double k = std::floor(std::clamp(w / 90.0, 1.0, 1.4) * 10.0 + 0.001) / 10.0;
+	const int handle = std::clamp((int)std::lround(w * 0.24), 18, 30);
+	TextScale::setContainerScale(this, k, containerCss(k) + TextScale::faderCss(handle));
+	/* narrow: only the peak readout, slimmer bus buttons */
 	const bool compact = w < 70;
-	m_compact = compact; /* tick() sets the auto gain text */
+	m_compact = compact;
 	m_faderDb->setVisible(!compact);
 	for (auto *b : m_bus)
 		setProp(b, "compact", compact);
+	refreshName();
+	refreshStatus();
+}
+
+void MixerStrip::setMediaRoom(bool room)
+{
+	QSizePolicy sp = m_mediaRow->sizePolicy();
+	if (sp.retainSizeWhenHidden() == room)
+		return;
+	sp.setRetainSizeWhenHidden(room); /* every strip keeps the room, so all faders line up */
+	m_mediaRow->setSizePolicy(sp);
+	m_head->updateGeometry();
+}
+
+void MixerStrip::refreshName()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	const QString full = QStringLiteral("%1  %2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title);
+	const QString t = m_name->fontMetrics().elidedText(full, Qt::ElideRight, std::max(10, width() - 8));
+	if (m_name->text() != t)
+		m_name->setText(t);
+	m_name->setToolTip(full);
+}
+
+/* the line under the name: what is changing this input's sound besides its fader */
+void MixerStrip::refreshStatus()
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	QStringList parts, tips;
+	bool alert = false;
+	if (in->trimDb > 0.01f) {
+		parts << QStringLiteral("Gain +%1").arg(dbText(in->trimDb));
+		tips << QStringLiteral("Gain +%1 dB").arg(dbText(in->trimDb));
+	}
+	if (in->autoGain) {
+		const float g = ENGINE->autoGainDb(m_key);
+		parts << QStringLiteral("Auto %1%2").arg(g >= 0 ? "+" : "").arg(dbText(g));
+		tips << QStringLiteral("Auto gain on: %1%2 dB now").arg(g >= 0 ? "+" : "").arg(dbText(g));
+	}
+	const bool ducking = ENGINE->duckingEnabled();
+	if (in->duckRole == DuckRole::Music) {
+		const float db = ENGINE->duckDb(m_key);
+		const bool down = ducking && db < -0.5f;
+		alert |= down;
+		parts << (down ? QStringLiteral("Music %1").arg(dbText(db, 0)) : QStringLiteral("Music"));
+		tips << (ducking ? (down ? QStringLiteral("Music, turned down %1 dB while a Voice talks").arg(dbText(db, 0))
+					 : QStringLiteral("Music: turned down while a Voice talks"))
+				 : QStringLiteral("Music (ducking is off)"));
+	} else if (in->duckRole == DuckRole::Voice) {
+		alert |= ducking && ENGINE->voiceTalking();
+		parts << QStringLiteral("Voice");
+		tips << (ducking ? QStringLiteral("Voice: turns the Music down when it talks")
+				 : QStringLiteral("Voice (ducking is off)"));
+	}
+	if (in->chIn != InputTrim::kBoth || in->chOut != InputTrim::kBoth) {
+		const auto side = [](int m) { return m == 1 ? QStringLiteral("L") : m == 2 ? QStringLiteral("R") : QStringLiteral("LR"); };
+		parts << side(in->chIn) + QStringLiteral("→") + side(in->chOut);
+		tips << QStringLiteral("Channels: %1 in, to %2").arg(side(in->chIn), side(in->chOut));
+	}
+	QString t = parts.join(QStringLiteral(" · "));
+	t = t.isEmpty() ? QStringLiteral(" ") : m_status->fontMetrics().elidedText(t, Qt::ElideRight, std::max(10, width() - 8));
+	if (m_status->text() != t)
+		m_status->setText(t);
+	const QString tip = tips.isEmpty() ? QString() : tips.join(QLatin1Char('\n')) + QStringLiteral("\n(⋯ to change)");
+	if (m_status->toolTip() != tip)
+		m_status->setToolTip(tip);
+	setProp(m_status, "alert", alert);
+	setProp(m_more, "on", !tips.isEmpty());
+	m_more->setToolTip(tips.isEmpty() ? QStringLiteral("Gain, auto gain, ducking and channels (L / R)")
+					  : QStringLiteral("Gain, auto gain, ducking and channels (L / R)\nNow: ") +
+						    tips.join(QStringLiteral(", ")));
+}
+
+/* gain, auto gain, ducking and channels in one popup */
+void MixerStrip::showOptions(const QPoint &at)
+{
+	Input *in = ENGINE->inputByKey(m_key);
+	if (!in)
+		return;
+	QMenu menu(this);
+	auto *box = new QWidget(&menu);
+	auto *form = new QGridLayout(box);
+	form->setContentsMargins(12, 8, 12, 8);
+	form->setHorizontalSpacing(8);
+	form->setVerticalSpacing(6);
+	auto *title = new QLabel(QStringLiteral("<b>%1  %2</b>").arg(ENGINE->indexOf(m_key) + 1).arg(in->title.toHtmlEscaped()), box);
+	form->addWidget(title, 0, 0, 1, 3);
+
+	/* extra gain 0..+20 dB before the filters */
+	auto *gainLabel = new QLabel(box);
+	auto *gain = new QSlider(Qt::Horizontal, box);
+	gain->setRange(0, 40); /* half-dB steps */
+	gain->setPageStep(6);
+	gain->setMinimumWidth(160);
+	gain->setValue((int)std::lround(in->trimDb * 2.0));
+	auto *zero = new QPushButton("0", box);
+	zero->setToolTip("No extra gain");
+	auto showGain = [gainLabel](int v) {
+		gainLabel->setText(QStringLiteral("Gain +%1 dB").arg(v / 2.0, 0, 'f', v % 2 ? 1 : 0));
+	};
+	showGain(gain->value());
+	connect(gain, &QSlider::valueChanged, &menu, [this, showGain](int v) {
+		showGain(v);
+		ENGINE->setInputTrim(m_key, v / 2.0);
+	});
+	connect(zero, &QPushButton::clicked, gain, [gain]() { gain->setValue(0); });
+	gainLabel->setToolTip("Extra gain before the input's filters, for a quiet mic or source (0 to +20 dB)");
+	form->addWidget(gainLabel, 1, 0);
+	form->addWidget(gain, 1, 1);
+	form->addWidget(zero, 1, 2);
+
+	auto *autoGain = new QCheckBox("Auto gain (keeps it near the target in Settings → Audio)", box);
+	autoGain->setChecked(in->autoGain);
+	connect(autoGain, &QCheckBox::toggled, &menu, [this](bool on) { ENGINE->setAutoGain(m_key, on); });
+	form->addWidget(autoGain, 2, 0, 1, 3);
+
+	form->addWidget(new QLabel("Ducking", box), 3, 0);
+	auto *duck = new QComboBox(box);
+	duck->addItem("Off", (int)DuckRole::Off);
+	duck->addItem("Music: turned down while a Voice talks", (int)DuckRole::Music);
+	duck->addItem("Voice: turns the Music down when it talks", (int)DuckRole::Voice);
+	duck->setCurrentIndex(duck->findData((int)in->duckRole));
+	connect(duck, &QComboBox::currentIndexChanged, &menu, [this, duck](int) {
+		ENGINE->setDuckRole(m_key, (DuckRole)duck->currentData().toInt());
+	});
+	form->addWidget(duck, 3, 1, 1, 2);
+	auto *duckAll = new QCheckBox("Ducking on (every input; how far and how fast: Settings → Audio)", box);
+	duckAll->setChecked(ENGINE->duckingEnabled());
+	connect(duckAll, &QCheckBox::toggled, &menu, [](bool on) { ENGINE->setDuckingEnabled(on); });
+	form->addWidget(duckAll, 4, 0, 1, 3);
+
+	/* channels: which come in, and which side of the stereo output they go to */
+	form->addWidget(new QLabel("Channels", box), 5, 0);
+	auto *ch = new QGridLayout();
+	ch->setHorizontalSpacing(10);
+	QCheckBox *chk[2][2];
+	const char *rows[2] = {"In", "Out"};
+	for (int r = 0; r < 2; r++) {
+		ch->addWidget(new QLabel(rows[r], box), r, 0);
+		for (int c = 0; c < 2; c++) {
+			chk[r][c] = new QCheckBox(c ? "R" : "L", box);
+			chk[r][c]->setChecked((r ? in->chOut : in->chIn) & (1 << c));
+			ch->addWidget(chk[r][c], r, c + 1);
+		}
+	}
+	chk[0][0]->setToolTip("Use the input's left channel. Only L: a mic on the left input of a 2-channel "
+			      "interface becomes one centred (mono) source.");
+	chk[0][1]->setToolTip("Use the input's right channel");
+	chk[1][0]->setToolTip("Send this input to the left side of the stereo output");
+	chk[1][1]->setToolTip("Send this input to the right side of the stereo output");
+	ch->setColumnStretch(3, 1);
+	auto applyCh = [this, chk]() {
+		ENGINE->setInputChannels(m_key, (chk[0][0]->isChecked() ? 1 : 0) | (chk[0][1]->isChecked() ? 2 : 0),
+					 (chk[1][0]->isChecked() ? 1 : 0) | (chk[1][1]->isChecked() ? 2 : 0));
+	};
+	for (auto &row : chk)
+		for (QCheckBox *b : row)
+			connect(b, &QCheckBox::toggled, &menu, applyCh);
+	form->addLayout(ch, 5, 1, 1, 2);
+
+	auto *wa = new QWidgetAction(&menu);
+	wa->setDefaultWidget(box);
+	menu.addAction(wa);
+	closeOnInputsChange(menu);
+	menu.exec(at);
+	refresh();
 }
 
 void MixerStrip::refresh()
@@ -1736,23 +1842,12 @@ void MixerStrip::refresh()
 	if (!in)
 		return;
 	m_updating = true;
-	m_name->setText(QStringLiteral("%1\n%2").arg(ENGINE->indexOf(m_key) + 1).arg(in->title.left(12)));
+	refreshName();
 	m_fader->setValue((int)std::lround(ENGINE->volumePercent(m_key)));
 	m_mute->setChecked(ENGINE->isMuted(m_key));
 	refreshMute();
 	setProp(this, "hiddenStrip", in->hideInMixer);
 	m_afv->setChecked(!in->audioAlwaysOn);
-	m_autoGain->setChecked(in->autoGain);
-	refreshDuck();
-	m_trim->setValue((int)std::lround(in->trimDb * 2.0));
-	for (int c = 0; c < 2; c++) {
-		m_chIn[c]->setChecked(in->chIn & (1 << c));
-		m_chOut[c]->setChecked(in->chOut & (1 << c));
-	}
-	setProp(m_chIn[0], "off", !(in->chIn & 1));
-	setProp(m_chIn[1], "off", !(in->chIn & 2));
-	setProp(m_chOut[0], "off", !(in->chOut & 1));
-	setProp(m_chOut[1], "off", !(in->chOut & 2));
 	m_faderDb->setText(dbText(faderDb(m_fader->value())));
 	for (int b = 0; b < kAudioBuses; b++) {
 		m_bus[b]->setChecked(in->audioBuses & (1u << b));
@@ -1768,6 +1863,7 @@ void MixerStrip::refresh()
 	}
 	m_mediaRow->setVisible(isMediaInput(in));
 	refreshFx();
+	refreshStatus();
 	m_updating = false;
 	refreshListen();
 	refreshMedia();
@@ -1807,62 +1903,9 @@ void MixerStrip::tick()
 		return; /* numbers 10 times a second */
 	showPeak(m_peak, m_meter);
 	refreshMute();
-	const QString ag = m_autoGain->isChecked()
-				   ? QStringLiteral("%1%2%3")
-					     .arg(m_compact ? "" : "Auto ", ENGINE->autoGainDb(m_key) >= 0 ? "+" : "")
-					     .arg(dbText(ENGINE->autoGainDb(m_key)))
-				   : (m_compact ? QStringLiteral("Auto") : QStringLiteral("Auto gain"));
-	if (m_autoGain->text() != ag)
-		m_autoGain->setText(ag);
-	if (m_duck->property("role").toString() == "music")
-		refreshDuck(); /* the dB it is turned down glides */
-}
-
-bool MixerStrip::eventFilter(QObject *o, QEvent *e)
-{
-	if (o == m_trimLabel && e->type() == QEvent::MouseButtonDblClick) {
-		m_trim->setValue(0); /* back to no extra gain */
-		return true;
-	}
-	return QFrame::eventFilter(o, e);
-}
-
-void MixerStrip::applyChannels()
-{
-	ENGINE->setInputChannels(m_key, (m_chIn[0]->isChecked() ? 1 : 0) | (m_chIn[1]->isChecked() ? 2 : 0),
-				 (m_chOut[0]->isChecked() ? 1 : 0) | (m_chOut[1]->isChecked() ? 2 : 0));
-}
-
-void MixerStrip::refreshDuck()
-{
 	Input *in = ENGINE->inputByKey(m_key);
-	if (!in)
-		return;
-	const bool enabled = ENGINE->duckingEnabled();
-	QString text, role;
-	bool active = false;
-	switch (in->duckRole) {
-	case DuckRole::Music: {
-		role = "music";
-		const float db = ENGINE->duckDb(m_key);
-		active = enabled && db < -0.5f;
-		text = active ? QStringLiteral("Music %1").arg(dbText(db, 0)) : QStringLiteral("Music");
-		break;
-	}
-	case DuckRole::Voice:
-		role = "voice";
-		active = enabled && ENGINE->voiceTalking();
-		text = QStringLiteral("Voice");
-		break;
-	default:
-		text = QStringLiteral("Duck");
-		break;
-	}
-	if (m_duck->text() != text)
-		m_duck->setText(text);
-	setProp(m_duck, "role", role);
-	setProp(m_duck, "active", active);
-	setProp(m_duck, "off", in->duckRole != DuckRole::Off && !enabled);
+	if (in && (in->autoGain || in->duckRole != DuckRole::Off))
+		refreshStatus(); /* the dB auto gain applies and ducking glide */
 }
 
 /* ------------------------------------------------------------------ */
@@ -2225,7 +2268,7 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		auto *mv = new QVBoxLayout(master);
 		mv->setContentsMargins(4, 4, 4, 4);
 		auto *ml = new QLabel("MASTER", master);
-		ml->setAlignment(Qt::AlignCenter);
+		ml->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
 		ml->setStyleSheet("font-size:10px;font-weight:600;");
 		m_masterMeter = new LevelMeter(master);
 		m_masterMeter->setLevels(ENGINE->masterLevels());
@@ -2235,18 +2278,32 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		m_busPeak[0]->setAlignment(Qt::AlignCenter);
 		m_busPeak[0]->setObjectName("peakReadout");
 		m_busPeak[0]->setToolTip("Highest Master peak of the last 2 seconds (dBFS)");
+		mv->setContentsMargins(3, 3, 3, 3);
+		mv->setSpacing(2);
+		/* head, meter and fader, foot: the heads and feet are as tall as the input strips', so
+		 * every fader lines up (layoutMixerStrips) */
+		m_masterHead = ml;
 		mv->addWidget(ml);
-		mv->addWidget(m_busPeak[0]);
 		auto *mh = new QHBoxLayout();
 		mh->setSpacing(2);
 		mh->addWidget(m_masterMeter, 1);
 		m_busFader[0] = new QSlider(Qt::Vertical, master);
 		m_busFader[0]->setObjectName("fader");
+		m_busFader[0]->setMinimumHeight(60);
 		mh->addWidget(m_busFader[0]);
 		mv->addLayout(mh, 1);
-		m_busMute[0] = new QPushButton(master);
-		mv->addWidget(m_busMute[0]);
-		m_busHp[0] = new QPushButton("🎧", master);
+		m_busFoot[0] = new QWidget(master);
+		auto *mf = new QVBoxLayout(m_busFoot[0]);
+		mf->setContentsMargins(0, 0, 0, 0);
+		mf->setSpacing(2);
+		m_busPeak[0]->setParent(m_busFoot[0]);
+		mf->addWidget(m_busPeak[0]);
+		m_busMute[0] = new QPushButton(m_busFoot[0]);
+		mf->addWidget(m_busMute[0]);
+		m_busHp[0] = new QPushButton("🎧", m_busFoot[0]);
+		mf->addWidget(m_busHp[0]);
+		mf->addStretch(1);
+		mv->addWidget(m_busFoot[0]);
 		fixedRow->addWidget(master);
 		m_busMeters[0] = m_masterMeter;
 
@@ -2254,9 +2311,11 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 		auto *buses = new QFrame(m_mixerContainer);
 		buses->setObjectName("strip");
 		auto *bv = new QVBoxLayout(buses);
-		bv->setContentsMargins(4, 4, 4, 4);
+		bv->setContentsMargins(3, 3, 3, 3);
+		bv->setSpacing(2);
 		auto *bl = new QLabel("BUSES", buses);
-		bl->setAlignment(Qt::AlignCenter);
+		m_busHead = bl;
+		bl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
 		bl->setStyleSheet("font-size:10px;font-weight:600;");
 		bv->addWidget(bl);
 		auto *bh = new QHBoxLayout();
@@ -2273,21 +2332,30 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 			m_busPeak[b]->setAlignment(Qt::AlignCenter);
 			m_busPeak[b]->setObjectName("peakReadout");
 			m_busPeak[b]->setFixedWidth(34);
-			col->addWidget(m_busPeak[b], 0, Qt::AlignHCenter);
-			/* the bus letter is its headphone button */
-			m_busHp[b] = new QPushButton(OpenMixEngine::busName(b), buses);
-			m_busHp[b]->setFixedWidth(34);
+			col->setSpacing(2);
 			auto *mf = new QHBoxLayout();
 			mf->setSpacing(1);
 			mf->addWidget(m_busMeters[b]);
 			m_busFader[b] = new QSlider(Qt::Vertical, buses);
 			m_busFader[b]->setObjectName("fader");
+			m_busFader[b]->setMinimumHeight(60);
 			mf->addWidget(m_busFader[b]);
 			col->addLayout(mf, 1);
-			m_busMute[b] = new QPushButton(buses);
+			m_busFoot[b] = new QWidget(m_busCol[b]);
+			auto *bf = new QVBoxLayout(m_busFoot[b]);
+			bf->setContentsMargins(0, 0, 0, 0);
+			bf->setSpacing(2);
+			m_busPeak[b]->setParent(m_busFoot[b]);
+			bf->addWidget(m_busPeak[b], 0, Qt::AlignHCenter);
+			m_busMute[b] = new QPushButton(m_busFoot[b]);
 			m_busMute[b]->setFixedWidth(34);
-			col->addWidget(m_busMute[b]);
-			col->addWidget(m_busHp[b]);
+			bf->addWidget(m_busMute[b]);
+			/* the bus letter is its headphone button */
+			m_busHp[b] = new QPushButton(OpenMixEngine::busName(b), m_busFoot[b]);
+			m_busHp[b]->setFixedWidth(34);
+			bf->addWidget(m_busHp[b]);
+			bf->addStretch(1);
+			col->addWidget(m_busFoot[b]);
 			bh->addWidget(m_busCol[b]);
 		}
 		bv->addLayout(bh, 1);
@@ -2304,7 +2372,6 @@ OpenMixWindow::OpenMixWindow(QWidget *parent) : QMainWindow(parent)
 				[b](bool on) { AUDIOMON->setListening(QStringLiteral("bus:%1").arg(b), on); });
 			attachHeadphoneMenu(hp);
 		}
-		m_busHp[0]->parentWidget()->layout()->addWidget(m_busHp[0]);
 		connect(AUDIOMON, &AudioMonitor::changed, this, &OpenMixWindow::refreshListen);
 		for (int b = 0; b < kAudioBuses; b++) {
 			QSlider *f = m_busFader[b];
@@ -4311,8 +4378,38 @@ void OpenMixWindow::layoutMixerStrips()
 	}
 	const int n = (int)m_strips.size();
 	const int w = std::clamp(avail / n - spacing, kStripMin, kStripMax);
+	bool media = false;
 	for (auto *s : m_strips)
+		media |= s->isMedia();
+	for (auto *s : m_strips) {
 		s->setStripWidth(w);
+		s->setMediaRoom(media);
+	}
+	alignMixerFaders();
+}
+
+/* Master's and the buses' heads and feet as tall as the input strips', so every fader and
+ * meter starts and ends at the same height */
+void OpenMixWindow::alignMixerFaders()
+{
+	if (m_alignQueued)
+		return;
+	m_alignQueued = true;
+	QTimer::singleShot(0, this, [this]() { /* once the strips have their new size and text */
+		m_alignQueued = false;
+		int head = 0, foot = 0;
+		for (auto *s : m_strips) {
+			head = std::max(head, s->headHeight());
+			foot = std::max(foot, s->footHeight());
+		}
+		if (m_masterHead)
+			m_masterHead->setFixedHeight(head ? head : m_masterHead->sizeHint().height());
+		if (m_busHead)
+			m_busHead->setFixedHeight(head ? head : m_busHead->sizeHint().height());
+		for (QWidget *f : m_busFoot)
+			if (f)
+				f->setMinimumHeight(foot);
+	});
 }
 
 void OpenMixWindow::refreshBusColumns()

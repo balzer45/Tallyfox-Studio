@@ -3,6 +3,14 @@
 Each release's section below is also its patch notes on GitHub and in the in-app update
 window (Help → Check for Updates… → Show Details…).
 
+## 0.40.0
+
+### Changed
+- **The audio mixer's faders and meters are readable at any window size.** On a smaller window, the strips used to be cut off: the meters and faders were squeezed to a sliver, and mute, AFV and the bus buttons could only be reached by scrolling. Now the meter and fader get all the height that is left, and every fader starts and ends at the same height, Master's and the buses' included. The fader cap stays in proportion to its track.
+- Each input strip is now, top to bottom: the input's number and name, the meter and fader, the level numbers, mute and AFV side by side, the bus buttons, and **FX · 🎧 · ⋯**.
+- **Gain, auto gain, ducking and L / R channels moved into the strip's ⋯ button.** These are set now and then, not during the show. While any of them is on, a line under the strip's name shows it (for example "Gain +6 · Auto +2.1 · Music", lit amber while the music is turned down) and ⋯ is outlined. Right-click a strip for the same menu.
+- A media input's strip shows play / pause and the time left on one line. Restart and the rest of the controls are on its tile.
+
 ## 0.39.0
 
 ### Added
